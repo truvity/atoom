@@ -170,3 +170,102 @@ func TestTimeWaitsScanner(t *testing.T) {
 		}
 	})
 }
+
+// A test that gives its Reader no clock runs it on the machine's clock, and then the outcome can depend on how fast the machine is, with no
+// sleep in sight: the drain loses the session after MaxDrainTime (250 ms), a small budget is spent by whatever the runner does between two
+// readings, and when the budget and MaxDrainTime are both gone the reader reports the one it checks first. Such a test failed once on a
+// slow runner, on the real clock, with nothing in it that slept for longer than the budget. So every Options in the tests of this package
+// says which clock its Reader reads: a virtual one (frozenClock, a usbccidtest.Clock) or, on purpose, `Clock: nil`.
+
+// optionsWithoutClock parses one Go source file and returns, as "file:line:col", every composite literal of the type Options in it that has
+// no Clock field, and every `var o Options` (the zero value has none). A literal written as `Options{Clock: nil}` names the real clock and passes: it is a choice, and it stands out.
+func optionsWithoutClock(filename string, src []byte) ([]string, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Values) == 0 { // var o Options: the zero value, which has no clock
+			if id, ok := vs.Type.(*ast.Ident); ok && id.Name == "Options" {
+				found = append(found, fset.Position(vs.Pos()).String())
+			}
+			return true
+		}
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if id, ok := lit.Type.(*ast.Ident); !ok || id.Name != "Options" {
+			return true
+		}
+		for _, e := range lit.Elts {
+			if kv, ok := e.(*ast.KeyValueExpr); ok {
+				if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Clock" {
+					return true
+				}
+			}
+		}
+		found = append(found, fset.Position(lit.Pos()).String())
+		return true
+	})
+	return found, nil
+}
+
+func TestEveryOptionsOfTheTestsHasAClock(t *testing.T) {
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) < 10 || !slices.Contains(files, "reader_test.go") {
+		t.Fatalf("the scan found %d files: %v; it does not read the package", len(files), files)
+	}
+	for _, name := range files {
+		src, err := os.ReadFile(name) //nolint:gosec // a file of this folder, named by the glob above
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := optionsWithoutClock(name, src)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for _, at := range found {
+			t.Errorf("%s: an Options with no Clock: give it frozenClock() (or a clock the test moves), or `Clock: nil` to mean the real clock", at)
+		}
+	}
+}
+
+func TestOptionsWithoutClockScanner(t *testing.T) {
+	const head = "package p\n\n"
+	for _, c := range []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"empty", head + "var o = Options{}\n", 1},
+		{"other fields", head + "var o = Options{TransferTimeout: 1}\n", 1},
+		{"in a call", head + "func f() { _, _ = Open(nil, Options{Candidate: nil}) }\n", 1},
+		{"in a struct field", head + "var c = lostCase{opts: Options{TransferTimeout: 1}}\n", 1},
+		{"two", head + "var a, b = Options{}, Options{TransferTimeout: 1}\n", 2},
+		{"a clock", head + "var o = Options{Clock: frozenClock()}\n", 0},
+		{"a clock among others", head + "var o = Options{TransferTimeout: 1, Clock: c}\n", 0},
+		{"the real clock, on purpose", head + "var o = Options{Clock: nil}\n", 0},
+		{"another type", head + "var o = Option{}\nvar p = other.Options{}\n", 0},
+		{"a zero value", head + "var o Options\n", 1},
+		{"a zero value in a function", head + "func f() {\n\tvar o Options\n\t_ = o\n}\n", 1},
+		{"a variable with a value", head + "var o Options = Options{Clock: c}\n", 0},
+		{"a variable of another type", head + "var o Option\n", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := optionsWithoutClock("x_test.go", []byte(c.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != c.want {
+				t.Errorf("reported %q, want %d", got, c.want)
+			}
+		})
+	}
+}

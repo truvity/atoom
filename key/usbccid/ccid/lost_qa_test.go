@@ -151,7 +151,7 @@ func TestQALostPortThatLies(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(descSpec{}, cardHandler(echoSW))
 			p := &tweakPort{fakeDevice: f}
-			r, err := Open(p, Options{})
+			r, err := Open(p, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -366,7 +366,7 @@ func TestQALostInsideChains(t *testing.T) {
 			}
 			runLost(t, lostCase{
 				name:  c.name,
-				opts:  Options{TransferTimeout: time.Second},
+				opts:  Options{Clock: frozenClock(), TransferTimeout: time.Second},
 				reply: dev.handler(),
 				tune:  c.tune,
 				call:  func(r *Reader) error { _, err := r.Transmit(qaLong, b); return err },
@@ -408,7 +408,7 @@ func TestQACardLevelFailureDoesNotEndTheSession(t *testing.T) {
 					cardHandler(echoSW)(f, m)
 				}
 				f := newFake(descSpec{}, h)
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}

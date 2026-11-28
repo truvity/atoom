@@ -90,7 +90,7 @@ func (c *scriptClock) Now() time.Time {
 // ---- the default and the option ----
 
 func TestClockNilMeansTheRealClock(t *testing.T) {
-	r, _, err := openFake(Options{}, cardHandler(echoSW))
+	r, _, err := openFake(Options{Clock: nil}, cardHandler(echoSW)) // the real clock, on purpose
 	if err != nil {
 		t.Fatal(err)
 	}

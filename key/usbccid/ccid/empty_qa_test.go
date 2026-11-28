@@ -28,7 +28,7 @@ func TestQAEmptyPacketAtEveryBoundary(t *testing.T) {
 			t.Run(fmt.Sprintf("packet %d, empty packet sent %v", mps, zlp), func(t *testing.T) {
 				var want []byte
 				f := newFake(descSpec{mpsIn: mps16, mpsOut: mps16, maxMsg: 2300}, cardHandler(func([]byte) []byte { return want }))
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -86,7 +86,7 @@ func TestQAEmptyPacketComesAndGoes(t *testing.T) {
 				cardHandler(echoSW)(f, m)
 			}
 			f := newFake(descSpec{mpsIn: mps16, mpsOut: mps16, maxMsg: 2300}, h)
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +118,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 					}
 					cardHandler(echoSW)(f, m)
 				})
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -145,7 +145,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 						cardHandler(echoSW)(f, m)
 					}
 				})
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -165,7 +165,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 				}
 			})
 			t.Run("time extension of a whole packet", func(t *testing.T) {
-				r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+				r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 					f.noZLP = !zlp
 					if m[0] == msgXfrBlock {
 						f.send(msg(rspDataBlock, m[6], stTimeExt, 1, 0, bytes.Repeat([]byte{9}, 54))) // 64 bytes
@@ -182,7 +182,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 				}
 			})
 			t.Run("stale answer of a whole packet", func(t *testing.T) {
-				r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+				r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 					f.noZLP = !zlp
 					if m[0] == msgXfrBlock {
 						f.send(msg(rspDataBlock, m[6]-1, stOK, 0, 0, bytes.Repeat([]byte{0xEE}, 54)))
@@ -201,7 +201,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 				blocks := [][]byte{bytes.Repeat([]byte{1}, 54), bytes.Repeat([]byte{2}, 54), bytes.Repeat([]byte{3}, 54), {0x90, 0}}
 				cc := &chainCard{respParts: blocks}
 				h := cc.handler()
-				r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) { f.noZLP = !zlp; h(f, m) })
+				r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) { f.noZLP = !zlp; h(f, m) })
 				var want []byte
 				for _, b := range blocks {
 					want = append(want, b...)
@@ -217,7 +217,7 @@ func TestQAEmptyPacketAfterEveryKindOfMessage(t *testing.T) {
 				cc := &chainCard{respParts: [][]byte{{1, 2, 3, 4, 0x90, 0}}}
 				h := cc.handler()
 				f := newFake(descSpec{mpsIn: 8, mpsOut: 8}, func(f *fakeDevice, m []byte) { f.noZLP = !zlp; h(f, m) })
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -248,7 +248,7 @@ func TestQACommandOfAWholeNumberOfPackets(t *testing.T) {
 	} {
 		t.Run(fmt.Sprint(c.mps), func(t *testing.T) {
 			f := newFake(descSpec{mpsIn: uint16(c.mps), mpsOut: uint16(c.mps), maxMsg: uint32(c.maxMsg)}, cardHandler(echoSW)) //nolint:gosec // small
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +276,7 @@ func TestQACommandOfAWholeNumberOfPackets(t *testing.T) {
 // on the endpoint. The drain of the new session reads it and drops it, so the first call works (found by this test before the drain).
 func TestQANewSessionDropsTheEmptyPacketOfTheOldOne(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(func([]byte) []byte { return bytes.Repeat([]byte{1}, 54) })) // 64 bytes with the header
-	r1, err := Open(f, Options{})
+	r1, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestQANewSessionDropsTheEmptyPacketOfTheOldOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.claimed = false // a new Device of the same reader: the first one let go of its claim
-	r2, err := Open(f, Options{})
+	r2, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}

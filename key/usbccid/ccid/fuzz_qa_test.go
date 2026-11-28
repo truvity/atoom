@@ -250,7 +250,7 @@ func FuzzQADescriptors(f *testing.F) {
 		}
 		fk := newFake(descSpec{}, nil)
 		fk.desc = append([]byte(nil), b...)
-		r, err := Open(fk, Options{})
+		r, err := Open(fk, Options{Clock: frozenClock()})
 		if (err == nil) != (perr == nil) {
 			t.Fatalf("Open says %v, the parser says %v", err, perr)
 		}

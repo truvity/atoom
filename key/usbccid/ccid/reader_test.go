@@ -52,7 +52,7 @@ func untouched(t *testing.T, r *Reader, f *fakeDevice, first error) {
 // ---- open, power on, the shape of what is sent ----
 
 func TestOpenSendsNothing(t *testing.T) {
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestOpenSendsNothing(t *testing.T) {
 
 func TestPowerOnSendsOnlyGetSlotStatusAndPowerOn(t *testing.T) {
 	setSeq(0) // the numbers of the process counter are read from 1 here
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestPowerOnSendsOnlyGetSlotStatusAndPowerOn(t *testing.T) {
 }
 
 func TestATRIsACopy(t *testing.T) {
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestATRIsACopy(t *testing.T) {
 }
 
 func TestTransmitSendsOnlyXfrBlock(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	for i := range 5 {
 		got, err := r.Transmit(apduSelect, testBudget)
 		if err != nil || !bytes.Equal(got, append(append([]byte(nil), apduSelect...), 0x90, 0)) {
@@ -147,7 +147,7 @@ func TestTransmitSendsOnlyXfrBlock(t *testing.T) {
 }
 
 func TestSequenceNumbersWrap(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	for i := range 600 {
 		if _, err := r.Transmit(apduSelect, testBudget); err != nil {
 			t.Fatalf("transmit %d: %v", i, err)
@@ -171,7 +171,7 @@ func TestMessageLengthsAroundPacketBoundaries(t *testing.T) {
 	for _, noZLP := range []bool{false, true} {
 		t.Run(fmt.Sprintf("noZLP=%v", noZLP), func(t *testing.T) {
 			var want []byte
-			r, f := openPowered(t, Options{}, cardHandler(func([]byte) []byte { return want }))
+			r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(func([]byte) []byte { return want }))
 			f.noZLP = noZLP
 			for n := 2; n <= 261; n++ { // a response ends in two status bytes
 				want = bytes.Repeat([]byte{byte(n)}, n)
@@ -194,7 +194,7 @@ func TestMessageLengthsAroundPacketBoundaries(t *testing.T) {
 // packets, and every read is a whole number of packets (a bulk read of another size can end in EOVERFLOW).
 func TestReadsNeverGoBeyondTheMessage(t *testing.T) {
 	var want []byte
-	r, f := openPowered(t, Options{}, cardHandler(func([]byte) []byte { return want }))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(func([]byte) []byte { return want }))
 	prevBoundary := false // the answer to reset (24 bytes with its header) is no boundary
 	for _, n := range []int{2, 5, 54, 55, 118, 119, 182, 183, 246, 247, 261, 54, 54} {
 		want = bytes.Repeat([]byte{1}, n)
@@ -229,7 +229,7 @@ func TestReadsNeverGoBeyondTheMessage(t *testing.T) {
 func TestEmptyReadRules(t *testing.T) {
 	t.Run("after a boundary message", func(t *testing.T) {
 		var want []byte
-		r, f := openPowered(t, Options{}, cardHandler(func([]byte) []byte { return want }))
+		r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(func([]byte) []byte { return want }))
 		want = bytes.Repeat([]byte{7}, 64-10) // a 64-byte message: one full packet, then an empty one
 		for i := range 3 {
 			got, err := r.Transmit(apduSelect, testBudget)
@@ -242,7 +242,7 @@ func TestEmptyReadRules(t *testing.T) {
 		}
 	})
 	t.Run("without a message before it", func(t *testing.T) {
-		r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+		r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			if m[0] == msgXfrBlock {
 				f.sendRaw([]byte{}, msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0}))
 				return
@@ -254,7 +254,7 @@ func TestEmptyReadRules(t *testing.T) {
 		untouched(t, r, f, err)
 	})
 	t.Run("two in a row after a boundary message", func(t *testing.T) {
-		r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+		r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			if m[0] == msgXfrBlock {
 				f.sendRaw(msg(rspDataBlock, m[6], stOK, 0, 0, bytes.Repeat([]byte{1}, 54)), []byte{}, []byte{})
 				return
@@ -269,7 +269,7 @@ func TestEmptyReadRules(t *testing.T) {
 		untouched(t, r, f, err)
 	})
 	t.Run("inside a message", func(t *testing.T) {
-		r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+		r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			if m[0] == msgXfrBlock {
 				full := msg(rspDataBlock, m[6], stOK, 0, 0, bytes.Repeat([]byte{1}, 150))
 				f.sendRaw(full[:64], []byte{}, full[64:])
@@ -286,7 +286,7 @@ func TestEmptyReadRules(t *testing.T) {
 func TestSmallPacketReader(t *testing.T) {
 	// A full-speed reader with 8-byte packets.
 	f := newFake(descSpec{mpsIn: 8, mpsOut: 8}, cardHandler(echoSW))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestSmallPacketReader(t *testing.T) {
 func TestHighSpeedPackets(t *testing.T) {
 	// A reader with 512-byte packets and a message length of 1000.
 	f := newFake(descSpec{mpsIn: 512, mpsOut: 512, maxMsg: 1000}, cardHandler(echoSW))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestTimeExtension(t *testing.T) {
 		f.send(msg(rspDataBlock, seq, stTimeExt, 1, 0, nil))
 		f.send(msg(rspDataBlock, seq, stOK, 0, 0, []byte{0x69, 0x82}))
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	n := len(f.outs)
 	got, err := r.Transmit([]byte{0, 0x87, 0x14, 0x83, 0}, testBudget)
 	if err != nil || !bytes.Equal(got, []byte{0x69, 0x82}) {
@@ -360,7 +360,7 @@ func TestTimeExtensionWithDataAndIccBits(t *testing.T) {
 		f.send(msg(rspDataBlock, m[6], stTimeExt|0x01, 1, 0, []byte{1, 2, 3}))
 		f.send(msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0}))
 	}
-	r, _ := openPowered(t, Options{}, h)
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, h)
 	got, err := r.Transmit(apduSelect, testBudget)
 	if err != nil || !bytes.Equal(got, []byte{0x90, 0}) {
 		t.Fatalf("%x %v", got, err)
@@ -462,7 +462,7 @@ func TestBudgetEndsBeforeTheNextTransfer(t *testing.T) {
 // ---- timeouts and failure modes ----
 
 func TestTransferTimeoutsFollowTheOptions(t *testing.T) {
-	r, f := openPowered(t, Options{TransferTimeout: 7 * time.Millisecond}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock(), TransferTimeout: 7 * time.Millisecond}, cardHandler(echoSW))
 	if _, err := r.Transmit(apduSelect, testBudget); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +473,7 @@ func TestTransferTimeoutsFollowTheOptions(t *testing.T) {
 	}
 
 	// Default: ten seconds at most, and well above zero.
-	_, f = openPowered(t, Options{}, cardHandler(echoSW))
+	_, f = openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	for _, d := range f.timeouts[2:] { // the first two are the reads of the drain
 		if d <= 5*time.Second || d > DefaultTransferTimeout {
 			t.Fatalf("default transfer timeout %v", d)
@@ -542,7 +542,7 @@ func TestFailureOfThePortLosesTheSession(t *testing.T) {
 		{"unknown on write", other, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, f := openPowered(t, Options{}, cardHandler(echoSW))
+			r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 			baseIn, baseOut := f.nIn, f.nOut
 			if c.in {
 				f.inFail = func(n int) error {
@@ -586,7 +586,7 @@ func TestEveryCallLosesTheSessionOnAFailure(t *testing.T) {
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
-			r, f, err := openFake(Options{}, cardHandler(echoSW))
+			r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -616,14 +616,14 @@ func TestDeviceGoneInTheMiddleOfAMessage(t *testing.T) {
 			return nil
 		}
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	lostWith(t, err, usbccid.ErrGone)
 	untouched(t, r, f, err)
 }
 
 func TestNoAnswerIsATimeoutThenLost(t *testing.T) {
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] != msgXfrBlock {
 			cardHandler(echoSW)(f, m)
 		}
@@ -639,7 +639,7 @@ func TestNoAnswerIsATimeoutThenLost(t *testing.T) {
 
 // The reader never sends an abort, a power-off or anything else to repair a lost session.
 func TestALostSessionSendsNothingToRepairIt(t *testing.T) {
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] != msgXfrBlock {
 			cardHandler(echoSW)(f, m)
 		}
@@ -672,7 +672,7 @@ func TestHeaderCutByAShortPacketIsAProtocolError(t *testing.T) {
 		full := msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0xAA, 0xBB, 0x90, 0})
 		f.sendRaw(full[:4], full[4:7], full[7:])
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	lostWith(t, err, ErrProtocol)
 	if !strings.Contains(err.Error(), "inside its header") {
@@ -713,7 +713,7 @@ func TestTruncatedSecondPartIsAProtocolError(t *testing.T) {
 		full := msg(rspDataBlock, m[6], stOK, 0, 0, bytes.Repeat([]byte{1}, 150))
 		f.sendRaw(full[:64], full[64:100])
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	lostWith(t, err, ErrProtocol)
 	untouched(t, r, f, err)
@@ -782,7 +782,7 @@ func TestDamagedMessagesAreProtocolErrors(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			}
-			r, f := openPowered(t, Options{}, h)
+			r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 			_, err := r.Transmit(apduSelect, testBudget)
 			lostWith(t, err, ErrProtocol)
 			untouched(t, r, f, err)
@@ -793,7 +793,7 @@ func TestDamagedMessagesAreProtocolErrors(t *testing.T) {
 // A message of exactly the declared maximum is accepted.
 func TestMessageOfTheMaximumLengthIsAccepted(t *testing.T) {
 	data := bytes.Repeat([]byte{1}, 261)
-	r, _ := openPowered(t, Options{}, cardHandler(func([]byte) []byte { return data }))
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cardHandler(func([]byte) []byte { return data }))
 	got, err := r.Transmit(apduSelect, testBudget)
 	if err != nil || !bytes.Equal(got, data) {
 		t.Fatalf("%d bytes, %v", len(got), err)
@@ -812,7 +812,7 @@ func TestStaleAnswersBelowTheLimitAreSkipped(t *testing.T) {
 		}
 		f.send(msg(rspDataBlock, seq, stOK, 0, 0, []byte{0x90, 0}))
 	}
-	r, _ := openPowered(t, Options{}, h)
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, h)
 	for range 3 { // the count is per exchange
 		got, err := r.Transmit(apduSelect, testBudget)
 		if err != nil || !bytes.Equal(got, []byte{0x90, 0}) {
@@ -833,7 +833,7 @@ func TestOneStaleAnswerOverTheLimitLosesTheSession(t *testing.T) {
 		}
 		f.send(msg(rspDataBlock, seq, stOK, 0, 0, []byte{0x90, 0}))
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	lostWith(t, err, ErrProtocol)
 	if !strings.Contains(err.Error(), "MaxStaleAnswers") {
@@ -844,7 +844,7 @@ func TestOneStaleAnswerOverTheLimitLosesTheSession(t *testing.T) {
 
 // A short write ends the session, whatever the call.
 func TestShortWriteLosesTheSession(t *testing.T) {
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +859,7 @@ func TestShortWriteLosesTheSession(t *testing.T) {
 		t.Error("port not released and closed")
 	}
 
-	r, f = openPowered(t, Options{}, cardHandler(echoSW))
+	r, f = openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	f.shortOut = true
 	_, err = r.Transmit(apduSelect, testBudget)
 	lostWith(t, err, ErrShortWrite)
@@ -882,7 +882,7 @@ func TestCommandFailedKeepsTheSessionUsable(t *testing.T) {
 		}
 		f.send(msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0}))
 	}
-	r, _ := openPowered(t, Options{}, h)
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	var ce *CommandError
 	if !errors.As(err, &ce) || ce.Code != 0xFE || ce.ICCStatus != 0 || ce.Op != "XfrBlock" {
@@ -918,7 +918,7 @@ func TestCommandFailureOfAnInactiveCardNeedsPowerOn(t *testing.T) {
 			}
 			cardHandler(echoSW)(f, m)
 		}
-		r, f := openPowered(t, Options{}, h)
+		r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 		_, err := r.Transmit(apduSelect, testBudget)
 		if !errors.Is(err, ErrCardMute) || errors.Is(err, ErrSessionLost) {
 			t.Fatalf("err = %v", err)
@@ -1053,7 +1053,7 @@ func TestNoErrorTextHoldsAnAPDU(t *testing.T) {
 		_ = resp
 	}
 	// The refusals of arguments.
-	r, _ := openPowered(t, Options{}, cardHandler(echoSW))
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	_, err := r.Transmit(append(pin, make([]byte, MaxCommandAPDU)...), testBudget)
 	check("too long", err)
 	_, err = r.Transmit(pin[:3], testBudget)
@@ -1065,7 +1065,7 @@ func TestNoErrorTextHoldsAnAPDU(t *testing.T) {
 func TestOpenBusyClaimSendsNothing(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
 	f.claimErr = usbccid.ErrBusy
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if r != nil || !errors.Is(err, usbccid.ErrBusy) {
 		t.Fatalf("r=%v err=%v", r, err)
 	}
@@ -1098,7 +1098,7 @@ func TestOpenRefusalsClosePortBeforeTheClaim(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(c.spec, cardHandler(echoSW))
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if r != nil || !errors.Is(err, c.bad) {
 				t.Fatalf("r=%v err=%v", r, err)
 			}
@@ -1115,7 +1115,7 @@ func TestExchangeLevelRefusalSaysTheLevelAndTheNumbers(t *testing.T) {
 		level    string
 	}{{0x00010000 | 2, "TPDU"}, {0x000100B6, "TPDU"}, {0x000000B6, "character"}} {
 		f := newFake(descSpec{features: c.features}, nil)
-		_, err := Open(f, Options{})
+		_, err := Open(f, Options{Clock: frozenClock()})
 		if !errors.Is(err, ErrExchangeLevel) {
 			t.Fatalf("features %#x: err = %v", c.features, err)
 		}
@@ -1134,7 +1134,7 @@ func TestShortAPDUReaderIsAccepted(t *testing.T) {
 		}
 		return echoSW(cmd)
 	}))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1173,7 +1173,7 @@ func TestShortAPDUReaderIsAccepted(t *testing.T) {
 func TestOpenDescriptorErrorClosesThePort(t *testing.T) {
 	f := newFake(descSpec{}, nil)
 	f.descErr = usbccid.ErrGone
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if r != nil || !errors.Is(err, usbccid.ErrGone) || !f.closed {
 		t.Errorf("err=%v closed=%v", err, f.closed)
 	}
@@ -1182,7 +1182,7 @@ func TestOpenDescriptorErrorClosesThePort(t *testing.T) {
 func TestOpenRefusesABadTransferTimeout(t *testing.T) {
 	for _, d := range []time.Duration{-1, time.Microsecond, MaxBudget + time.Second} {
 		f := newFake(descSpec{}, nil)
-		r, err := Open(f, Options{TransferTimeout: d})
+		r, err := Open(f, Options{Clock: frozenClock(), TransferTimeout: d})
 		if r != nil || !errors.Is(err, ErrBadBudget) || !f.closed || f.count("descriptors") != 0 {
 			t.Errorf("%v: err=%v calls=%v", d, err, f.calls)
 		}
@@ -1193,7 +1193,7 @@ func TestOpenWithACandidate(t *testing.T) {
 	f := newFake(descSpec{second: true}, cardHandler(echoSW))
 	c := usbccid.Candidate{VendorID: 0x7777, ProductID: 1, Interface: 3, BulkOut: 0x06, BulkIn: 0x86}
 	// The fake only serves its own endpoints (2, 0x82), so only the choice of interface and the claim are looked at.
-	r, err := Open(f, Options{Candidate: &c})
+	r, err := Open(f, Options{Clock: frozenClock(), Candidate: &c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1202,7 +1202,7 @@ func TestOpenWithACandidate(t *testing.T) {
 	}
 	f = newFake(descSpec{}, nil)
 	bad := usbccid.Candidate{VendorID: 0x7777, ProductID: 1, Interface: 2, BulkOut: 0x02, BulkIn: 0x84}
-	if _, err := Open(f, Options{Candidate: &bad}); !errors.Is(err, usbccid.ErrWrongDevice) || !f.closed || f.count("claim") != 0 {
+	if _, err := Open(f, Options{Clock: frozenClock(), Candidate: &bad}); !errors.Is(err, usbccid.ErrWrongDevice) || !f.closed || f.count("claim") != 0 {
 		t.Errorf("err=%v calls=%v", err, f.calls)
 	}
 }
@@ -1214,7 +1214,7 @@ func TestSlotStatus(t *testing.T) {
 		icc  byte
 		want SlotState
 	}{{iccPresent, SlotActive}, {iccInact, SlotInactive}, {iccNone, SlotEmpty}} {
-		r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], stOK|tc.icc, 0, 0, nil)) })
+		r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], stOK|tc.icc, 0, 0, nil)) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1233,7 +1233,7 @@ func TestSlotStatus(t *testing.T) {
 		t.Error("an unknown state has no number in its text")
 	}
 	// The reserved value 3 is a protocol error.
-	r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], stOK|3, 0, 0, nil)) })
+	r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], stOK|3, 0, 0, nil)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1246,7 +1246,7 @@ func TestNoCardInTheSlot(t *testing.T) {
 	f := newFake(descSpec{}, func(f *fakeDevice, m []byte) {
 		f.send(msg(rspSlotStatus, m[6], iccNone, 0, 0, nil))
 	})
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1264,7 +1264,7 @@ func TestNoCardInTheSlot(t *testing.T) {
 }
 
 func TestPowerOnFailsAtTheCard(t *testing.T) {
-	r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+	r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		switch m[0] {
 		case msgGetSlotState:
 			f.send(msg(rspSlotStatus, m[6], stOK, 0, 0, nil))
@@ -1288,7 +1288,7 @@ func TestPowerOnFailsAtTheCard(t *testing.T) {
 
 func TestPowerOnBadATRLengths(t *testing.T) {
 	for _, n := range []int{0, 1, MaxATR + 1, 200} {
-		r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+		r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			switch m[0] {
 			case msgGetSlotState:
 				f.send(msg(rspSlotStatus, m[6], stOK, 0, 0, nil))
@@ -1309,7 +1309,7 @@ func TestPowerOnBadATRLengths(t *testing.T) {
 		_ = f
 	}
 	for _, n := range []int{2, MaxATR} {
-		r, _, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+		r, _, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			switch m[0] {
 			case msgGetSlotState:
 				f.send(msg(rspSlotStatus, m[6], stOK, 0, 0, nil))
@@ -1327,7 +1327,7 @@ func TestPowerOnBadATRLengths(t *testing.T) {
 }
 
 func TestPowerOff(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err := r.PowerOff(testBudget); err != nil {
 		t.Fatal(err)
 	}
@@ -1355,7 +1355,7 @@ func TestPowerOff(t *testing.T) {
 }
 
 func TestPowerOffFailureAndEmptySlot(t *testing.T) {
-	r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] == msgIccPowerOff {
 			f.send(msg(rspSlotStatus, m[6], stFailed|iccNone, 0x05, 0, nil))
 			return
@@ -1371,7 +1371,7 @@ func TestPowerOffFailureAndEmptySlot(t *testing.T) {
 // ---- close ----
 
 func TestCloseReleasesThenClosesOnce(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	outs := len(f.outs)
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
@@ -1410,7 +1410,7 @@ func TestCloseReleasesThenClosesOnce(t *testing.T) {
 }
 
 func TestCloseReportsReleaseErrorButStillCloses(t *testing.T) {
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1427,7 +1427,7 @@ func TestCloseReportsReleaseErrorButStillCloses(t *testing.T) {
 // ---- Transmit: arguments ----
 
 func TestTransmitRefusesWhatItCannotSend(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	n := len(f.calls)
 	for _, c := range [][]byte{nil, {}, {0}, {0, 1, 2}} {
 		if _, err := r.Transmit(c, testBudget); !errors.Is(err, ErrAPDUTooShort) || errors.Is(err, ErrSessionLost) {
@@ -1460,7 +1460,7 @@ func TestTransmitRefusesWhatItCannotSend(t *testing.T) {
 }
 
 func TestTransmitBeforePowerOnIsRefused(t *testing.T) {
-	r, f, err := openFake(Options{}, cardHandler(echoSW))
+	r, f, err := openFake(Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1475,7 +1475,7 @@ func TestTransmitBeforePowerOnIsRefused(t *testing.T) {
 // The slot state that the reader reports, when it says the card is not active, takes the power state away.
 func TestSlotStatusClearsThePowerState(t *testing.T) {
 	inactive := false
-	r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] == msgGetSlotState && inactive {
 			f.send(msg(rspSlotStatus, m[6], stOK|iccInact, 0, 0, nil))
 			return
@@ -1493,7 +1493,7 @@ func TestSlotStatusClearsThePowerState(t *testing.T) {
 
 // Calls take turns; two goroutines never interleave messages.
 func TestConcurrentTransmitsAreSerialised(t *testing.T) {
-	r, _ := openPowered(t, Options{}, cardHandler(echoSW))
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	var wg sync.WaitGroup
 	errs := make(chan error, 8)
 	for g := range byte(8) {
@@ -1523,7 +1523,7 @@ func TestConcurrentTransmitsAreSerialised(t *testing.T) {
 func TestBuffersAreClearedAfterEachCall(t *testing.T) {
 	pin := append([]byte{0x00, 0x20, 0x00, 0x80, 0x08}, bytes.Repeat([]byte{0x5A}, 8)...)
 	resp := append(bytes.Repeat([]byte{0xA5}, 100), 0x90, 0x00)
-	r, f := openPowered(t, Options{}, cardHandler(func([]byte) []byte { return resp }))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(func([]byte) []byte { return resp }))
 	zero := func(when string) {
 		t.Helper()
 		for _, b := range [][]byte{r.wbuf, r.rbuf} {
@@ -1558,7 +1558,7 @@ func TestBuffersAreClearedAfterEachCall(t *testing.T) {
 func TestChainedCommandAndResponseAreCleared(t *testing.T) {
 	resp := [][]byte{bytes.Repeat([]byte{0xA5}, 200), bytes.Repeat([]byte{0xA6}, 200), append(bytes.Repeat([]byte{0xA7}, 50), 0x90, 0)}
 	cc := &chainCard{respParts: resp}
-	r, _ := openPowered(t, Options{}, cc.handler())
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	apdu := append([]byte{0, 0xDB, 0x3F, 0xFF, 0, 0x02, 0xBC}, bytes.Repeat([]byte{0x5A}, 700)...)
 	if _, err := r.Transmit(apdu, testBudget); err != nil {
 		t.Fatal(err)
@@ -1654,7 +1654,7 @@ func (c *chainCard) sendPart(f *fakeDevice, seq byte) {
 func TestExtendedAPDUSplitOverSeveralTransfers(t *testing.T) {
 	resp := [][]byte{bytes.Repeat([]byte{1}, 200), bytes.Repeat([]byte{2}, 200), append(bytes.Repeat([]byte{3}, 50), 0x90, 0)}
 	cc := &chainCard{respParts: resp}
-	r, f := openPowered(t, Options{}, cc.handler())
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	// 7-byte extended header (Lc = 700) and 700 data bytes.
 	apdu := append([]byte{0, 0xDB, 0x3F, 0xFF, 0, 0x02, 0xBC}, bytes.Repeat([]byte{7}, 700)...)
 	out, err := r.Transmit(apdu, testBudget)
@@ -1697,7 +1697,7 @@ func TestChainingBoundaries(t *testing.T) {
 	for _, n := range []int{room - 1, room, room + 1, 2 * room, 2*room + 1, 5000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			cc := &chainCard{respParts: [][]byte{{0x90, 0}}}
-			r, _ := openPowered(t, Options{}, cc.handler())
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 			apdu := bytes.Repeat([]byte{9}, n)
 			if _, err := r.Transmit(apdu, testBudget); err != nil {
 				t.Fatal(err)
@@ -1724,7 +1724,7 @@ func TestChainingBoundaries(t *testing.T) {
 // The largest command goes out in blocks, and a command one byte over is refused before anything is sent.
 func TestTheLargestCommand(t *testing.T) {
 	cc := &chainCard{respParts: [][]byte{{0x90, 0}}}
-	r, f := openPowered(t, Options{}, cc.handler())
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	apdu := bytes.Repeat([]byte{9}, MaxCommandAPDU)
 	if _, err := r.Transmit(apdu, testBudget); err != nil {
 		t.Fatal(err)
@@ -1747,7 +1747,7 @@ func TestTheLargestCommand(t *testing.T) {
 func TestMessageLengthIsHeldToTheTransferLimit(t *testing.T) {
 	cc := &chainCard{respParts: [][]byte{{0x90, 0}}}
 	f := newFake(descSpec{maxMsg: 1 << 20, mpsIn: 512, mpsOut: 512}, cc.handler())
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1792,7 +1792,7 @@ func TestResponseChainOfManyBlocks(t *testing.T) {
 		want = append(want, p...)
 	}
 	cc := &chainCard{respParts: parts}
-	r, f := openPowered(t, Options{}, cc.handler())
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	got, err := r.Transmit(apduSelect, testBudget)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("got %d bytes, want %d, err %v", len(got), len(want), err)
@@ -1806,7 +1806,7 @@ func TestChainRefusals(t *testing.T) {
 	apdu := bytes.Repeat([]byte{9}, 700)
 	t.Run("reader does not ask for the next block", func(t *testing.T) {
 		cc := &chainCard{respParts: [][]byte{{0x90, 0}}, badAck: true}
-		r, f := openPowered(t, Options{}, cc.handler())
+		r, f := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 		_, err := r.Transmit(apdu, testBudget)
 		lostWith(t, err, ErrProtocol)
 		untouched(t, r, f, err)
@@ -1815,7 +1815,7 @@ func TestChainRefusals(t *testing.T) {
 		cc := &chainCard{respParts: [][]byte{{0x90, 0}}}
 		inner := cc.handler()
 		blocks := 0
-		r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+		r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			if m[0] == msgXfrBlock {
 				blocks++
 				if blocks == 2 {
@@ -1849,7 +1849,7 @@ func TestChainRefusals(t *testing.T) {
 			f.send(msg(rspDataBlock, m[6], stOK, 0, chain, bytes.Repeat([]byte{1}, 250)))
 			f.endless = msg(rspDataBlock, m[6], stOK, 0, chainMiddle, bytes.Repeat([]byte{1}, 250))
 		}
-		r, f := openPowered(t, Options{}, h)
+		r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 		_, err := r.Transmit(apduSelect, testBudget)
 		lostWith(t, err, ErrResponseTooLong)
 		if !strings.Contains(err.Error(), "bytes after this block") {
@@ -1871,7 +1871,7 @@ func TestChainRefusals(t *testing.T) {
 			}
 			f.send(msg(rspDataBlock, m[6], stOK, 0, 0x77, []byte{2}))
 		}
-		r, f := openPowered(t, Options{}, h)
+		r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 		_, err := r.Transmit(apduSelect, testBudget)
 		lostWith(t, err, ErrProtocol)
 		untouched(t, r, f, err)
@@ -1897,7 +1897,7 @@ func TestFailureInsideAResponseChainLosesTheSession(t *testing.T) {
 			f.send(msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0}))
 		}
 	}
-	r, f := openPowered(t, Options{}, h)
+	r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 	_, err := r.Transmit(apduSelect, testBudget)
 	var ce *CommandError
 	if !errors.As(err, &ce) {
@@ -1959,7 +1959,7 @@ func TestResponseChainKeepsItsOrder(t *testing.T) {
 				}
 				f.send(msg(rspDataBlock, m[6], stOK, 0, chain, []byte{0x90, 0}))
 			}
-			r, f := openPowered(t, Options{}, h)
+			r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 			_, err := r.Transmit(apduSelect, testBudget)
 			lostWith(t, err, ErrProtocol)
 			if calls != 2 {
@@ -1981,7 +1981,7 @@ func TestShortLevelAnswerWithAChainEndsTheSession(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2055,7 +2055,7 @@ func TestChainParameterInAFailedShortAnswerAndInTheATR(t *testing.T) {
 			}
 			cardHandler(echoSW)(f, m)
 		})
-		r, err := Open(f, Options{})
+		r, err := Open(f, Options{Clock: frozenClock()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2075,7 +2075,7 @@ func TestChainParameterInAFailedShortAnswerAndInTheATR(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}

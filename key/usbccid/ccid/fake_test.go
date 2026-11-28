@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/truvity/atoom/key/usbccid"
+	"github.com/truvity/atoom/key/usbccid/usbccidtest"
 )
 
 // This file holds the in-memory CCID device the tests run against. It implements usbccid.Port, speaks the bulk-out and bulk-in messages
@@ -387,12 +388,22 @@ func (f *fakeDevice) BulkIn(ep uint8, buf []byte, to time.Duration) (int, error)
 const endlessReadTime = time.Millisecond
 
 // pass lets d of time go by on the virtual clock of the fake. It is safe with the lock of the fake held (the clock has its own lock).
-// A fake with no clock lets none go by.
+// Time that is asked to pass when the fake has no clock is a mistake of the test (the Reader would run on real time, and the budget would
+// never be spent the way the test says), so it panics instead of doing nothing.
 func (f *fakeDevice) pass(d time.Duration) {
-	if f.clk != nil {
-		f.clk.Advance(d)
+	if d <= 0 {
+		return
 	}
+	if f.clk == nil {
+		panic("fake: time passes, and the fake has no virtual clock: give the Reader a usbccidtest.Clock, and the fake the same (f.clk)")
+	}
+	f.clk.Advance(d)
 }
+
+// frozenClock is the clock of a test that has nothing to do with time: a virtual clock that stands still. Every Options in these tests
+// carries one (TestEveryOptionsOfTheTestsHasAClock), so that no outcome depends on how fast the machine runs: on the real clock the drain
+// loses the session after MaxDrainTime (250 ms), which a slow runner can reach between two reads.
+func frozenClock() *usbccidtest.Clock { return usbccidtest.NewDefaultClock() }
 
 // send queues one message, cut into packets. A message that is a multiple of the packet size is followed by a zero-length packet
 // unless noZLP is set.

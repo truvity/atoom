@@ -46,7 +46,7 @@ func TestQAEveryErrorCodeThroughEveryCall(t *testing.T) {
 		t.Run(op.name, func(t *testing.T) {
 			armed := false
 			code, icc := byte(0), byte(0)
-			r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if armed && m[0] == op.typ {
 					f.send(msg(rspFor(m[0]), m[6], stFailed|icc, code, 0x10, qaResp))
 					return
@@ -101,7 +101,7 @@ func TestQAFailureThatLeavesTheCardUnpowered(t *testing.T) {
 		for _, icc := range []byte{0, 1, 2} {
 			t.Run(fmt.Sprintf("%s/icc%d", op.name, icc), func(t *testing.T) {
 				armed := false
-				r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+				r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 					if armed && m[0] == op.typ {
 						f.send(msg(rspFor(m[0]), m[6], stFailed|icc, 0xFE, 0, nil))
 						return
@@ -133,7 +133,7 @@ func TestQAFailureThatLeavesTheCardUnpowered(t *testing.T) {
 func TestQAPowerLifecycle(t *testing.T) {
 	atrs := [][]byte{testATR, {0x3B, 0x00}, bytes.Repeat([]byte{0x3B}, MaxATR)}
 	i := 0
-	r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+	r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		switch m[0] {
 		case msgIccPowerOn:
 			f.send(msg(rspDataBlock, m[6], stOK, 0, 0, atrs[i%len(atrs)]))
@@ -186,7 +186,7 @@ func TestQAPowerOnAsksTheSlotFirst(t *testing.T) {
 		sends []byte
 		err   error
 	}{{iccPresent, []byte{msgGetSlotState, msgIccPowerOn}, nil}, {iccInact, []byte{msgGetSlotState, msgIccPowerOn}, nil}, {iccNone, []byte{msgGetSlotState}, ErrNoCard}} {
-		r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+		r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			if m[0] == msgGetSlotState {
 				f.send(msg(rspSlotStatus, m[6], stOK|c.icc, 0, 0, nil))
 				return
@@ -213,7 +213,7 @@ func TestQAATRLengths(t *testing.T) {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			good := n >= 2 && n <= MaxATR
 			size := n
-			r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+			r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if m[0] == msgIccPowerOn {
 					f.send(msg(rspDataBlock, m[6], stOK, 0, 0, pattern(size, 5)))
 					return
@@ -260,7 +260,7 @@ func TestQAATRLengths(t *testing.T) {
 func TestQAConcurrentCallsTakeTurns(t *testing.T) {
 	var overlaps atomic.Int32
 	echo100 := func(cmd []byte) []byte { return append(append([]byte(nil), cmd[:min(len(cmd), 100)]...), 0x90, 0x00) }
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		for _, p := range f.in {
 			if len(p) != 0 {
 				overlaps.Add(1) // a message arrived while an answer of the last one is still unread
@@ -354,7 +354,7 @@ func parkedOnTheReaderLock(method string) int {
 
 // Close waits for the call in progress, and the call that follows it is refused as closed; no call reaches the port after Close.
 func TestQACloseWaitsForTheCallInProgress(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	entered, gate := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	f.onIn = func(*fakeDevice) {
@@ -418,7 +418,7 @@ func TestQACloseWaitsForTheCallInProgress(t *testing.T) {
 // A session that is lost under load: every goroutine sees the lost session, and the port is not touched after the loss (one message for
 // each exchange that succeeded, and one for the one that failed).
 func TestQAConcurrentLossIsSeenByAll(t *testing.T) {
-	r, f := openPowered(t, Options{}, cardHandler(echoSW))
+	r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	baseOut := f.nOut
 	var okCount atomic.Int32
 	f.inFail = func(n int) error {

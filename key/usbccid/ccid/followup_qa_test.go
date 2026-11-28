@@ -68,7 +68,7 @@ func TestQAEveryReadIsAWholeNumberOfPackets(t *testing.T) {
 						f.send(msg(rspDataBlock, 200, stOK, 0, 0, pattern(t1-10, 2)))
 						f.send(msg(rspDataBlock, 201, stOK, 0, 0, pattern(t2-10, 3)))
 						p := &packetRule{fakeDevice: f, mps: int(mps)}
-						r, err := Open(p, Options{})
+						r, err := Open(p, Options{Clock: frozenClock()})
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -112,7 +112,7 @@ func TestQADrainReadPatternForEveryNumberOfItems(t *testing.T) {
 						f.sendRaw(msg(rspDataBlock, byte(i+1), stOK, 0, 0, qaResp))
 					}
 				}
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -154,7 +154,7 @@ func TestQADrainNeedsTwoTimeoutsInARow(t *testing.T) {
 			}
 			return nil
 		}
-		r, _ := Open(f, Options{})
+		r, _ := Open(f, Options{Clock: frozenClock()})
 		st, err := r.SlotStatus(testBudget)
 		if err != nil || st != SlotActive {
 			t.Fatalf("%v %v: the single timeout ended the drain, and the late answer was taken", st, err)
@@ -177,7 +177,7 @@ func TestQADrainNeedsTwoTimeoutsInARow(t *testing.T) {
 				f.sendRaw(msg(rspSlotStatus, 1, stOK|iccInact, 0, 0, nil)) // arrives in the second window
 			}
 		}
-		r, _ := Open(f, Options{})
+		r, _ := Open(f, Options{Clock: frozenClock()})
 		st, err := r.SlotStatus(testBudget)
 		if err != nil || st != SlotActive {
 			t.Fatalf("%v %v", st, err)
@@ -344,7 +344,7 @@ func (p *closeAware) BulkIn(ep uint8, b []byte, to time.Duration) (int, error) {
 
 func TestQASecondOpenOnAHeldPort(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
-	r1, err := Open(f, Options{})
+	r1, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +352,7 @@ func TestQASecondOpenOnAHeldPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	mark := f.mark()
-	r2, err := Open(f, Options{})
+	r2, err := Open(f, Options{Clock: frozenClock()})
 	if r2 != nil || !errors.Is(err, usbccid.ErrAlreadyClaimed) {
 		t.Fatalf("second Open: %v %v", r2, err)
 	}
@@ -371,7 +371,7 @@ func TestQASecondOpenOnAHeldPort(t *testing.T) {
 	}
 	f.claimed = false // the Port is the same Device only until Close; a new one is a new claim
 	f.closed = false
-	r3, err := Open(f, Options{})
+	r3, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatalf("Open after the first Reader's Close: %v", err)
 	}
@@ -387,14 +387,14 @@ func TestQASecondOpenOnAHeldPort(t *testing.T) {
 func TestQASecondOpenThatFailsBeforeTheClaimClosesTheSharedPort(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
 	p := &closeAware{f}
-	r1, err := Open(p, Options{})
+	r1, err := Open(p, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r1.PowerOn(testBudget); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(p, Options{TransferTimeout: -time.Second}); !errors.Is(err, ErrBadBudget) {
+	if _, err := Open(p, Options{Clock: frozenClock(), TransferTimeout: -time.Second}); !errors.Is(err, ErrBadBudget) {
 		t.Fatalf("err = %v", err)
 	}
 	if !f.closed {
@@ -491,7 +491,7 @@ func TestQAPortCountsMoreThanWasAsked(t *testing.T) {
 				}
 				return got
 			}}
-			r, err := Open(p, Options{})
+			r, err := Open(p, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
