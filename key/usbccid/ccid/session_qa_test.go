@@ -38,7 +38,7 @@ func TestQADrainDropsEveryNumberOfTheFirstThreeMessages(t *testing.T) {
 			for _, i := range c.pick {
 				f.send(stale[i])
 			}
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestQADrainBoundsTheNumberOfItems(t *testing.T) {
 					f.sendRaw([]byte{}) // an empty packet
 				}
 			}
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +101,7 @@ func TestQADrainClearsWhatItRead(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
 	f.send(msg(rspDataBlock, 200, stOK, 0, 0, bytes.Repeat(qaResp, 10)))
 	f.send(msg(rspDataBlock, 201, stOK, 0, 0, bytes.Repeat(qaResp, 3)))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestQADrainOrderAndOpenAndClose(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
 	f.send(staleKinds()[0])
 	f.send(staleKinds()[2])
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestQADrainOrderAndOpenAndClose(t *testing.T) {
 	// Close as the first call: no read, no write.
 	g := newFake(descSpec{}, cardHandler(echoSW))
 	g.send(staleKinds()[1])
-	r2, err := Open(g, Options{})
+	r2, err := Open(g, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestQADrainRunsBeforeWhicheverCallIsFirst(t *testing.T) {
 			f := newFake(descSpec{}, cardHandler(echoSW))
 			f.send(msg(rspSlotStatus, 1, stOK|iccNone, 0, 0, nil))
 			f.send(msg(rspDataBlock, 1, stOK, 0, 0, qaResp))
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +196,7 @@ func TestQADrainRunsBeforeWhicheverCallIsFirst(t *testing.T) {
 // A Transmit that is refused before the port (the card is not powered, a bad command, a bad budget) does not drain.
 func TestQARefusedCallsDoNotDrain(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestQALateAnswerAfterTheDrainWithAnotherNumberIsSkipped(t *testing.T) {
 			}
 			cardHandler(echoSW)(f, m)
 		})
-		r, err := Open(f, Options{})
+		r, err := Open(f, Options{Clock: frozenClock()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +252,7 @@ func TestQARestRiskLateAnswerWithTheSameNumberAfterTheDrain(t *testing.T) {
 		}
 		cardHandler(echoSW)(f, m)
 	})
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ func TestQAEndToEndLostSessionThenLateAnswer(t *testing.T) {
 		}
 		cardHandler(echoSW)(f, m)
 	})
-	r1, err := Open(f, Options{})
+	r1, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestQAEndToEndLostSessionThenLateAnswer(t *testing.T) {
 	silent = false
 	f.send(msg(rspDataBlock, oldSeq, stOK, 0, 0, []byte{0x90, 0x00}))
 	f.send(msg(rspDataBlock, oldSeq, stOK, 0, 0, qaResp))
-	r2, err := Open(f, Options{})
+	r2, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,11 +340,11 @@ func TestQATwoReadersTakeTurnsAcrossTheWrap(t *testing.T) {
 	}
 	fa = newFake(descSpec{}, echoTo(&fb))
 	fb = newFake(descSpec{}, echoTo(&fa))
-	a, err := Open(fa, Options{})
+	a, err := Open(fa, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := Open(fb, Options{})
+	b, err := Open(fb, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,19 +389,19 @@ func TestQATwoReadersTakeTurnsAcrossTheWrap(t *testing.T) {
 // The sequence numbers of a process: each message takes the next, whichever Reader, and after a Reader is lost the next Reader goes on.
 func TestQANumbersContinueAcrossReaders(t *testing.T) {
 	setSeq(5)
-	_, f1 := openPowered(t, Options{}, cardHandler(echoSW))
+	_, f1 := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if f1.outs[0][6] != 6 || f1.outs[1][6] != 7 {
 		t.Errorf("first session: %d %d", f1.outs[0][6], f1.outs[1][6])
 	}
 	// A lost session in the middle.
-	r2, f2, err := openFake(Options{}, func(*fakeDevice, []byte) {})
+	r2, f2, err := openFake(Options{Clock: frozenClock()}, func(*fakeDevice, []byte) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r2.SlotStatus(testBudget); !errors.Is(err, ErrSessionLost) {
 		t.Fatal(err)
 	}
-	_, f3 := openPowered(t, Options{}, cardHandler(echoSW))
+	_, f3 := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 	if f2.outs[0][6] != 8 || f3.outs[0][6] != 9 || f3.outs[1][6] != 10 {
 		t.Errorf("numbers: %d, %d %d", f2.outs[0][6], f3.outs[0][6], f3.outs[1][6])
 	}
@@ -414,7 +414,7 @@ func TestQADeclaredMessageLengthIsHeldOnEveryBuild(t *testing.T) {
 		t.Run(fmt.Sprintf("%#x", declared), func(t *testing.T) {
 			cc := &chainCard{respParts: [][]byte{{0x90, 0x00}}}
 			f := newFake(descSpec{maxMsg: declared, mpsIn: 512, mpsOut: 512}, cc.handler())
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -465,7 +465,7 @@ func TestQAReservedCardStatusForEveryCall(t *testing.T) {
 					}
 					cardHandler(echoSW)(ff, m)
 				}
-				r, ff := openPowered(t, Options{}, h)
+				r, ff := openPowered(t, Options{Clock: frozenClock()}, h)
 				armed = true
 				err := op.call(r, testBudget)
 				if c.ok {
@@ -503,7 +503,7 @@ func TestQASuccessWithACardThatIsNotActive(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("icc%d/Transmit", icc), func(t *testing.T) {
 			armed = false
-			r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if !answer(f, m, msgXfrBlock) {
 					cardHandler(echoSW)(f, m)
 				}
@@ -527,7 +527,7 @@ func TestQASuccessWithACardThatIsNotActive(t *testing.T) {
 		})
 		t.Run(fmt.Sprintf("icc%d/PowerOn", icc), func(t *testing.T) {
 			armed = false
-			r, _, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+			r, _, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if !answer(f, m, msgIccPowerOn) {
 					cardHandler(echoSW)(f, m)
 				}
@@ -546,7 +546,7 @@ func TestQASuccessWithACardThatIsNotActive(t *testing.T) {
 		})
 		t.Run(fmt.Sprintf("icc%d/PowerOff", icc), func(t *testing.T) {
 			armed = false
-			r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if !answer(f, m, msgIccPowerOff) {
 					cardHandler(echoSW)(f, m)
 				}
@@ -561,7 +561,7 @@ func TestQASuccessWithACardThatIsNotActive(t *testing.T) {
 		})
 		t.Run(fmt.Sprintf("icc%d/SlotStatus", icc), func(t *testing.T) {
 			armed = false
-			r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if !answer(f, m, msgGetSlotState) {
 					cardHandler(echoSW)(f, m)
 				}
@@ -582,7 +582,7 @@ func TestQAFailedSlotStatusAndThePowerState(t *testing.T) {
 	for _, icc := range []byte{iccPresent, iccInact, iccNone} {
 		t.Run(fmt.Sprint(icc), func(t *testing.T) {
 			failing := false
-			r, _ := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if failing && m[0] == msgGetSlotState {
 					f.send(msg(rspSlotStatus, m[6], stFailed|icc, 0xFB, 0, nil))
 					return
@@ -651,7 +651,7 @@ func TestQAPanicInThePortLosesTheSession(t *testing.T) {
 		}, func(r *Reader) { _ = r.PowerOff(testBudget) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, f := openPowered(t, Options{}, cardHandler(echoSW))
+			r, f := openPowered(t, Options{Clock: frozenClock()}, cardHandler(echoSW))
 			c.arm(f, f.nIn, f.nOut)
 			var got any
 			func() {
@@ -686,7 +686,7 @@ func TestQAPanicInThePortLosesTheSession(t *testing.T) {
 func TestQAPanicInTheDrain(t *testing.T) {
 	f := newFake(descSpec{}, cardHandler(echoSW))
 	f.onIn = func(*fakeDevice) { panic("the drain read broke") }
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,7 +740,7 @@ func TestQADrainFaults(t *testing.T) {
 			f := newFake(descSpec{}, cardHandler(echoSW))
 			f.send(msg(rspDataBlock, 9, stOK, 0, 0, qaResp))
 			p := &tweakPort{fakeDevice: f, inN: c.in}
-			r, err := Open(p, Options{})
+			r, err := Open(p, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -754,7 +754,7 @@ func TestQADrainFaults(t *testing.T) {
 	}
 	t.Run("a timeout inside the drain is a quiet pipe, whatever wraps it", func(t *testing.T) {
 		f := newFake(descSpec{}, cardHandler(echoSW))
-		r, _ := Open(f, Options{})
+		r, _ := Open(f, Options{Clock: frozenClock()})
 		if _, err := r.SlotStatus(testBudget); err != nil {
 			t.Fatal(err)
 		}
@@ -762,7 +762,7 @@ func TestQADrainFaults(t *testing.T) {
 	t.Run("the drain of a lost-then-new session after a stall", func(t *testing.T) {
 		f := newFake(descSpec{}, cardHandler(echoSW))
 		f.inFail = func(int) error { return usbccid.ErrStalled }
-		r, _ := Open(f, Options{})
+		r, _ := Open(f, Options{Clock: frozenClock()})
 		_, err := r.PowerOn(testBudget)
 		lostWith(t, err, usbccid.ErrStalled)
 		if f.nOut != 0 {
@@ -793,7 +793,7 @@ func TestQAEmptyReadAfterTheDrain(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -811,7 +811,7 @@ func TestQAEmptyReadAfterTheDrain(t *testing.T) {
 	}
 	t.Run("not for the second exchange", func(t *testing.T) {
 		n := 0
-		r, f, err := openFake(Options{}, func(f *fakeDevice, m []byte) {
+		r, f, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 			n++
 			if n == 2 {
 				f.sendRaw([]byte{})
@@ -934,7 +934,7 @@ func TestQADrainDoesNotCallAShortenedReadQuiet(t *testing.T) {
 // A typed nil *usbccid.Device is a nil Port, not a Port that panics at its first call.
 func TestQAOpenWithATypedNilDevice(t *testing.T) {
 	var d *usbccid.Device
-	r, err := Open(d, Options{})
+	r, err := Open(d, Options{Clock: frozenClock()})
 	if r != nil || !errors.Is(err, ErrNotOpen) {
 		t.Fatalf("%v %v", r, err)
 	}

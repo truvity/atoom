@@ -17,7 +17,7 @@ import (
 func TestQAOutgoingHeadersByteByByte(t *testing.T) {
 	setSeq(0) // the numbers of the process counter start here at 1
 	f := newFake(descSpec{}, cardHandler(echoSW))
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestQAOutgoingHeadersOfChainedMessages(t *testing.T) {
 			setSeq(0)
 			cc := &chainCard{respParts: [][]byte{{0x01}, {0x90, 0x00}}} // two blocks, so one continuation
 			f := newFake(c.spec, cc.handler())
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +112,7 @@ func TestQAIncomingHeaderFields(t *testing.T) {
 	}
 	t.Run("failed answer", func(t *testing.T) {
 		for _, c := range []struct{ status, code, icc byte }{{0x40, 0xE0, 0}, {0x41, 0xFE, 1}, {0x42, 0xF2, 2}, {0x7D, 0x05, 1}} {
-			r, _ := openPowered(t, Options{}, reply(func(seq byte) []byte { return msg(rspDataBlock, seq, c.status, c.code, 0x55, qaResp) }))
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, reply(func(seq byte) []byte { return msg(rspDataBlock, seq, c.status, c.code, 0x55, qaResp) }))
 			_, err := r.Transmit(apduSelect, testBudget)
 			var ce *CommandError
 			if !errors.As(err, &ce) || *ce != (CommandError{Op: "XfrBlock", Code: c.code, ICCStatus: c.icc}) {
@@ -123,7 +123,7 @@ func TestQAIncomingHeaderFields(t *testing.T) {
 	t.Run("data of the length that the header says", func(t *testing.T) {
 		for _, n := range []int{2, 3, 255, 256, 257, 261} {
 			data := bytes.Repeat([]byte{0x77}, n)
-			r, _ := openPowered(t, Options{}, reply(func(seq byte) []byte {
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, reply(func(seq byte) []byte {
 				m := msg(rspDataBlock, seq, stOK, 0xAB, 0, data) // bError of an accepted answer is not looked at
 				return m
 			}))
@@ -146,7 +146,7 @@ func TestQAIncomingHeaderFields(t *testing.T) {
 			{[4]byte{0x00, 0x00, 0x01, 0x00}, 0, false}, // 65536
 			{[4]byte{0x00, 0x00, 0x00, 0x01}, 0, false}, // 16 MiB
 		} {
-			r, _ := openPowered(t, Options{}, reply(func(seq byte) []byte {
+			r, _ := openPowered(t, Options{Clock: frozenClock()}, reply(func(seq byte) []byte {
 				m := msg(rspDataBlock, seq, stOK, 0, 0, bytes.Repeat([]byte{0x31}, c.data))
 				copy(m[1:5], c.len4[:])
 				return m
@@ -159,7 +159,7 @@ func TestQAIncomingHeaderFields(t *testing.T) {
 	})
 	t.Run("bmICCStatus of the slot status", func(t *testing.T) {
 		for status, want := range map[byte]SlotState{0x00: SlotActive, 0x01: SlotInactive, 0x02: SlotEmpty} {
-			r, _, err := openFake(Options{}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], status, 0, 0, nil)) })
+			r, _, err := openFake(Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) { f.send(msg(rspSlotStatus, m[6], status, 0, 0, nil)) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,7 +174,7 @@ func TestQAIncomingHeaderFields(t *testing.T) {
 func TestQASequenceNumbersCountEveryMessage(t *testing.T) {
 	setSeq(0)
 	cc := &chainCard{respParts: [][]byte{{0x01}, {0x02}, {0x90, 0}}}
-	r, f, err := openFake(Options{}, cc.handler())
+	r, f, err := openFake(Options{Clock: frozenClock()}, cc.handler())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestQAStaleAnswersAcrossTheWrap(t *testing.T) {
 				}
 				f.send(msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0x00}))
 			}
-			r, f := openPowered(t, Options{}, h)
+			r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 			for i := 0; len(f.outs) < 250; i++ { // the next sequence number is 251
 				if _, err := r.Transmit(apduSelect, testBudget); err != nil {
 					t.Fatal(err)
@@ -255,7 +255,7 @@ func TestQAStaleAnswersAcrossTheWrap(t *testing.T) {
 
 // An answer for a sequence number that has not been used yet is not for this call either.
 func TestQAAnswerFromTheFutureIsStale(t *testing.T) {
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] == msgXfrBlock {
 			f.send(msg(rspDataBlock, m[6]+1, stOK, 0, 0, qaResp))
 			f.send(msg(rspDataBlock, m[6], stOK, 0, 0, []byte{0x90, 0}))
@@ -289,7 +289,7 @@ func TestQATimeExtensions(t *testing.T) {
 					}
 					cardHandler(echoSW)(f, m)
 				}
-				r, f := openPowered(t, Options{}, h)
+				r, f := openPowered(t, Options{Clock: frozenClock()}, h)
 				extra = true
 				outs := len(f.outs)
 				var err error
@@ -323,7 +323,7 @@ func TestQATimeExtensions(t *testing.T) {
 
 // The count of stale answers is not reset by the time extensions between them.
 func TestQATimeExtensionsDoNotResetTheStaleCount(t *testing.T) {
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] == msgXfrBlock {
 			for i := range MaxStaleAnswers + 1 {
 				f.send(msg(rspDataBlock, m[6], stTimeExt, 1, 0, nil))
@@ -341,7 +341,7 @@ func TestQATimeExtensionsDoNotResetTheStaleCount(t *testing.T) {
 
 // A stale time extension (another sequence number) is a stale answer, not a wait of this call.
 func TestQAStaleTimeExtensionCounts(t *testing.T) {
-	r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+	r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 		if m[0] == msgXfrBlock {
 			for i := range MaxStaleAnswers + 1 {
 				f.send(msg(rspDataBlock, m[6]-1-byte(i), stTimeExt, 1, 0, nil))
@@ -407,7 +407,7 @@ func TestQATimeExtensionsInsideChains(t *testing.T) {
 		}
 		return false
 	}
-	r, f := openPowered(t, Options{}, dev.handler())
+	r, f := openPowered(t, Options{Clock: frozenClock()}, dev.handler())
 	outs := len(f.outs)
 	got, err := r.Transmit(qaLong, testBudget)
 	want := append(append(bytes.Repeat([]byte{1}, 100), bytes.Repeat([]byte{2}, 100)...), 0x90, 0x00)
@@ -425,7 +425,7 @@ func TestQAStaleAnswersAndTimeExtensionsAreClearedAtOnce(t *testing.T) {
 	for _, kind := range []string{"stale", "time extension"} {
 		t.Run(kind, func(t *testing.T) {
 			armed := false
-			r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if armed && m[0] == msgXfrBlock {
 					data := bytes.Repeat(qaResp, 3)
 					if kind == "stale" {

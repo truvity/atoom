@@ -34,7 +34,7 @@ func TestQAChainCommandSizes(t *testing.T) {
 			t.Run(fmt.Sprintf("message %d, command %d", maxMsg, n), func(t *testing.T) {
 				cc := &chainCard{respParts: [][]byte{{0x90, 0x00}}}
 				f := newFake(descSpec{maxMsg: uint32(maxMsg), mpsIn: 512, mpsOut: 512}, cc.handler()) //nolint:gosec // at most 65536
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -90,7 +90,7 @@ func TestQAChainResponseSizes(t *testing.T) {
 				blocks := cut(want, room)
 				cc := &chainCard{respParts: blocks}
 				f := newFake(descSpec{maxMsg: uint32(maxMsg), mpsIn: 512, mpsOut: 512}, cc.handler()) //nolint:gosec // at most 65536
-				r, err := Open(f, Options{})
+				r, err := Open(f, Options{Clock: frozenClock()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -158,7 +158,7 @@ func TestQAChainParameterValues(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			i := 0
 			var want []byte
-			r, f := openPowered(t, Options{}, func(f *fakeDevice, m []byte) {
+			r, f := openPowered(t, Options{Clock: frozenClock()}, func(f *fakeDevice, m []byte) {
 				if m[0] != msgXfrBlock {
 					cardHandler(echoSW)(f, m)
 					return
@@ -216,7 +216,7 @@ func TestQAChainAcknowledgementValues(t *testing.T) {
 				}
 				return false
 			}
-			r, f := openPowered(t, Options{}, dev.handler())
+			r, f := openPowered(t, Options{Clock: frozenClock()}, dev.handler())
 			got, err := r.Transmit(qaLong, testBudget)
 			if c.ok {
 				if err != nil || !bytes.Equal(got, []byte{0x90, 0}) {
@@ -240,7 +240,7 @@ func TestQAChainLastBlockAnsweredWithAnAcknowledgement(t *testing.T) {
 		}
 		return false
 	}
-	r, f := openPowered(t, Options{}, dev.handler())
+	r, f := openPowered(t, Options{Clock: frozenClock()}, dev.handler())
 	_, err := r.Transmit(qaLong, testBudget)
 	lostWith(t, err, ErrProtocol)
 	untouched(t, r, f, err)
@@ -252,7 +252,7 @@ func TestQAShortLevelRefusesALongCommand(t *testing.T) {
 	for _, maxMsg := range []uint32{271, 1000, 65536, 1 << 20} {
 		t.Run(fmt.Sprint(maxMsg), func(t *testing.T) {
 			f := newFake(descSpec{features: featuresShort, maxMsg: maxMsg, mpsIn: 512, mpsOut: 512}, cardHandler(func([]byte) []byte { return []byte{0x90, 0} }))
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,7 +297,7 @@ func TestQAShortLevelHasNoResponseChain(t *testing.T) {
 		}
 		cardHandler(echoSW)(f, m)
 	})
-	r, err := Open(f, Options{})
+	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestQAShortLevelHasNoResponseChain(t *testing.T) {
 func TestQAChainLeavesNothingInTheBuffers(t *testing.T) {
 	blocks := cut(pattern(5000, 9), 261)
 	cc := &chainCard{respParts: blocks}
-	r, _ := openPowered(t, Options{}, cc.handler())
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	got, err := r.Transmit(append(append([]byte(nil), qaCmd...), pattern(2000, 1)...), testBudget)
 	if err != nil || !bytes.Equal(got, pattern(5000, 9)) {
 		t.Fatalf("%d bytes, %v", len(got), err)

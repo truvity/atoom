@@ -132,6 +132,14 @@ const (
 	pastBudget  = 150 * time.Millisecond
 )
 
+// pastBudget must be past the budget and short of MaxDrainTime: a drain read that takes more than MaxDrainTime ends the session as a
+// drain that is not quiet, before the budget is looked at (TestQADrainLimitIsReportedBeforeTheBudget), and a test that wants the budget
+// error would meet the other one. These lines do not compile when the constants are moved across either edge.
+const (
+	_ = uint(pastBudget - smallBudget - 1)
+	_ = uint(MaxDrainTime - pastBudget - 1)
+)
+
 // runLost runs the case and holds the lost-session rule: ErrSessionLost with the cause reachable, no secret in the text, the buffers
 // clear, every later call answers with the same error without one call on the port, and Close still releases and closes the port.
 func runLost(t *testing.T, c lostCase) {
@@ -139,8 +147,9 @@ func runLost(t *testing.T, c lostCase) {
 	var armed atomic.Bool
 	// The Reader reads a virtual clock that the fake moves (a reply or a hook calls f.pass), so that a case that runs a budget out does
 	// it by moving time, and no case waits.
-	clk := usbccidtest.NewDefaultClock()
-	if c.opts.Clock == nil {
+	clk, ok := c.opts.Clock.(*usbccidtest.Clock)
+	if !ok { // the case brought no virtual clock of its own
+		clk = usbccidtest.NewDefaultClock()
 		c.opts.Clock = clk
 	}
 	h := func(f *fakeDevice, m []byte) {
@@ -263,7 +272,7 @@ type qaFault struct {
 
 func (q qaFault) lostCase(op opCase) lostCase {
 	// A transfer timeout shorter than the budget, so that a timeout of the transfer is not taken for the budget running out.
-	c := lostCase{name: op.name + "/" + q.name, cause: q.cause, not: q.not, opts: Options{TransferTimeout: time.Second}}
+	c := lostCase{name: op.name + "/" + q.name, cause: q.cause, not: q.not, opts: Options{Clock: frozenClock(), TransferTimeout: time.Second}}
 	b := q.budget
 	if b == 0 {
 		b = testBudget

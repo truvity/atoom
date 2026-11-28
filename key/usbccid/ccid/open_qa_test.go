@@ -137,7 +137,7 @@ func TestQADescriptorRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(descSpec{}, cardHandler(echoSW))
 			f.desc = c.b
-			var opts Options
+			opts := Options{Clock: frozenClock()}
 			if c.cand != nil {
 				opts.Candidate = c.cand
 			}
@@ -210,7 +210,7 @@ func TestQADescriptorShapesThatAreAccepted(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(descSpec{}, cardHandler(echoSW))
 			f.desc = c.b
-			var opts Options
+			opts := Options{Clock: frozenClock()}
 			if c.cand != nil {
 				opts.Candidate = c.cand
 			}
@@ -239,7 +239,7 @@ func TestQAOpenFailsAtTheClaim(t *testing.T) {
 	for _, cause := range []error{usbccid.ErrBusy, usbccid.ErrNoSuchInterface, usbccid.ErrGone, usbccid.ErrClosed, errors.New("fake: another error")} {
 		f := newFake(descSpec{}, cardHandler(echoSW))
 		f.claimErr = cause
-		r, err := Open(f, Options{})
+		r, err := Open(f, Options{Clock: frozenClock()})
 		if r != nil || !errors.Is(err, cause) {
 			t.Errorf("%v: r=%v err=%v", cause, r, err)
 		}
@@ -249,7 +249,7 @@ func TestQAOpenFailsAtTheClaim(t *testing.T) {
 	}
 	f := newFake(descSpec{}, nil)
 	f.descErr = usbccid.ErrClosed
-	if r, err := Open(f, Options{}); r != nil || !errors.Is(err, usbccid.ErrClosed) || fmt.Sprint(f.calls) != "[descriptors close]" {
+	if r, err := Open(f, Options{Clock: frozenClock()}); r != nil || !errors.Is(err, usbccid.ErrClosed) || fmt.Sprint(f.calls) != "[descriptors close]" {
 		t.Errorf("r=%v err=%v calls=%v", r, err, f.calls)
 	}
 }
@@ -258,7 +258,7 @@ func TestQAOpenFailsAtTheClaim(t *testing.T) {
 func TestQAOpenRefusalWhenCloseFails(t *testing.T) {
 	f := newFake(descSpec{maxSlot: 1}, nil)
 	f.closeErr = errors.New("fake: close failed")
-	if _, err := Open(f, Options{}); !errors.Is(err, ErrSeveralSlots) {
+	if _, err := Open(f, Options{Clock: frozenClock()}); !errors.Is(err, ErrSeveralSlots) {
 		t.Errorf("err = %v", err)
 	}
 }

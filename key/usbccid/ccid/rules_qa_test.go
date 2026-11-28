@@ -53,7 +53,7 @@ func TestQAChainSecondAndLaterBlockValues(t *testing.T) {
 					params = append(params, chainEnd) // only 0x03 continues: one more block
 				}
 				c := &chainByValues{params: params}
-				r, f := openPowered(t, Options{}, c.handler())
+				r, f := openPowered(t, Options{Clock: frozenClock()}, c.handler())
 				outs := len(f.outs)
 				got, err := r.Transmit(apduSelect, testBudget)
 				good := v == chainEnd || v == chainMiddle
@@ -91,7 +91,7 @@ func TestQAChainOfManyMiddleBlocksToTheLimit(t *testing.T) {
 	want := pattern(MaxResponseAPDU, 4)
 	blocks := cut(want, 261)
 	cc := &chainCard{respParts: blocks}
-	r, _ := openPowered(t, Options{}, cc.handler())
+	r, _ := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 	got, err := r.Transmit(apduSelect, testBudget)
 	if err != nil || !bytes.Equal(got, want) || len(blocks) < 200 {
 		t.Fatalf("%d bytes in %d blocks, %v", len(got), len(blocks), err)
@@ -114,7 +114,7 @@ func TestQAShortLevelChainValueInTheAnswerOfTransmit(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -150,7 +150,7 @@ func TestQAShortLevelChainValueInTheAnswerToReset(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,7 +189,7 @@ func TestQAChainByteWhereItIsNotAChainByte(t *testing.T) {
 					cardHandler(echoSW)(f, m)
 				}
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func TestQAChainByteWhereItIsNotAChainByte(t *testing.T) {
 				}
 				cardHandler(echoSW)(f, m)
 			})
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,7 +232,7 @@ func TestQAChainByteWhereItIsNotAChainByte(t *testing.T) {
 	})
 	t.Run("extended level still chains", func(t *testing.T) {
 		cc := &chainCard{respParts: [][]byte{{1, 2}, {3, 0x90, 0}}}
-		r, _ := openPowered(t, Options{}, cc.handler())
+		r, _ := openPowered(t, Options{Clock: frozenClock()}, cc.handler())
 		if got, err := r.Transmit(apduSelect, testBudget); err != nil || !bytes.Equal(got, []byte{1, 2, 3, 0x90, 0}) {
 			t.Fatalf("%x %v", got, err)
 		}
@@ -266,7 +266,7 @@ func TestQAShortLevelChainByteInFailedAnswersAndTimeExtensions(t *testing.T) {
 						}
 						cardHandler(echoSW)(f, m)
 					})
-					r, err := Open(f, Options{})
+					r, err := Open(f, Options{Clock: frozenClock()})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -554,6 +554,41 @@ func TestQABudgetFailureAfterAPortCallLosesTheSession(t *testing.T) {
 	})
 }
 
+// When one drain read takes longer than both the budget and MaxDrainTime, both limits are gone at the next turn, and the reader reports
+// the drain: its check of MaxDrainTime comes first in the turn, before the check of the budget. This pins that order, which is what the
+// code does today and the same on every machine; on the real clock a slow runner reached this state by itself, with the sleep of a test
+// that wanted the budget error, and failed once. The read takes MaxDrainTime exactly, which is the first value that ends the drain, and
+// then a good deal more. Either way the session is lost, and the cause is the protocol error and not the budget.
+func TestQADrainLimitIsReportedBeforeTheBudget(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		take time.Duration
+	}{
+		{"the read takes exactly MaxDrainTime", MaxDrainTime},
+		{"the read takes far more", 3 * MaxDrainTime},
+	} {
+		for _, op := range []opCase{qaOps[0], qaOps[1], qaOps[3]} {
+			t.Run(c.name+": "+op.name, func(t *testing.T) {
+				clk := usbccidtest.NewDefaultClock()
+				f := newFake(descSpec{}, cardHandler(echoSW))
+				f.clk = clk
+				f.send(msg(rspDataBlock, 77, stOK, 0, 0, qaResp))
+				f.onIn = func(f *fakeDevice) { f.pass(c.take) }
+				r, _ := Open(f, Options{Clock: clk})
+				err := op.call(r, smallBudget) // less than the time that the read takes
+				lostWith(t, err, ErrProtocol)
+				if errors.Is(err, ErrBudgetExhausted) {
+					t.Errorf("err = %v: the budget is reported, where the drain limit was reached first", err)
+				}
+				if !strings.Contains(err.Error(), "MaxDrainTime") || f.nOut != 0 || f.nIn != 1 {
+					t.Errorf("err = %v, %d writes, %d reads", err, f.nOut, f.nIn)
+				}
+				untouched(t, r, f, err)
+			})
+		}
+	}
+}
+
 // The invariant, searched at random: whenever a call returns ErrBudgetExhausted and the session is not lost, the call made not one call
 // on the Port; and when it made a call on the Port, the session is lost or the call succeeded or failed for another reason. The time
 // that every Port call takes (virtual, moved by the fake) and the budgets are random, so the call is cut at every place. A small
@@ -642,7 +677,7 @@ func TestQAEveryPacketSizeOfTheBulkEndpoints(t *testing.T) {
 			}
 			f := newFake(descSpec{}, nil)
 			f.desc = b
-			r, err := Open(f, Options{})
+			r, err := Open(f, Options{Clock: frozenClock()})
 			if legal[v] {
 				accepted++
 				if err != nil || fmt.Sprint(f.calls) != "[descriptors claim]" {
