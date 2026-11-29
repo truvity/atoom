@@ -177,8 +177,11 @@ func TestTimeWaitsScanner(t *testing.T) {
 // slow runner, on the real clock, with nothing in it that slept for longer than the budget. So every Options in the tests of this package
 // says which clock its Reader reads: a virtual one (frozenClock, a usbccidtest.Clock) or, on purpose, `Clock: nil`.
 
-// optionsWithoutClock parses one Go source file and returns, as "file:line:col", every composite literal of the type Options in it that has
-// no Clock field, and every `var o Options` (the zero value has none). A literal written as `Options{Clock: nil}` names the real clock and passes: it is a choice, and it stands out.
+// optionsWithoutClock parses one Go source file and returns, as "file:line:col", every Options in it that is written out with no clock: a
+// composite literal of the type Options that has no Clock field, a `var o Options` and a `new(Options)` (both are the zero value, which has
+// no clock). A literal written as `Options{Clock: nil}` names the real clock and passes: it is a choice, and it stands out. The scan reads
+// the syntax and finds the type by its bare name. It does not see an Options that is not written out: a struct field or a parameter of that
+// type, the result of a function, an element of a literal that leaves out its type (`[]Options{{}}`), or the type under another name.
 func optionsWithoutClock(filename string, src []byte) ([]string, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, filename, src, parser.SkipObjectResolution)
@@ -190,6 +193,14 @@ func optionsWithoutClock(filename string, src []byte) ([]string, error) {
 		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Values) == 0 { // var o Options: the zero value, which has no clock
 			if id, ok := vs.Type.(*ast.Ident); ok && id.Name == "Options" {
 				found = append(found, fset.Position(vs.Pos()).String())
+			}
+			return true
+		}
+		if call, ok := n.(*ast.CallExpr); ok { // new(Options): a pointer to the zero value
+			if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "new" && len(call.Args) == 1 {
+				if id, ok := call.Args[0].(*ast.Ident); ok && id.Name == "Options" {
+					found = append(found, fset.Position(call.Pos()).String())
+				}
 			}
 			return true
 		}
@@ -257,6 +268,11 @@ func TestOptionsWithoutClockScanner(t *testing.T) {
 		{"a zero value in a function", head + "func f() {\n\tvar o Options\n\t_ = o\n}\n", 1},
 		{"a variable with a value", head + "var o Options = Options{Clock: c}\n", 0},
 		{"a variable of another type", head + "var o Option\n", 0},
+		{"new", head + "func f() {\n\t_ = new(Options)\n}\n", 1},
+		{"new in a call", head + "func f() { _, _ = Open(nil, *new(Options)) }\n", 1},
+		{"new twice", head + "func f() { _, _ = new(Options), new(Options) }\n", 2},
+		{"new of another type", head + "func f() {\n\t_ = new(Option)\n\t_ = new(other.Options)\n\t_ = new(int)\n}\n", 0},
+		{"a call of another function", head + "func f() { _ = renew(Options) }\n", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := optionsWithoutClock("x_test.go", []byte(c.src))
