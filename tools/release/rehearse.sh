@@ -72,7 +72,8 @@ gomod fixture/awskms fixture common
 git_ add -A
 git_ commit -q -m "fixture libraries"
 # fixture/software changes after the last release; common does not.
-echo "// changed" >"$repo/fixture/software/doc.go"
+# The isolation check reads every Go file of the copy for its imports, so this file has a package clause.
+printf '// changed\npackage software\n' >"$repo/fixture/software/doc.go"
 git_ add -A
 git_ commit -q -m "change fixture/software"
 
