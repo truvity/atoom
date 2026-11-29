@@ -5,7 +5,7 @@ The USB layer under a smart-card driver that speaks CCID over direct USB ([recor
 | | |
 | --- | --- |
 | Go module | `github.com/truvity/atoom/key/usbccid` (requires `golang.org/x/sys` and no atoom module) |
-| Packages | `usbccid` (the USB layer, this page), `usbccid/ccid` (the CCID reader on a `Port`, below) and `usbccid/usbccidtest` (TEST-ONLY support: a virtual clock for `ccid.Options.Clock`; no program imports it) |
+| Packages | `usbccid` (the USB layer, this page), `usbccid/ccid` (the CCID reader on a `Port`, below) and `usbccid/usbccidtest` (TEST-ONLY support: a virtual clock for `ccid.Options.Clock` and a simulated CCID reader at the level of the `Port`; no program imports it) |
 | API | `Discover`, `DiscoverHost` (`Candidate`, `Filter`) read a sysfs tree; `Open` gives a `Device`, which is a `Port`: `Descriptors`, `Claim`, `Release`, `BulkOut`, `BulkIn`, `Close`; the errors `ErrBusy`, `ErrAlreadyClaimed`, `ErrGone`, `ErrTimeout`, `ErrStalled`, `ErrClosed`, `ErrNotSupported` |
 | Platforms | Linux (amd64 and arm64). On any other system the module builds and every entry point returns `ErrNotSupported` (`Release` and `Close` return nil) |
 | Documentation | the package comment (`go doc`), the doc comment of each name |
@@ -39,6 +39,22 @@ A reader that sends **one command APDU** to the card and returns its **response 
 
 The package comment (`go doc`) holds the rules and the section "What the layer above must not assume".
 
+## The simulated reader: `usbccid/usbccidtest`
+
+TEST-ONLY support (import path `github.com/truvity/atoom/key/usbccid/usbccidtest`; standard library and `usbccid` only, no build constraint, no cgo, no goroutine, timer or channel). Besides the virtual `Clock`, it simulates a CCID reader and its USB device at the level of the `Port`, so that the real `ccid.Reader` and any driver above it run with no hardware and no sleep: `NewDevice(clock, card, spec)` makes a device, `Device.Open` gives a handle (`*Port`) that implements `usbccid.Port`.
+
+| | |
+| --- | --- |
+| Card | `Card` is three calls (`PowerOn`, `PowerOff`, `Exchange`, which returns the response and the time the card takes); `EchoCard` answers the data of a command and `90 00` |
+| Device | `Spec` sets the descriptors: two HID interfaces and one CCID interface, made-up ids, extended APDU level by default (short as an option), message length 271 and packet size 64 by default |
+| Reader | answers GetSlotStatus, IccPowerOn (a power cycle of the card), IccPowerOff and XfrBlock with the chaining of extended APDU level in both directions; a refused message gets the failed command status and an error byte |
+| Pipes | as usbfs: a read ends at a full buffer or a short packet, an overflow is `EOVERFLOW`, a message of whole packets is followed by an empty packet (`Spec.NoZLP` switches it off) |
+| Time | only the virtual clock, moved by the simulator inside `BulkIn`: nothing due inside the window moves it by exactly the timeout and gives `ErrTimeout` and `ETIMEDOUT`; a message due at the deadline is delivered (`Spec.DueAtDeadlineTimesOut` flips it) |
+| Faults | `HoldInterface`, `ReleaseInterface`, `BusyUntil` (another holder), `ClaimAttempts` (nobody retried), `InjectLate` (a stale answer), `FailNext` (a stall, a protocol error), `NotQuiet`, `OutCost` |
+| Log | `Device.Log` has one `Entry` per bulk call (direction, message type, sequence number, length, time) and never a payload byte; a `Device` and a `Port` print a fixed text, so a test that logs one cannot print a PIN |
+
+It models a correct reader and the faults of its environment, not protocol corruption (the white-box fake in the tests of `ccid` does that), and not yet several devices, discovery, unplugging or time-extension messages. The package comment holds the table "What is assumed" of what had to be guessed about a real reader. The tests run the real `ccid.Reader` over it, and a test of the package checks its own source against an allow-list.
+
 ## Tests
 
-A test never opens a node under `/dev/bus/usb` and never reads the real `/sys/bus/usb`: `Discover` takes a made-up tree under `t.TempDir()`, `Open` is given only paths under it, and the layers above use a fake `Port`; the tests of `ccid` run against one, byte for byte, with no device. The tests that need an exact time give the reader a `usbccidtest.Clock` and move it from inside the fake `Port` instead of sleeping.
+A test never opens a node under `/dev/bus/usb` and never reads the real `/sys/bus/usb`: `Discover` takes a made-up tree under `t.TempDir()`, `Open` is given only paths under it, and the layers above use a fake `Port` (or the simulated one of `usbccidtest`); the tests of `ccid` run against one, byte for byte, with no device. The tests that need an exact time give the reader a `usbccidtest.Clock` and move it from inside the fake `Port` instead of sleeping.
