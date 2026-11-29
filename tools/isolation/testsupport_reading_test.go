@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +30,32 @@ func mustSymlink(t *testing.T, target, link string) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("no symbolic links here: %v", err)
 	}
+}
+
+// fsTellsCase reports whether the filesystem of the temporary directory tells x from X. One that does not (the usual one of a Mac) holds
+// one file for Tools/x.go and tools/x.go, so a test that needs both leaves one of them out.
+func fsTellsCase(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Lstat(filepath.Join(dir, "PROBE"))
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, fs.ErrNotExist):
+		return true
+	}
+	t.Fatal(err)
+	return false
+}
+
+// fsTakesName reports whether the filesystem of the temporary directory accepts a file of this name. One that holds names of valid UTF-8
+// only refuses a name such as "a\xffb".
+func fsTakesName(t *testing.T, name string) bool {
+	t.Helper()
+	return os.WriteFile(filepath.Join(t.TempDir(), name), nil, 0o600) == nil
 }
 
 // violation is a tree with one package that imports test support.
@@ -303,15 +331,18 @@ func TestTargetAtTheRootOnly(t *testing.T) {
 		"destination/target/x.go":          goFile("x", []string{"common/call/calltest"}),
 		"a/b/target/x.go":                  goFile("x", []string{"common/call/calltest"}),
 		"targets/x.go":                     goFile("x", []string{"common/call/calltest"}),
-		"Target/x.go":                      goFile("x", []string{"common/call/calltest"}),
 	}
-	got := problemsOf(t, files, nil)
 	want := []string{
-		"Target (go file x.go): imports common/call/calltest" + support,
 		"a/b/target (go file x.go): imports common/call/calltest" + support,
 		"destination/target (go file x.go): imports common/call/calltest" + support,
 		"targets (go file x.go): imports common/call/calltest" + support,
 	}
+	// Target is a directory that is read. A filesystem that does not tell Target from target cannot hold both.
+	if fsTellsCase(t) {
+		files["Target/x.go"] = goFile("x", []string{"common/call/calltest"})
+		want = append([]string{"Target (go file x.go): imports common/call/calltest" + support}, want...)
+	}
+	got := problemsOf(t, files, nil)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
@@ -430,6 +461,9 @@ func TestQuoting(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.want, func(t *testing.T) {
+			if !fsTakesName(t, c.file) {
+				t.Skipf("this filesystem refuses the name %q", c.file)
+			}
 			got := problemsOf(t, map[string]string{
 				"common/call/calltest/calltest.go": goFile("calltest", nil),
 				"app/" + c.file:                    goFile("app", []string{"common/call/calltest"}),
@@ -441,15 +475,17 @@ func TestQuoting(t *testing.T) {
 		})
 	}
 	t.Run("a directory", func(t *testing.T) {
-		got := problemsOf(t, map[string]string{
+		files := map[string]string{
 			"common/call/calltest/calltest.go": goFile("calltest", nil),
 			"a\tb/app.go":                      goFile("app", []string{"common/call/calltest"}),
-			"c\xfed/app.go":                    goFile("app", []string{"common/call/calltest"}),
-		}, nil)
-		want := []string{
-			`"a\tb" (go file app.go): imports common/call/calltest` + support,
-			`"c\xfed" (go file app.go): imports common/call/calltest` + support,
 		}
+		want := []string{`"a\tb" (go file app.go): imports common/call/calltest` + support}
+		// A filesystem that holds valid UTF-8 only cannot hold the second directory.
+		if fsTakesName(t, "c\xfed") {
+			files["c\xfed/app.go"] = goFile("app", []string{"common/call/calltest"})
+			want = append(want, `"c\xfed" (go file app.go): imports common/call/calltest`+support)
+		}
+		got := problemsOf(t, files, nil)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
@@ -618,8 +654,15 @@ func TestMainReadsALinkedRootForEveryRule(t *testing.T) {
 // TestMainPrintsProblemsOfEveryRuleAsPlainOrQuoted holds how main prints a problem of the rules about modules: as it is when the name holds
 // printable characters only (a space, a quote, a letter outside ASCII), and as one quoted line when it holds a tab or invalid UTF-8.
 func TestMainPrintsProblemsOfEveryRuleAsPlainOrQuoted(t *testing.T) {
-	var files = map[string]string{}
-	for _, dir := range []string{"\u00e9 d", "q\"x", "tab\there", "bad\xffname"} {
+	files := map[string]string{}
+	dirs := []string{"\u00e9 d", "q\"x", "tab\there"}
+	wants := []string{"\u00e9 d", "q\"x", `"tab\there`}
+	// A filesystem that holds valid UTF-8 only cannot hold the last directory.
+	if fsTakesName(t, "bad\xffname") {
+		dirs = append(dirs, "bad\xffname")
+		wants = append(wants, `"bad\xffname`)
+	}
+	for _, dir := range dirs {
 		files[dir+"/go.mod"] = "module " + modulePrefix + "x\n\ngo 1.21\n"
 	}
 	root := mainTree(t, files)
@@ -629,8 +672,12 @@ func TestMainPrintsProblemsOfEveryRuleAsPlainOrQuoted(t *testing.T) {
 	}
 	const tail = ": has a go.mod that go.work does not list"
 	var wantLines []string
-	for _, l := range []string{"\u00e9 d" + tail, "q\"x" + tail, `"tab\there` + tail + `"`, `"bad\xffname` + tail + `"`} {
-		wantLines = append(wantLines, "isolation: "+l)
+	for _, w := range wants {
+		if strings.HasPrefix(w, `"`) {
+			wantLines = append(wantLines, "isolation: "+w+tail+`"`)
+		} else {
+			wantLines = append(wantLines, "isolation: "+w+tail)
+		}
 	}
 	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 	for _, l := range lines {
