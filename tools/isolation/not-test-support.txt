@@ -1,0 +1,12 @@
+# Directories whose name ends in "test" and that are not test support. The rule (tools/isolation/testsupport.go): no package and no main
+# imports a test support package, and a package is test support when the last element of its directory ends in "test" or when it sits below
+# such a directory. One directory per line.
+#
+# Add a line only for a directory that programs import and whose name ends in "test" for another reason, and write the reason beside it. The
+# text of the pull request that adds the line names the directory and the reason. A line holds for that directory and not for what is below
+# it: a package below it whose name ends in "test" is still test support. A line that names no directory, or a name that does not end in
+# "test", is a problem the tool reports.
+
+# The check of a YubiKey PIV attestation: its name ends in "test" because of the word "attest", and it is a library that the card driver and
+# every consumer that reads an attestation import. Its test support is key/pivattest/attesttest and key/pivattest/pivtest, which are below it and are not excepted.
+key/pivattest
