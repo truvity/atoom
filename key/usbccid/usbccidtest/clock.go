@@ -1,13 +1,3 @@
-// Package usbccidtest is TEST-ONLY support for the tests of programs that read a card over the CCID layer of this module (the package
-// ccid), and for the tests of the module itself. No program imports it, and it holds nothing that opens a device, reads the sysfs tree of
-// the machine or talks to a card: a test of a program that uses it still gives the reader a fake Port.
-//
-// It holds one thing for now: a virtual clock, Clock, to give to ccid.Options.Clock. The reader never sleeps; it reads the clock to
-// measure the budget of an exchange and the drain before the first exchange of a session, and every wait happens inside the Port. With a
-// virtual clock that a fake Port moves, a test reaches an exact timeout or the exact edge of a budget at once, with no sleep and no
-// dependence on how fast the machine runs.
-//
-// It needs only the standard library, has no build constraint and no cgo, and builds and runs on every system.
 package usbccidtest
 
 import (
