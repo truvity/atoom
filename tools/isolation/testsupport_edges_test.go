@@ -232,12 +232,11 @@ func TestFileNames(t *testing.T) {
 func TestWalkSkips(t *testing.T) {
 	bad := goFile("x", []string{"common/call/calltest"})
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
+	files := map[string]string{
 		"common/call/calltest/calltest.go": goFile("calltest", nil),
 		"read/store/x.go":                  bad, // an ordinary directory
 		"toolsx/x.go":                      bad, // starts like tools, is not tools
 		"tool/x.go":                        bad,
-		"Tools/x.go":                       bad, // the name is compared as it is
 		"store/tools/x.go":                 bad, // only the tools directory of the root is tooling
 		"vendor/example/x.go":              bad, // read: the go tool reads it
 		"skipped/tools/x.go":               bad,
@@ -255,7 +254,14 @@ func TestWalkSkips(t *testing.T) {
 		".devbox/x.go":                     bad,
 		".direnv/x.go":                     bad,
 		"a/node_modules/x/x.go":            "package x\n", // not read, and never a package
-	})
+	}
+	wantDirs := []string{"common/call/calltest", "read/store", "skipped/tools", "store/tools", "tool", "toolsx", "vendor/example"}
+	// The name of tools is compared as it is: Tools is a directory that is read. A filesystem that does not tell the two apart cannot hold both.
+	if fsTellsCase(t) {
+		files["Tools/x.go"] = bad
+		wantDirs = append([]string{"Tools"}, wantDirs...)
+	}
+	writeTree(t, root, files)
 	got, pkgs, err := checkTestSupport(root, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +270,6 @@ func TestWalkSkips(t *testing.T) {
 	for _, p := range pkgs {
 		dirs = append(dirs, p.Dir)
 	}
-	wantDirs := []string{"Tools", "common/call/calltest", "read/store", "skipped/tools", "store/tools", "tool", "toolsx", "vendor/example"}
 	if !reflect.DeepEqual(dirs, wantDirs) {
 		t.Fatalf("packages read: %v, want %v", dirs, wantDirs)
 	}
@@ -286,14 +291,18 @@ func TestWalkSkips(t *testing.T) {
 
 func TestPackagesListTheirFilesSorted(t *testing.T) {
 	root := t.TempDir()
-	writeTree(t, root, map[string]string{
-		"p/c.go": "package p\n", "p/a.go": "package p\n", "p/b_test.go": "package p\n", "p/B.go": "package p\n", "p/b.go": "package p\n",
-	})
+	files := map[string]string{"p/c.go": "package p\n", "p/a.go": "package p\n", "p/b_test.go": "package p\n", "p/b.go": "package p\n"}
+	want := []goPackage{{Dir: "p", Files: []string{"a.go", "b.go", "c.go"}}}
+	// Upper case sorts before lower case. A filesystem that does not tell B.go from b.go cannot hold both.
+	if fsTellsCase(t) {
+		files["p/B.go"] = "package p\n"
+		want = []goPackage{{Dir: "p", Files: []string{"B.go", "a.go", "b.go", "c.go"}}}
+	}
+	writeTree(t, root, files)
 	_, pkgs, err := checkTestSupport(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []goPackage{{Dir: "p", Files: []string{"B.go", "a.go", "b.go", "c.go"}}}
 	if !reflect.DeepEqual(pkgs, want) {
 		t.Fatalf("got %+v, want %+v", pkgs, want)
 	}
@@ -414,7 +423,6 @@ func TestProblemLines(t *testing.T) {
 		"a/a.go":                            goFile("a", []string{"common/call/calltest", "blocks/token/tokentest"}),
 		"a/b/b.go":                          goFile("b", []string{"common/call/calltest"}),
 		"a-b/b.go":                          goFile("b", []string{"common/call/calltest"}),
-		"a/Z.go":                            goFile("a", []string{"common/call/calltest"}),
 		"a/z.go":                            goFile("a", []string{"common/call/calltest"}),
 		"a/my file.go":                      goFile("a", []string{"common/call/calltest"}),
 		"a/é.go":                            goFile("a", []string{"common/call/calltest"}),
@@ -422,7 +430,6 @@ func TestProblemLines(t *testing.T) {
 	}
 	const tail = ": test support is for _test.go files only"
 	want := []string{
-		"a (go file Z.go): imports common/call/calltest" + tail,
 		"a (go file a.go): imports blocks/token/tokentest" + tail,
 		"a (go file a.go): imports common/call/calltest" + tail,
 		"a (go file my file.go): imports common/call/calltest" + tail,
@@ -431,6 +438,11 @@ func TestProblemLines(t *testing.T) {
 		"a (go file é.go): imports common/call/calltest" + tail,
 		"a-b (go file b.go): imports common/call/calltest" + tail,
 		"a/b (go file b.go): imports common/call/calltest" + tail,
+	}
+	// Z.go sorts before a.go and z.go. A filesystem that does not tell Z.go from z.go cannot hold both.
+	if fsTellsCase(t) {
+		files["a/Z.go"] = goFile("a", []string{"common/call/calltest"})
+		want = append(want, "a (go file Z.go): imports common/call/calltest"+tail)
 	}
 	sort.Strings(want)
 	first := problemsOf(t, files, nil)
