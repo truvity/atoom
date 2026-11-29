@@ -70,7 +70,7 @@ The environment is [devbox](https://www.jetify.com/devbox) (`devbox shell`, or d
 | `just lint` | golangci-lint, rustfmt and Clippy, `buf lint`, shellcheck, actionlint |
 | `just conformance` | build each conformance kit once and run it against every driver built on this machine, through the driver's socket |
 | `just gen`, `just gen-check` | generate the code of every port from its proto files; fail when it is not current |
-| `just check-isolation` | the dependency rules: no driver requires another driver, a port requires only the runtimes, a library around an engine requires no driver or block |
+| `just check-isolation` | the dependency rules: no driver requires another driver, a port requires only the runtimes, a library around an engine requires no driver or block, no program imports test support |
 | `just check-versions` | every pinned runtime agrees with [versions.yaml](versions.yaml) |
 | `just release-prepare X.Y.Z`, `just release-tag X.Y.Z --dry-run`, `just release-rehearsal` | the release flow, see [docs/release.md](docs/release.md) |
 | `just release-packages`, `just release-smoke`, `just release-images-rehearsal` | build every driver's tarball, packages and image on this machine (docker needed), install and run them in containers, push the images to a throw-away registry; see [docs/packages.md](docs/packages.md) |
