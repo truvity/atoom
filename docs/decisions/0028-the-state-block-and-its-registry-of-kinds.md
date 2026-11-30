@@ -1,6 +1,6 @@
 # 0028. The `state` block: a Rust library with a registry of kinds that each product declares, hooks for the host's rules, and counters as a later slice
 
-Status: proposed, 2026-11-30 (step B7 of the [plan](../plan.md); the owner asked on 2026-11-30 to move it forward). The choices Q1 to Q9 below wait for the owner; no code is written before they are answered.
+Status: accepted, 2026-11-30 (the owner's answers: Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 A, Q9 A; step B7 of the [plan](../plan.md); the owner asked on 2026-11-30 to move it forward)
 
 ## Context
 
@@ -148,64 +148,66 @@ Layered reads follow in their own record.
 - A store driver that serves counters must implement `Add` as one conditional write; until a driver does, `Count` on a counter kind bound to it refuses as unimplemented, never with a read and a compare-and-set.
 - The thin main, when built, is a second kind of block release next to `atoom-block-token`.
 
-## Choices for the owner
+## The owner's choices
+
+The owner took the recommended pick of each choice (2026-11-30): Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 A, Q9 A. The options are kept as they were put.
 
 **Q1. What the first slice moves.**
 
 - **A. The mechanics now (service, registry, watch, signed config, secrets, typed clients); layered reads and counters as later slices.** Pros: everything store@ runs today moves, with its tests; sluis's host change is one step. Cons: the limit check waits for a later slice.
 - **B. Only the registry and signed config first; the item service later.** Pros: audit's declaration is served soonest. Cons: audit's Go loader already reads its documents, so it gains little; store@ hosts two halves for a while.
 - **C. Everything, layered reads included, in one step.** Pros: one move for sluis. Cons: layered reads are not built anywhere and would be designed under the pressure of the move.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q2. A thin main in B7.**
 
 - **A. Yes, after the service slices, with a rules file and the socket guard.** Pros: a Go host (audit, session) can use the block without a Rust host; follows `token`. Cons: a release row, packages and a rules-file format to keep.
 - **B. Not in B7; the crate only, until a Go host asks.** Pros: less to build and release now. Cons: the block has one host until then, and "audit declares its kinds" holds only under sluis.
-- **Pick: A**, as the last slice of the mechanics, so that it can slip without holding the rest.
+- **Pick: A, taken**, as the last slice of the mechanics, so that it can slip without holding the rest.
 
 **Q3. How a product declares its kinds.**
 
 - **A. As data: a `Declaration` message that a Rust host builds in code and the thin main reads from a file.** Pros: one form for every host and language; a product ships its declaration as a file of its release, as audit ships its index declaration; the block can check it. Cons: sluis generates one more output from `kinds.yaml`.
 - **B. As Rust code: a `Kind` trait each product implements.** Pros: types at compile time. Cons: only a Rust host can declare; the thin main has no way to read audit's kinds.
-- **Pick: A.** The typed clients stay typed: the client binds a kind's segment and message, the declaration describes it.
+- **Pick: A. Taken.** The typed clients stay typed: the client binds a kind's segment and message, the declaration describes it.
 
 **Q4. How the block checks a kind's schema.**
 
 - **A. Config kinds: a JSON Schema in the declaration, applied by the block to each item of a payload; durable and temp values: the host's `Values` hook.** Pros: sluis already generates JSON Schemas for its config kinds; audit's kinds have Protobuf messages from which the same is generated; a config document is checked the same way on every host. Cons: two mechanisms; a durable value's message is checked only where a host plugs a check.
 - **B. A Protobuf descriptor set in the declaration, decoded dynamically for every kind.** Pros: one mechanism for every class. Cons: a dynamic Protobuf runtime in the block (buffa has none; another dependency), and the validation rules (protovalidate) have no Rust bridge.
 - **C. No schema in the block; every check is the host's hook.** Pros: smallest block. Cons: audit's record 0015 expects the block to refuse a document that does not fit the kind's schema, and every host repeats the check.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q5. sluis's wire.**
 
 - **A. store@ serves `atoom.state.v1alpha1` directly; sluis's `StoreService` is retired at its next pin.** Pros: one contract; the typed clients that every actor uses hide the change; the kit tests what actors call. Cons: every sluis actor is rebuilt on the new stubs in one sluis change.
 - **B. store@ keeps serving `sluis.store.v2alpha1` and maps it onto the library.** Pros: no actor changes. Cons: two contracts for one service; the kit tests a contract no sluis actor calls; a mapping layer to keep.
-- **Pick: A.** The shapes match field for field but for the address's boundary and the grant's name.
+- **Pick: A. Taken.** The shapes match field for field but for the address's boundary and the grant's name.
 
 **Q6. The address and its scope.**
 
 - **A. The instance's scope is a start option and never on the wire; the address is tenant, kind and id; the driver key is unchanged.** Pros: what sluis does (a request names no boundary); no data moves. Cons: a host that serves several scopes runs several instances.
 - **B. The scope on the wire, checked by the rules hook.** Pros: one instance for several scopes. Cons: a caller could name another scope, and every rule must check it.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q7. When counters are built.**
 
 - **A. In B7, as its fifth slice, after the mechanics and before the release that sluis's quota needs.** Pros: the limit check needs no step of its own; the port change and the block change land together. Cons: B7 grows by the port call in three drivers and their kit.
 - **B. A step of its own after B7 (B7b), designed when sluis's first caller of the limit check writes its counters' shape (sluis's record of limits leaves it open).** Pros: the counter is designed with its caller's period and key. Cons: sluis's quota waits for one more atoom step.
 - **C. No port call: counters over `Transact` (read, then a compare-and-set on the version).** Pros: no change to the store port. Cons: sluis measured 27 to 88 a second on three-node rqlite, below its aim of about 100 checks a second on one counter; it is a road sluis's record did not take.
-- **Pick: A**, with the call's exact shape settled in the slice's pull request against sluis's first caller.
+- **Pick: A, taken**, with the call's exact shape settled in the slice's pull request against sluis's first caller.
 
 **Q8. The block's own calls beyond sluis's.**
 
 - **A. `Describe` only.** Pros: small; a tool and a host see what is in force. Cons: none known.
 - **B. Also a `Declare` call at run time.** Pros: a product declares without a restart. Cons: the registry changes under running callers and rules; two hosts race.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q9. The name of the field that carries the host's authorization.**
 
 - **A. `authorization`, opaque bytes the rules hook reads**, as the `token` block's hook sees "the authorization". Pros: neutral; one word across blocks. Cons: sluis renames `grant` in its clients.
 - **B. Keep `grant`.** Pros: no rename. Cons: `grant` is sluis's concept and would fail the vocabulary rule.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 ## Roads not taken
 
