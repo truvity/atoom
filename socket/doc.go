@@ -22,7 +22,11 @@
 //     both listeners and [CallerFromContext] the caller of a call on either; [PeerFromContext] is false on the network listener.
 //   - [DialTLS] is the client of the network listener: a CA file, a server name apart from the dialled address, and a token file read at
 //     each call.
-//   - The package github.com/truvity/atoom/socket/sockettest is test support for a host of the network listener: a TEST ONLY CA.
+//   - The package github.com/truvity/atoom/socket/satoken verifies projected Kubernetes ServiceAccount tokens against the issuer's key
+//     set; [TokenAuthenticator] is its Authenticator, and [TLSFlags] registers the flags of the network listener (--listen, --tls-cert,
+//     --tls-key, --token-issuer, --token-audience, --token-jwks-url, --token-jwks-ca, --token-jwks-bearer-file, --token-max-lifetime).
+//   - The package github.com/truvity/atoom/socket/sockettest is test support for a host of the network listener: a TEST ONLY CA and a
+//     fake issuer of tokens.
 //   - [Flags] registers the flags --allow-uid, --allow-any-uid, --socket-gid and --socket-mode on a flag set, so that every thin main
 //     spells them the same.
 //

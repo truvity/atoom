@@ -196,7 +196,7 @@ func wantRefusal(t *testing.T, what string, err error, code connect.Code, reason
 		t.Fatalf("%s: code %v; want %v (%v)", what, connect.CodeOf(err), code, err)
 	}
 	got, _ := refusal.Reason(err)
-	if what == "grpc" {
+	if strings.HasSuffix(what, "grpc") {
 		// The deny handler's gRPC answer carries no error details (as on the UNIX socket): the reason is its message.
 		var ce *connect.Error
 		if errors.As(err, &ce) {
