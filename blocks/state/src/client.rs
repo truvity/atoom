@@ -37,7 +37,7 @@ pub trait Kind {
 
 /// An item as the block returned it.
 pub struct Item<K: Kind> {
-    /// The tenant; empty for a kind with none.
+    /// The tenant; empty for a kind with none, and for an item of an either kind written with none.
     pub tenant: String,
     /// The id.
     pub id: String,
@@ -178,7 +178,7 @@ impl<K: Kind> State<K> {
     }
 
     /// The tenant of a call: empty or a part (never `-`, the text form of "no tenant"). Whether the kind takes a tenant is the block's
-    /// check.
+    /// check: a kind of the scope takes none, a kind of a tenant one, and an either kind (`SCOPE_EITHER`) either.
     fn wire_tenant(tenant: &str) -> Result<String, Error> {
         if !tenant.is_empty() && (tenant == "-" || !valid_part(tenant)) {
             return Err(Error::Address("tenant".into()));

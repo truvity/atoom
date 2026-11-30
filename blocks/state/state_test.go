@@ -332,3 +332,34 @@ func TestTheClientRefusesABadListingBeforeTheCall(t *testing.T) {
 		t.Fatalf("a bad token: %v", err)
 	}
 }
+
+// One client of an either kind (SCOPE_EITHER) writes, reads and lists with no tenant and with one: the wire carries each as given, and
+// the items are apart. Whether the kind takes a tenant is the block's check, so the client sends both.
+func TestAnEitherKindIsUsedWithAndWithoutATenant(t *testing.T) {
+	if n := statev1alpha1.Scope_SCOPE_EITHER.Number(); n != 3 {
+		t.Fatalf("SCOPE_EITHER is %d on the wire, want 3", n)
+	}
+	ctx := context.Background()
+	c, f := newClient(t)
+	for _, tenant := range []string{"", "acme"} {
+		if _, err := c.Create(ctx, tenant, "k", &commonv1alpha1.IndexEntry{Name: "in " + tenant}); err != nil {
+			t.Fatalf("%q: %v", tenant, err)
+		}
+		if got := f.last.GetOperations()[0].GetAddress().GetTenant(); got != tenant {
+			t.Fatalf("the wire tenant of a write = %q, want %q", got, tenant)
+		}
+	}
+	for _, tenant := range []string{"", "acme"} {
+		it, err := c.Get(ctx, tenant, "k")
+		if err != nil || it.Tenant != tenant || it.Value.GetName() != "in "+tenant {
+			t.Fatalf("get in %q = %+v, %v", tenant, it, err)
+		}
+		items, _, err := c.List(ctx, tenant)
+		if err != nil || len(items) != 1 || items[0].Tenant != tenant {
+			t.Fatalf("list in %q = %+v, %v", tenant, items, err)
+		}
+		if got := f.lists[len(f.lists)-1].GetTenant(); got != tenant {
+			t.Fatalf("the wire tenant of a List = %q, want %q", got, tenant)
+		}
+	}
+}

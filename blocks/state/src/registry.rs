@@ -27,7 +27,7 @@ pub struct Kind {
     pub segment: String,
     /// The storage class.
     pub class: Class,
-    /// Whether an address of the kind names a tenant.
+    /// Whether an address of the kind names a tenant: never (scope), always (tenant) or either.
     pub scope: Scope,
     /// How the value is kept.
     pub treatment: Treatment,
@@ -136,7 +136,7 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
     };
     let scope = match k.scope.as_known() {
         Some(s) if s != Scope::SCOPE_UNSPECIFIED => s,
-        _ => return Err(bad("the scope is not one of scope or tenant")),
+        _ => return Err(bad("the scope is not one of scope, tenant or either")),
     };
     let treatment = match k.treatment.as_known() {
         Some(t) if t != Treatment::TREATMENT_UNSPECIFIED => t,
@@ -346,6 +346,22 @@ mod tests {
     }
 
     #[test]
+    fn each_scope_is_declared_and_described() {
+        for scope in [Scope::SCOPE_SCOPE, Scope::SCOPE_TENANT, Scope::SCOPE_EITHER] {
+            let mut k = kind("Wrap", "wrap", Class::CLASS_DURABLE);
+            k.scope = scope.into();
+            let r = Registry::merge(&[decl("one", vec![k])]).expect("merge");
+            assert_eq!(r.by_segment("wrap").map(|k| k.scope), Some(scope));
+            let d = r.describe();
+            assert_eq!(
+                d.kinds[0].kind.as_option().map(|k| k.scope),
+                Some(scope.into()),
+                "{scope:?} is described"
+            );
+        }
+    }
+
+    #[test]
     fn a_name_or_segment_declared_twice_names_both_declarations() {
         let e = Registry::merge(&[
             decl("one", vec![kind("Person", "person", Class::CLASS_DURABLE)]),
@@ -405,6 +421,10 @@ mod tests {
             (
                 "no scope",
                 Box::new(|k| k.scope = Scope::SCOPE_UNSPECIFIED.into()),
+            ),
+            (
+                "a scope this build does not know",
+                Box::new(|k| k.scope = 4.into()),
             ),
             (
                 "no treatment",

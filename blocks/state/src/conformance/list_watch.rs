@@ -47,6 +47,11 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         run_case("list_by_declared_index", Box::pin(list_by_index(store))).await,
         run_case("self_scoped_listing", Box::pin(self_scoped(store))).await,
         run_case(
+            "either_scope_listed_and_watched",
+            Box::pin(either_scope(store)),
+        )
+        .await,
+        run_case(
             "list_consistency_reaches_the_store",
             Box::pin(consistency(store)),
         )
@@ -761,6 +766,78 @@ async fn list_by_index(store: &Client) -> anyhow::Result<()> {
         list(&w, by("", b"")).await?.items.len() == 2,
         "the tenant's items"
     );
+    Ok(())
+}
+
+/// A kind of either scope (record 0030) is listed and watched in a tenant and with none, each apart: a listing or a watch with no
+/// tenant sees the items written with none (the scope's `-` slot) and no tenant's, and one with a tenant sees that tenant's only.
+async fn either_scope(store: &Client) -> anyhow::Result<()> {
+    const WRAP: &str = "wrap";
+    let h = Host::start(store).await?;
+    let w = h.writer();
+    let wrap = |tenant: &str, id: &str| op(WireVerb::CREATE, addr(tenant, WRAP, id), b"v", 0);
+    let auth = |tenant: &str| {
+        if tenant.is_empty() {
+            String::new()
+        } else {
+            format!("tenant:{tenant}")
+        }
+    };
+    let listed = |tenant: &'static str| {
+        let w = w.clone();
+        async move {
+            let r = list(&w, listing(WRAP, tenant))
+                .await
+                .with_context(|| format!("the listing in {tenant:?}"))?;
+            anyhow::Ok((r.items.iter().map(id_of_item).collect::<Vec<_>>(), r))
+        }
+    };
+    for (tenant, id) in [("", "n1"), ("acme", "a1"), ("", "n2"), ("globex", "g1")] {
+        write(&w, vec![wrap(tenant, id)], &auth(tenant)).await?;
+    }
+    let (none, at) = listed("").await?;
+    ensure!(none == ["n1", "n2"], "listed with no tenant: {none:?}");
+    ensure!(
+        at.items
+            .iter()
+            .all(|i| i.address.as_option().is_some_and(|a| a.tenant.is_empty())),
+        "an item listed with no tenant names one"
+    );
+    let (acme, at_acme) = listed("acme").await?;
+    ensure!(acme == ["a1"], "listed in acme: {acme:?}");
+    ensure!(
+        at.resume_point >= 1 && at_acme.resume_point >= 1,
+        "a listing of a watchable kind names its position"
+    );
+
+    let mut with_none = watch_in(&w, WRAP, "", at.resume_point, at.log_epoch)
+        .await
+        .context("a watch with no tenant")?;
+    let mut in_acme = watch_in(&w, WRAP, "acme", at_acme.resume_point, at_acme.log_epoch)
+        .await
+        .context("a watch in acme")?;
+    for (tenant, id) in [("acme", "a2"), ("", "n3"), ("globex", "g2"), ("", "n4")] {
+        write(&w, vec![wrap(tenant, id)], &auth(tenant)).await?;
+    }
+    for (what, wt, want) in [
+        ("with no tenant", &mut with_none, ["n3", "n4"].as_slice()),
+        ("in acme", &mut in_acme, ["a2"].as_slice()),
+    ] {
+        let mut seen = Vec::new();
+        for _ in want {
+            let m = wt
+                .msg()
+                .await
+                .with_context(|| format!("the watch {what}"))?;
+            ensure!(
+                kind_of(&m) == ChangeType::CHANGE_TYPE_PUT,
+                "the watch {what}: {m:?}"
+            );
+            seen.push(id_of(&m));
+        }
+        ensure!(seen == want, "watched {what}: {seen:?}");
+        ensure!(wt.quiet(SHORT).await, "the watch {what} saw another slot");
+    }
     Ok(())
 }
 
