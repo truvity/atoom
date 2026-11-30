@@ -2,16 +2,17 @@
 // prefix, on one UNIX socket, and does nothing else. The library (github.com/truvity/atoom/blob/s3) is the driver; a program that needs
 // the driver inside its own process links the library instead and needs no socket.
 //
-//	s3 serve --socket PATH --bucket NAME [--prefix P/] [--pointer NAME]... [--path-style]
+//	s3 serve --socket PATH --bucket NAME [--prefix P/] [--pointer NAME]... [--path-style] [--sse-kms-key-id KEY]
 //	         [--allow-uid UID]... [--allow-any-uid] [--socket-gid GID] [--socket-mode MODE]
 //	s3 version  (also --version)
 //
-// --pointer (repeatable) declares a pointer: an object whose last path segment is NAME may be overwritten by a conditional Put; without
-// it every object is written once. --path-style addresses the bucket in the path rather than the host name (an S3-compatible server on
-// one host). The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_S3) come from the AWS SDK's own
-// configuration chain: the environment, the shared files, the role of the host. The socket is guarded (github.com/truvity/atoom/socket,
-// docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers, and a caller outside the set is
-// refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
+// --pointer (repeatable) declares a pointer: an object whose last path segment is NAME may be overwritten by a conditional Put; without it
+// every object is written once. --path-style addresses the bucket in the path rather than the host name (an S3-compatible server on one
+// host). --sse-kms-key-id names the KMS key every write encrypts its object with (SSE-KMS); without it the driver sends no encryption
+// header and the bucket's default encryption applies. The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_S3)
+// come from the AWS SDK's own configuration chain: the environment, the shared files, the role of the host. The socket is guarded
+// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
+// and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 package main
 
 import (
@@ -100,6 +101,7 @@ func serve(args []string, stderr io.Writer) int {
 	var pointers names
 	fs.Var(&pointers, "pointer", "declare a pointer: an object whose last path segment is NAME may be overwritten (repeatable)")
 	pathStyle := fs.Bool("path-style", false, "address the bucket in the path (an S3-compatible server on one host)")
+	kmsKey := fs.String("sse-kms-key-id", "", "the KMS key (id, ARN or alias ARN) every write encrypts with; empty: the bucket's default")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -112,7 +114,7 @@ func serve(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "s3 serve:", err)
 		return 2
 	}
-	opts := s3.Options{Bucket: *bucket, Prefix: *prefix, Pointers: pointers}
+	opts := s3.Options{Bucket: *bucket, Prefix: *prefix, Pointers: pointers, SSEKMSKeyID: *kmsKey}
 	// The options are checked before the AWS configuration is read: a bad flag is a usage error.
 	opts.S3 = noAPI{}
 	if _, err := s3.New(opts); err != nil {

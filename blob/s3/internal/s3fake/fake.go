@@ -1,6 +1,8 @@
 // Package s3fake is an in-process fake of the part of S3 the blob driver calls, for its tests and its conformance run: PutObject with
 // If-None-Match: * and If-Match, GetObject and ListObjectsV2, on path-style URLs (/bucket/key). Objects are kept in memory. The ETag is
-// the MD5 of the bytes, quoted, as S3 answers for an object written in one part without KMS. It checks no signature.
+// the MD5 of the bytes, quoted, as S3 answers for an object written in one part without KMS; an object written with SSE-KMS gets an ETag
+// that is not the MD5 of its bytes, as on S3. The fake records the server-side encryption headers of each write (Encryption) and answers
+// them back; it encrypts nothing and calls no KMS. It checks no signature.
 package s3fake
 
 import (
@@ -19,7 +21,7 @@ import (
 // Fake is an S3 of one or more buckets in memory. The zero value is not usable: call New.
 type Fake struct {
 	mu      sync.Mutex
-	buckets map[string]map[string][]byte
+	buckets map[string]map[string]object
 	// BeforePut, when set, runs inside a PutObject after its conditions were checked and before the write, with the lock released: a
 	// test makes a second write race the first there.
 	BeforePut func(bucket, key string)
@@ -28,11 +30,34 @@ type Fake struct {
 
 // New makes a fake that holds the named buckets, empty.
 func New(buckets ...string) *Fake {
-	f := &Fake{buckets: map[string]map[string][]byte{}}
+	f := &Fake{buckets: map[string]map[string]object{}}
 	for _, b := range buckets {
-		f.buckets[b] = map[string][]byte{}
+		f.buckets[b] = map[string]object{}
 	}
 	return f
+}
+
+// object is what the fake keeps of one object: its bytes, its ETag and the encryption its write asked for.
+type object struct {
+	data   []byte
+	etag   string
+	sse    string // the x-amz-server-side-encryption header of the write: "", "AES256" or "aws:kms"
+	kmsKey string // its x-amz-server-side-encryption-aws-kms-key-id header
+}
+
+// Headers of the server-side encryption of a PutObject, as S3 names them.
+const (
+	HeaderSSE       = "X-Amz-Server-Side-Encryption"
+	HeaderSSEKMSKey = "X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id"
+)
+
+// Encryption is what the write of the object at key sent in the server-side encryption headers: sse is the encryption it asked for
+// (empty: none) and kmsKey the KMS key it named (empty: none); found is false for no object.
+func (f *Fake) Encryption(bucket, key string) (sse, kmsKey string, found bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o, ok := f.buckets[bucket][key]
+	return o.sse, o.kmsKey, ok
 }
 
 // Puts is the number of PutObject calls that wrote.
@@ -46,20 +71,25 @@ func (f *Fake) Puts() int {
 func (f *Fake) Object(bucket, key string) ([]byte, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	d, ok := f.buckets[bucket][key]
-	return d, ok
+	o, ok := f.buckets[bucket][key]
+	return o.data, ok
 }
 
 // Set writes an object with no condition (a test's fixture).
 func (f *Fake) Set(bucket, key string, data []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.buckets[bucket][key] = data
+	f.buckets[bucket][key] = object{data: data, etag: etag(data)}
 }
 
 func etag(d []byte) string {
 	sum := md5.Sum(d) //nolint:gosec // see the import
 	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// kmsETag is the ETag of an object written with SSE-KMS: not the MD5 of its bytes, as on S3.
+func kmsETag(d []byte, key string) string {
+	return etag(append([]byte("aws:kms\x00"+key+"\x00"), d...))
 }
 
 type s3error struct {
@@ -111,7 +141,7 @@ func (f *Fake) check(bucket, key, ifNoneMatch, ifMatch string) (int, string) {
 		return http.StatusNotImplemented, "NotImplemented"
 	case ifMatch != "" && !exists:
 		return http.StatusNotFound, "NoSuchKey"
-	case ifMatch != "" && etag(old) != ifMatch:
+	case ifMatch != "" && old.etag != ifMatch:
 		return http.StatusPreconditionFailed, "PreconditionFailed"
 	}
 	return 0, ""
@@ -125,6 +155,14 @@ func (f *Fake) put(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	}
 	if r.Header.Get("Content-Encoding") == "aws-chunked" || strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
 		fail(w, http.StatusNotImplemented, "NotImplemented") // the client must send the body plain (checksums when required)
+		return
+	}
+	o := object{data: data, etag: etag(data), sse: r.Header.Get(HeaderSSE), kmsKey: r.Header.Get(HeaderSSEKMSKey)}
+	switch {
+	case o.sse == "aws:kms":
+		o.etag = kmsETag(data, o.kmsKey)
+	case o.sse != "" && o.sse != "AES256", o.kmsKey != "":
+		fail(w, http.StatusBadRequest, "InvalidArgument") // S3 refuses an unknown algorithm, and a KMS key without aws:kms
 		return
 	}
 	ifNoneMatch, ifMatch := r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
@@ -146,24 +184,35 @@ func (f *Fake) put(w http.ResponseWriter, r *http.Request, bucket, key string) {
 		fail(w, status, code)
 		return
 	}
-	f.buckets[bucket][key] = data
+	f.buckets[bucket][key] = o
 	f.puts++
-	w.Header().Set("ETag", etag(data))
+	o.answer(w)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (f *Fake) get(w http.ResponseWriter, bucket, key string) {
 	f.mu.Lock()
-	data, ok := f.buckets[bucket][key]
+	o, ok := f.buckets[bucket][key]
 	f.mu.Unlock()
 	if !ok {
 		fail(w, http.StatusNotFound, "NoSuchKey")
 		return
 	}
-	w.Header().Set("ETag", etag(data))
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	o.answer(w)
+	w.Header().Set("Content-Length", strconv.Itoa(len(o.data)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = w.Write(o.data)
+}
+
+// answer sets the headers S3 answers about an object: its ETag and its encryption.
+func (o object) answer(w http.ResponseWriter) {
+	w.Header().Set("ETag", o.etag)
+	if o.sse != "" {
+		w.Header().Set(HeaderSSE, o.sse)
+	}
+	if o.kmsKey != "" {
+		w.Header().Set(HeaderSSEKMSKey, o.kmsKey)
+	}
 }
 
 type listResult struct {
@@ -218,8 +267,8 @@ func (f *Fake) list(w http.ResponseWriter, r *http.Request, bucket string) {
 		res.NextContinuationToken = keys[len(keys)-1]
 	}
 	for _, k := range keys {
-		d := f.buckets[bucket][k]
-		res.Contents = append(res.Contents, content{Key: k, ETag: etag(d), Size: len(d)})
+		o := f.buckets[bucket][k]
+		res.Contents = append(res.Contents, content{Key: k, ETag: o.etag, Size: len(o.data)})
 	}
 	f.mu.Unlock()
 	res.KeyCount = len(res.Contents)

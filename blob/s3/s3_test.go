@@ -277,18 +277,59 @@ func TestAFailureOfS3IsUnavailableWithNoText(t *testing.T) {
 	}
 }
 
+// With a KMS key named, every write of Create and Put asks for SSE-KMS with that key; with none, no write sends an encryption header and
+// the bucket's default applies. The port's tag is the SHA-384 of the bytes either way, and the replace of a pointer works on the ETag S3
+// answers for an encrypted object, which is not the MD5 of its bytes.
+func TestTheKMSKeyIsSentOnEveryWriteAndOnlyWhenNamed(t *testing.T) {
+	const key = "arn:aws:kms:eu-west-1:111122223333:key/0000aaaa-bb11-cc22-dd33-eeeeee444444"
+	for _, kms := range []string{key, ""} {
+		r := start(t, s3.Options{Pointers: []string{"head"}, SSEKMSKeyID: kms})
+		created, err := r.create("log/tile", []byte("x"))
+		if err != nil || created != s3.Tag([]byte("x")) {
+			t.Fatalf("create = %q, %v", created, err)
+		}
+		if _, err := r.put("log/head", []byte("c1"), ""); err != nil {
+			t.Fatal(err)
+		}
+		checkEncryption(t, r, "log/tile", kms)
+		checkEncryption(t, r, "log/head", kms)
+		t2, err := r.put("log/head", []byte("c2"), s3.Tag([]byte("c1")))
+		if err != nil || t2 != s3.Tag([]byte("c2")) {
+			t.Fatalf("kms %q: put under the tag = %q, %v", kms, t2, err)
+		}
+		checkEncryption(t, r, "log/head", kms)
+		if r.fake.Puts() != 3 {
+			t.Fatalf("kms %q: %d writes", kms, r.fake.Puts())
+		}
+	}
+}
+
+func checkEncryption(t *testing.T, r *rig, key, kms string) {
+	t.Helper()
+	sse, gotKey, found := r.fake.Encryption(bucket, key)
+	want := ""
+	if kms != "" {
+		want = "aws:kms"
+	}
+	if !found || sse != want || gotKey != kms {
+		t.Fatalf("the write of %s sent encryption %q with key %q (found %v); want %q with key %q", key, sse, gotKey, found, want, kms)
+	}
+}
+
 func TestOptions(t *testing.T) {
 	c := client("http://127.0.0.1:1")
 	for name, o := range map[string]s3.Options{
-		"no client":          {Bucket: bucket},
-		"no bucket":          {S3: c},
-		"a prefix without /": {S3: c, Bucket: bucket, Prefix: "logs"},
-		"a dot prefix":       {S3: c, Bucket: bucket, Prefix: "../"},
-		"a pointer with /":   {S3: c, Bucket: bucket, Pointers: []string{"a/b"}},
-		"an empty pointer":   {S3: c, Bucket: bucket, Pointers: []string{""}},
-		"a dot pointer":      {S3: c, Bucket: bucket, Pointers: []string{".x"}},
-		"a negative bound":   {S3: c, Bucket: bucket, ObjectMax: -1},
-		"too many pointers":  {S3: c, Bucket: bucket, Pointers: make([]string, s3.PointersMax+1)},
+		"no client":           {Bucket: bucket},
+		"no bucket":           {S3: c},
+		"a prefix without /":  {S3: c, Bucket: bucket, Prefix: "logs"},
+		"a dot prefix":        {S3: c, Bucket: bucket, Prefix: "../"},
+		"a pointer with /":    {S3: c, Bucket: bucket, Pointers: []string{"a/b"}},
+		"an empty pointer":    {S3: c, Bucket: bucket, Pointers: []string{""}},
+		"a dot pointer":       {S3: c, Bucket: bucket, Pointers: []string{".x"}},
+		"a negative bound":    {S3: c, Bucket: bucket, ObjectMax: -1},
+		"too many pointers":   {S3: c, Bucket: bucket, Pointers: make([]string, s3.PointersMax+1)},
+		"a KMS key in blanks": {S3: c, Bucket: bucket, SSEKMSKeyID: " alias/k"},
+		"a KMS key with a NL": {S3: c, Bucket: bucket, SSEKMSKeyID: "alias/k\nx"},
 	} {
 		if _, err := s3.New(o); !errors.Is(err, s3.ErrOptions) {
 			t.Errorf("%s: %v", name, err)
