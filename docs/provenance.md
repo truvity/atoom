@@ -219,6 +219,21 @@ New code written for atoom. Its contract is the store port, and its rules are th
 | `cmd/dynamodb/` | `key/software/cmd/software/main.go` | the socket code is the same; the flags, the AWS client and the table commands are new |
 | `docs/research/` | new; reads the DynamoDB developer guide | cites, does not copy |
 
+### store/postgres
+
+<a id="store-postgres"></a>
+
+New code written for atoom (step B6, record [0029](decisions/0029-the-postgres-store-driver.md)); nothing came from sluis.
+
+| Here | From | Changed |
+| --- | --- | --- |
+| `rules.go` | `store/dynamodb/rules.go` | the log is allowed; the index bounds are PostgreSQL's |
+| `schema.go`, `service.go`, `sweeper.go` | new; the semantics and the log of `store/rqlite` (`sql.rs`, `service.rs`, `sweeper.rs`) | the tables, the guard by advisory locks and the counter of the log are record 0029 |
+| `config.go` | new | the connection, with the driver's own TLS configuration |
+| `local_test.go` | the container-gated shape of `store/dynamodb/local_test.go` | |
+| `cmd/postgres/` | `store/dynamodb/cmd/dynamodb/` | the connection flags and the schema commands are new |
+| `docs/design.md` | new; the shape of `store/rqlite/docs/design.md` | |
+
 ## source
 
 <a id="source"></a>

@@ -3,13 +3,16 @@
 # through the socket of its own thin main: the memory driver; the DynamoDB driver (a Go thin main) against DynamoDB Local, which runs in a
 # container (one at a time, removed at the end), when a container runtime is there; and the rqlite driver (both namespaces) when an rqlited
 # is fetched (`just rqlite-fetch`; rqlite publishes no macOS build, so there the rqlite driver is skipped and the run says so). The Go tests of
-# the DynamoDB driver that need DynamoDB Local run against the same container. Each run holds the driver to the durability its documentation gives it (record 0012):
-# lossy for the memory driver (record 0017), strict for the DynamoDB and rqlite drivers.
+# the DynamoDB driver that need DynamoDB Local run against the same container; the PostgreSQL driver (a Go thin main) against PostgreSQL in a
+# container, on two schemas, then its Go tests against the same server, the last of which kills the container and starts it again (the crash
+# test of strict). Each run holds the driver to the durability its documentation gives it (record 0012): lossy for the memory driver
+# (record 0017), strict for the DynamoDB, PostgreSQL and rqlite drivers.
 #
 #   tools/scripts/conformance-store.sh
 #
-# ATOOM_REQUIRE_RQLITED=1 turns a missing rqlited into a failure, and ATOOM_REQUIRE_DYNAMODB_LOCAL=1 a missing container runtime (CI sets
-# both on Linux; the macOS runners have no container runtime, so there the DynamoDB driver is skipped and the run says so).
+# ATOOM_REQUIRE_RQLITED=1 turns a missing rqlited into a failure, and ATOOM_REQUIRE_DYNAMODB_LOCAL=1 and ATOOM_REQUIRE_POSTGRES=1 a missing
+# container runtime (CI sets them on Linux; the macOS runners have no container runtime, so there the DynamoDB and PostgreSQL drivers are
+# skipped and the run says so).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -34,6 +37,14 @@ wait_for() { # description command...
     done
     echo "::error::conformance-store: $what did not come up in 30 seconds" >&2
     return 1
+}
+
+free_port() { # a loopback port that nothing listens on now
+    local p
+    while :; do
+        p=$((20000 + RANDOM % 20000))
+        if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then echo "$p"; return; fi
+    done
 }
 
 run_kit() { # name socket durability
@@ -80,6 +91,45 @@ else
     echo "conformance-store: SKIP: the DynamoDB driver (no container runtime for DynamoDB Local)"
 fi
 
+# The PostgreSQL driver, against PostgreSQL in a container. The image is the multi-arch index of postgres 18.4-alpine, pinned by digest (it
+# has linux/amd64 and linux/arm64 manifests); it runs on a loopback port chosen here, which stays the same when the crash test starts the
+# container again, and is removed with its volume when the script ends. The password is a placeholder for this throwaway server.
+pg_image=postgres:18.4-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    pg_name=atoom-postgres-$$
+    pg_port=$(free_port)
+    docker run --detach --name "$pg_name" --env POSTGRES_PASSWORD=local --publish "127.0.0.1:$pg_port:5432" "$pg_image" >/dev/null
+    pg_pids=()
+    pg_cleanup() {
+        for p in "${pg_pids[@]}"; do kill "$p" 2>/dev/null || true; done
+        for p in "${pg_pids[@]}"; do wait "$p" 2>/dev/null || true; done
+        docker rm --force --volumes "$pg_name" >/dev/null 2>&1 || true
+    }
+    trap 'pg_cleanup; cleanup' EXIT
+    export ATOOM_POSTGRES_DSN="postgres://postgres:local@127.0.0.1:$pg_port/postgres?sslmode=disable"
+    (cd store/postgres && go build -o "$tmp/store-postgres" ./cmd/postgres)
+    # The server is up when the thin main can make the tables of a store.
+    pg_ready() { "$tmp/store-postgres" create-schema --dsn "$ATOOM_POSTGRES_DSN" --schema atoom_ready; }
+    wait_for "PostgreSQL" pg_ready
+    for schema in atoom_store_a atoom_store_b; do
+        "$tmp/store-postgres" serve --socket "$tmp/postgres-$schema.sock" --dsn "$ATOOM_POSTGRES_DSN" --schema "$schema" &
+        pg_pids+=($!)
+        wait_for "store-postgres ($schema)" test -S "$tmp/postgres-$schema.sock"
+        run_kit "store-postgres ($schema)" "$tmp/postgres-$schema.sock" strict
+    done
+    echo "conformance-store: the Go tests of the PostgreSQL driver against PostgreSQL"
+    (cd store/postgres && ATOOM_REQUIRE_POSTGRES=1 go test -count=1 ./...)
+    echo "conformance-store: the crash test of the PostgreSQL driver (the container is killed and started again)"
+    (cd store/postgres && ATOOM_REQUIRE_POSTGRES=1 ATOOM_POSTGRES_CONTAINER=$pg_name go test -count=1 -run '^TestACrashKeepsEveryAcknowledgedWrite$' .)
+    pg_cleanup
+    trap cleanup EXIT
+elif [ -n "${ATOOM_REQUIRE_POSTGRES:-}" ]; then
+    echo "::error::conformance-store: there is no container runtime and the run is required to use PostgreSQL" >&2
+    exit 1
+else
+    echo "conformance-store: SKIP: the PostgreSQL driver (no container runtime for PostgreSQL)"
+fi
+
 # The rqlite driver.
 case "$(uname -m)" in
     x86_64) arch=amd64 ;;
@@ -96,13 +146,6 @@ if [ "$(uname -s)" != Linux ] || [ ! -x "$rqlited" ]; then
     exit 0
 fi
 
-free_port() { # a loopback port that nothing listens on now
-    local p
-    while :; do
-        p=$((20000 + RANDOM % 20000))
-        if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then echo "$p"; return; fi
-    done
-}
 http=$(free_port)
 raft=$(free_port)
 "$rqlited" -node-id n1 -http-addr "127.0.0.1:$http" -raft-addr "127.0.0.1:$raft" "$tmp/data" >"$tmp/rqlited.log" 2>&1 &

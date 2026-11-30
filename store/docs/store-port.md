@@ -25,9 +25,9 @@ The port has five calls:
 
 `Capabilities` is the first call a caller makes and the one the kit makes. It says:
 
-- `store`: the name of the engine (`memory`, `rqlite`, `dynamodb`);
+- `store`: the name of the engine (`memory`, `rqlite`, `dynamodb`, `postgres`);
 - `tail_log`: whether the driver keeps the change log;
-- `durability` ([records 0012](../../docs/decisions/0012-store-durability.md) and [0017](../../docs/decisions/0017-the-memory-store-is-lossy.md)): what an acknowledged write survives. `DURABILITY_STRICT`: it survives a crash and a failover. `DURABILITY_LOSSY`: a failover or a restart can lose it. Unset (`DURABILITY_UNSPECIFIED`): the driver declares none, which is a driver from before the field. `store/dynamodb` and `store/rqlite` declare `strict`, `store/memory` declares `lossy`. A consumer refuses a binding that is weaker than its data needs, and one that declares nothing where its data needs a durability.
+- `durability` ([records 0012](../../docs/decisions/0012-store-durability.md) and [0017](../../docs/decisions/0017-the-memory-store-is-lossy.md)): what an acknowledged write survives. `DURABILITY_STRICT`: it survives a crash and a failover. `DURABILITY_LOSSY`: a failover or a restart can lose it. Unset (`DURABILITY_UNSPECIFIED`): the driver declares none, which is a driver from before the field. `store/dynamodb`, `store/postgres` and `store/rqlite` declare `strict`, `store/memory` declares `lossy`. A consumer refuses a binding that is weaker than its data needs, and one that declares nothing where its data needs a durability.
 
 The kit holds a driver to a value of the record, and the conformance run of this repository to the value in the table of drivers below; it cannot crash an engine behind a socket, so a driver's own test does (the rqlite driver kills `rqlited` and finds every acknowledged write after the restart, with the kit's `durability_before_crash` and `durability_after_restart`).
 
@@ -78,7 +78,7 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | a board or a local installation, one node or a cluster |
 | [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | tests, and a consumer that needs no backend |
 | [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | AWS, serverless; a Go library that links into a Lambda function; no change log |
-| `store/postgres` | PostgreSQL | strict | Kubernetes (planned, step B6) |
+| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
 | `store/valkey` | Valkey | strict on one node with the append-only file synced on every write; lossy with asynchronous replication | session records and other temporary data (planned, step B10) |
 
 ## The call context

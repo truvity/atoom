@@ -1,0 +1,521 @@
+package postgres_test
+
+// The tests of this file run against a real PostgreSQL, in a container that tools/scripts/conformance-store.sh starts; it sets
+// ATOOM_POSTGRES_DSN. Without the variable they skip and say so; ATOOM_REQUIRE_POSTGRES=1 turns the skip into a failure (CI sets it on
+// Linux). A skip is not a pass: the conformance kit of the item port is what holds the driver to the contract, and these tests hold it to
+// what only this driver does (its tables, the log under concurrent writers, the sweeper and the trim, a log made again, an engine that is
+// down, a crash).
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	"github.com/truvity/atoom/common/refusal"
+	atoomsocket "github.com/truvity/atoom/socket"
+	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"github.com/truvity/atoom/store/postgres"
+)
+
+var schemaSeq atomic.Int64
+
+// localPool is a pool of the test server, or a skip.
+func localPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	dsn := os.Getenv("ATOOM_POSTGRES_DSN")
+	if dsn == "" {
+		if os.Getenv("ATOOM_REQUIRE_POSTGRES") != "" {
+			t.Fatal("ATOOM_POSTGRES_DSN is not set and the run is required to use PostgreSQL (tools/scripts/conformance-store.sh)")
+		}
+		t.Skip("SKIP: ATOOM_POSTGRES_DSN is not set (PostgreSQL runs in tools/scripts/conformance-store.sh)")
+	}
+	pool, err := postgres.Open(context.Background(), postgres.Settings{DSN: dsn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// store makes a store in a schema of its own, dropped at the end, and a client of it over an in-process transport.
+type store struct {
+	pool   *pgxpool.Pool
+	schema string
+	svc    *postgres.Service
+	c      storev1alpha1connect.ItemServiceClient
+}
+
+func newStore(t *testing.T, opts ...func(*postgres.Options)) *store {
+	t.Helper()
+	pool := localPool(t)
+	schema := fmt.Sprintf("atoom_test_%d_%d", os.Getpid(), schemaSeq.Add(1))
+	ctx := context.Background()
+	if err := postgres.EnsureSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`) })
+	o := postgres.Options{Pool: pool, Schema: schema}
+	for _, f := range opts {
+		f(&o)
+	}
+	svc, err := postgres.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, h := svc.Handler()
+	hc, stop := atoomsocket.InProcess(path, h)
+	t.Cleanup(stop)
+	return &store{pool: pool, schema: schema, svc: svc, c: storev1alpha1connect.NewItemServiceClient(hc, "http://store")}
+}
+
+func (s *store) put(t *testing.T, key string, log bool, expires *timestamppb.Timestamp) uint64 {
+	t.Helper()
+	res, err := s.c.Transact(context.Background(), connect.NewRequest(&storev1alpha1.TransactRequest{
+		Puts: []*storev1alpha1.Put{{Key: []byte(key), Value: []byte("v"), Log: log, ExpiresAt: expires}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Msg.GetItems()[0].GetVersion()
+}
+
+func (s *store) position(t *testing.T) (uint64, uint64) {
+	t.Helper()
+	res, err := s.c.Query(context.Background(), connect.NewRequest(&storev1alpha1.QueryRequest{Prefix: []byte("none/"), Linearizable: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Msg.GetLogHead(), res.Msg.GetLogEpoch()
+}
+
+func reason(err error) string {
+	var ce *connect.Error
+	if !errors.As(err, &ce) {
+		return "not a connect error: " + fmt.Sprint(err)
+	}
+	r, _ := refusal.Reason(err)
+	return ce.Code().String() + "/" + r
+}
+
+// tail reads a TailLog stream from a position into a channel until the test ends.
+func (s *store) tail(t *testing.T, from, epoch uint64) (<-chan *storev1alpha1.TailLogResponse, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	stream, err := s.c.TailLog(ctx, connect.NewRequest(&storev1alpha1.TailLogRequest{FromSequence: from, LogEpoch: epoch}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make(chan *storev1alpha1.TailLogResponse, 4096)
+	done := make(chan error, 1)
+	go func() {
+		for stream.Receive() {
+			rows <- stream.Msg()
+		}
+		done <- stream.Err()
+	}()
+	return rows, done
+}
+
+// Many writers that log at once: the tail sees every row, in the order of the sequence, with no gap, though the writers commit in any
+// order. This is what the counter in the meta row is for (record 0029).
+func TestTheLogHasNoGapUnderConcurrentWriters(t *testing.T) {
+	s := newStore(t)
+	head, epoch := s.position(t)
+	rows, _ := s.tail(t, head, epoch)
+	const writers, each = 16, 25
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Go(func() {
+			for i := range each {
+				s.put(t, fmt.Sprintf("w/%02d/%03d", w, i), true, nil)
+			}
+		})
+	}
+	wg.Wait()
+	want := head
+	for range writers * each {
+		select {
+		case r := <-rows:
+			want++
+			if r.GetSequence() != want {
+				t.Fatalf("the tail gave sequence %d, want %d", r.GetSequence(), want)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("the tail stopped at %d of %d rows", want-head, writers*each)
+		}
+	}
+}
+
+// A log made again (the tables dropped and made) has another epoch, and a position of the old one is refused.
+func TestALogMadeAgainHasAnotherEpoch(t *testing.T) {
+	s := newStore(t)
+	s.put(t, "a/1", true, nil)
+	head, epoch := s.position(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `DROP SCHEMA "`+s.schema+`" CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.EnsureSchema(ctx, s.pool, s.schema); err != nil {
+		t.Fatal(err)
+	}
+	head2, epoch2 := s.position(t)
+	if epoch2 == epoch {
+		t.Fatal("the log made again kept its epoch")
+	}
+	if head2 != 1 {
+		t.Fatalf("a new log's head is %d, want 1", head2)
+	}
+	_, err := s.c.TailLog(ctx, connect.NewRequest(&storev1alpha1.TailLogRequest{FromSequence: head, LogEpoch: epoch}))
+	if err == nil {
+		// A server stream reports its refusal at the first read.
+		stream, _ := s.c.TailLog(ctx, connect.NewRequest(&storev1alpha1.TailLogRequest{FromSequence: head, LogEpoch: epoch}))
+		stream.Receive()
+		err = stream.Err()
+	}
+	if got := reason(err); got != "failed_precondition/sequence_expired" {
+		t.Fatalf("a position of the old log: %s", got)
+	}
+}
+
+// The sweeper frees expired items, leaves a delete row for one written with a log row and none for one without, never touches an item
+// with no expiry, and trims the log: a tail behind the floor is refused.
+func TestTheSweeperFreesExpiredItemsAndTrimsTheLog(t *testing.T) {
+	s := newStore(t)
+	now := time.Now()
+	s.svc.SetClock(func() time.Time { return now })
+	past := timestamppb.New(now.Add(-time.Second))
+	s.put(t, "s/logged", true, past)
+	s.put(t, "s/quiet", false, past)
+	s.put(t, "s/forever", true, nil)
+	head, epoch := s.position(t)
+	rows, _ := s.tail(t, head, epoch)
+	ctx := context.Background()
+	freed, err := s.svc.SweepOnce(ctx, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed != 2 {
+		t.Fatalf("freed %d, want 2", freed)
+	}
+	select {
+	case r := <-rows:
+		if string(r.GetKey()) != "s/logged" || !r.GetDeleted() || r.GetVersion() != 1 {
+			t.Fatalf("the sweep's row: %v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep left no delete row")
+	}
+	select {
+	case r := <-rows:
+		t.Fatalf("a second row: %v", r)
+	case <-time.After(500 * time.Millisecond):
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM "`+s.schema+`".items`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("items left: %d, %v", left, err)
+	}
+	// A trim with the clock moved past the retention: the floor rises to the newest row, and a tail from before it is refused.
+	s.svc.SetClock(func() time.Time { return now.Add(2 * time.Hour) })
+	if _, err := s.svc.SweepOnce(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := s.c.TailLog(ctx, connect.NewRequest(&storev1alpha1.TailLogRequest{FromSequence: head - 1, LogEpoch: epoch}))
+	if err == nil {
+		stream.Receive()
+		err = stream.Err()
+	}
+	if got := reason(err); got != "failed_precondition/sequence_expired" {
+		t.Fatalf("a tail behind the floor: %s", got)
+	}
+	// The head is the counter and never goes back with a trim.
+	if h, _ := s.position(t); h < head+1 {
+		t.Fatalf("the head after the trim is %d, want at least %d", h, head+1)
+	}
+}
+
+// Two stores in two schemas of one database do not see each other.
+func TestTwoSchemasAreTwoStores(t *testing.T) {
+	a, b := newStore(t), newStore(t)
+	a.put(t, "k/1", false, nil)
+	_, err := b.c.Get(context.Background(), connect.NewRequest(&storev1alpha1.ItemGetRequest{Key: []byte("k/1")}))
+	if got := reason(err); got != "not_found/absent" {
+		t.Fatalf("the other store: %s", got)
+	}
+}
+
+// Tables of another version are refused with the instruction; nothing is migrated.
+func TestAnotherSchemaVersionIsRefused(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `UPDATE "`+s.schema+`".meta SET schema_version = 99`); err != nil {
+		t.Fatal(err)
+	}
+	err := postgres.EnsureSchema(ctx, s.pool, s.schema)
+	if !errors.Is(err, postgres.ErrSchemaVersion) {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if !strings.Contains(err.Error(), "recreates the data") {
+		t.Fatalf("the refusal does not say what to do: %v", err)
+	}
+}
+
+// The SQL a host runs with another role makes the same tables, and the driver starts on them without creating anything.
+func TestTheSchemaScriptMakesTheTables(t *testing.T) {
+	pool := localPool(t)
+	ctx := context.Background()
+	schema := fmt.Sprintf("atoom_script_%d", os.Getpid())
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DROP SCHEMA IF EXISTS "`+schema+`" CASCADE`) })
+	script, err := postgres.SchemaScript(schema, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, script); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.CheckSchema(ctx, pool, schema); err != nil {
+		t.Fatal(err)
+	}
+	var epoch int64
+	if err := pool.QueryRow(ctx, `SELECT log_epoch FROM "`+schema+`".meta`).Scan(&epoch); err != nil || epoch != 7 {
+		t.Fatalf("epoch %d, %v", epoch, err)
+	}
+}
+
+// An engine that is down is unavailable/engine, and its text is logged, never sent.
+func TestAnEngineThatIsDownIsUnavailable(t *testing.T) {
+	localPool(t)
+	pool, err := postgres.Open(context.Background(), postgres.Settings{DSN: "host=127.0.0.1 port=1 user=atoom dbname=atoom sslmode=disable connect_timeout=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	rec := &recorder{}
+	svc, err := postgres.New(postgres.Options{Pool: pool, Schema: "atoom_down", Logger: slog.New(rec)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, h := svc.Handler()
+	hc, stop := atoomsocket.InProcess(path, h)
+	defer stop()
+	c := storev1alpha1connect.NewItemServiceClient(hc, "http://store")
+	ctx := context.Background()
+	_, err = c.Get(ctx, connect.NewRequest(&storev1alpha1.ItemGetRequest{Key: []byte("k")}))
+	if got := reason(err); got != "unavailable/engine" {
+		t.Fatalf("Get: %s", got)
+	}
+	var ce *connect.Error
+	if errors.As(err, &ce) && strings.Contains(ce.Message(), "connect") {
+		t.Fatalf("the refusal carries the engine's text: %q", ce.Message())
+	}
+	_, err = c.Transact(ctx, connect.NewRequest(&storev1alpha1.TransactRequest{Puts: []*storev1alpha1.Put{{Key: []byte("k")}}}))
+	if got := reason(err); got != "unavailable/engine" {
+		t.Fatalf("Transact: %s", got)
+	}
+	if !rec.has("PostgreSQL failed") {
+		t.Fatal("the failure was not logged to the host's logger")
+	}
+}
+
+// What a put wrote is what a get reads: an empty value, an expiry to the millisecond, index entries sorted without repeats.
+func TestAPutIsReadBackAsWritten(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	exp := timestamppb.New(time.Now().Add(time.Hour).Truncate(time.Millisecond))
+	res, err := s.c.Transact(ctx, connect.NewRequest(&storev1alpha1.TransactRequest{Puts: []*storev1alpha1.Put{{
+		Key: []byte("r/1"), ExpiresAt: exp,
+		Indexes: []*commonv1alpha1.IndexEntry{{Name: "b", Value: []byte{2}}, {Name: "a", Value: []byte{0}}, {Name: "b", Value: []byte{2}}, {Name: "a", Value: nil}},
+	}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.c.Get(ctx, connect.NewRequest(&storev1alpha1.ItemGetRequest{Key: []byte("r/1"), Linearizable: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := got.Msg.GetItem()
+	if len(it.GetValue()) != 0 || !it.GetExpiresAt().AsTime().Equal(exp.AsTime()) {
+		t.Fatalf("read back: %v", it)
+	}
+	var names []string
+	for _, e := range it.GetIndexes() {
+		names = append(names, fmt.Sprintf("%s=%x", e.GetName(), e.GetValue()))
+	}
+	want := []string{"a=", "a=00", "b=02"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("index entries %v, want %v", names, want)
+	}
+	var wrote []string
+	for _, e := range res.Msg.GetItems()[0].GetIndexes() {
+		wrote = append(wrote, fmt.Sprintf("%s=%x", e.GetName(), e.GetValue()))
+	}
+	if !slices.Equal(wrote, want) {
+		t.Fatalf("the put answered %v, want %v", wrote, want)
+	}
+}
+
+// The driver's lines go to the host's logger (Options.Logger), with no key or value in them.
+func TestARefusalIsLoggedToTheHostsLogger(t *testing.T) {
+	rec := &recorder{}
+	s := newStore(t, func(o *postgres.Options) { o.Logger = slog.New(rec) })
+	s.put(t, "l/1", false, nil)
+	_, err := s.c.Transact(context.Background(), connect.NewRequest(&storev1alpha1.TransactRequest{
+		Conditions: []*storev1alpha1.Condition{{Key: []byte("l/1"), Expect: &storev1alpha1.Condition_Absent{Absent: true}}},
+	}))
+	if got := reason(err); got != "aborted/version" {
+		t.Fatalf("a lost condition: %s", got)
+	}
+	if !rec.has("refused") || rec.contains("l/1") {
+		t.Fatal("the refusal was not logged to the host's logger, or the line holds the key")
+	}
+}
+
+// The thin main's handler is served on a socket as well: the guard admits this process's uid.
+func TestTheHandlerServesOnASocket(t *testing.T) {
+	s := newStore(t)
+	dir, err := os.MkdirTemp("", "pg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := dir + "/s"
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- postgres.Run(ctx, postgres.Options{Pool: s.pool, Schema: s.schema}, postgres.SweepOptions{}, postgres.Host{
+			Serve: func(ctx context.Context, path string, h http.Handler) error {
+				return atoomsocket.Serve(ctx, atoomsocket.Config{Socket: sock}, path, h)
+			},
+		})
+	}()
+	c := storev1alpha1connect.NewItemServiceClient(atoomsocket.Client(sock), "http://store")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		res, err := c.Capabilities(ctx, connect.NewRequest(&storev1alpha1.CapabilitiesRequest{}))
+		if err == nil {
+			if res.Msg.GetStore() != "postgres" || !res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT {
+				t.Fatalf("capabilities: %v", res.Msg)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the socket did not answer: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+// A crash of the server keeps every acknowledged write (strict, record 0012). The container that tools/scripts/conformance-store.sh
+// names in ATOOM_POSTGRES_CONTAINER is killed with SIGKILL and started again on its data; every write acknowledged before is there at its
+// version. It runs only when the script names the container, as the last test of the run.
+func TestACrashKeepsEveryAcknowledgedWrite(t *testing.T) {
+	name := os.Getenv("ATOOM_POSTGRES_CONTAINER")
+	if name == "" {
+		t.Skip("SKIP: ATOOM_POSTGRES_CONTAINER is not set (tools/scripts/conformance-store.sh runs this test on its container)")
+	}
+	s := newStore(t)
+	const n = 200
+	versions := map[string]uint64{}
+	for i := range n {
+		key := fmt.Sprintf("c/%03d", i)
+		versions[key] = s.put(t, key, true, nil)
+		if i%3 == 0 {
+			versions[key] = s.put(t, key, true, nil)
+		}
+	}
+	head, epoch := s.position(t)
+	for _, args := range [][]string{{"kill", "--signal", "KILL", name}, {"start", name}} {
+		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil { //nolint:gosec // the test's own container
+			t.Fatalf("docker %v: %v: %s", args, err, out)
+		}
+	}
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := s.pool.Ping(ctx)
+		cancel()
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the server did not come back: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	ctx := context.Background()
+	for key, v := range versions {
+		var got *storev1alpha1.ItemGetResponse
+		for {
+			res, err := s.c.Get(ctx, connect.NewRequest(&storev1alpha1.ItemGetRequest{Key: []byte(key), Linearizable: true}))
+			if err == nil {
+				got = res.Msg
+				break
+			}
+			if reason(err) != "unavailable/engine" || time.Now().After(deadline) {
+				t.Fatalf("%s after the crash: %v", key, err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if got.GetItem().GetVersion() != v {
+			t.Fatalf("%s is at version %d after the crash, want %d", key, got.GetItem().GetVersion(), v)
+		}
+	}
+	h2, e2 := s.position(t)
+	if e2 != epoch || h2 != head {
+		t.Fatalf("the log after the crash: head %d epoch %d, want %d %d", h2, e2, head, epoch)
+	}
+}
+
+// recorder is an in-memory slog.Handler.
+type recorder struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (r *recorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
+	var b strings.Builder
+	b.WriteString(rec.Message)
+	rec.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.Key + "=" + a.Value.String())
+		return true
+	})
+	r.mu.Lock()
+	r.lines = append(r.lines, b.String())
+	r.mu.Unlock()
+	return nil
+}
+func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *recorder) WithGroup(string) slog.Handler      { return r }
+
+func (r *recorder) has(msg string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.lines, func(l string) bool { return strings.HasPrefix(l, msg) })
+}
+
+func (r *recorder) contains(s string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.lines, func(l string) bool { return strings.Contains(l, s) })
+}
