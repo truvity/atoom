@@ -30,7 +30,7 @@ atoom 0.2.0 is released. Seven ports with kits and thirteen drivers are built:
 | --- | --- | --- |
 | [key](key/README.md) | private keys: sign, agree, attest | [software](key/software/README.md), [yubikeypiv](key/yubikeypiv/README.md), [awskms](key/awskms/README.md) |
 | [store](store/README.md) | items with versions, expiry, indexes and a change log | [rqlite](store/rqlite/README.md), [memory](store/memory/README.md), [dynamodb](store/dynamodb/README.md), [postgres](store/postgres/README.md) (unreleased) |
-| [source](source/README.md) | named values and their bytes | [file](source/file/README.md), [credential](source/credential/README.md), [appconfig](source/appconfig/README.md) (unreleased) |
+| [source](source/README.md) | named values and their bytes | [file](source/file/README.md), [credential](source/credential/README.md), [appconfig](source/appconfig/README.md), [ssm](source/ssm/README.md) (unreleased) |
 | [blob](blob/README.md) | write-once objects and conditional pointers | [fs](blob/fs/README.md), [fsreadonly](blob/fsreadonly/README.md), [s3](blob/s3/README.md) (unreleased) |
 | [transport](transport/README.md) | a durable ordered queue | [spool](transport/spool/README.md), [nats](transport/nats/README.md), [sqs](transport/sqs/README.md) (unreleased) |
 | [index](index/README.md) | a search index of an append-only log | [sqlite](index/sqlite/README.md) |

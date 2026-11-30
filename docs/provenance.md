@@ -278,6 +278,20 @@ New code written for atoom (step B9 of the plan, [record 0023](decisions/0023-se
 
 `buf.yaml` ignores the lint rules that the spellings of the contract break (`NONE`, `NOTIFY`, `POLL` without the enum prefix, `SourceWatchRequest`) rather than rename them. What stayed in sluis: the wrapper mains, store@ (which links the file driver for `store check --validate`), exchange (a client of the port) and the signed configuration.
 
+### source/ssm
+
+<a id="source-ssm"></a>
+
+New code written for atoom (step B9 of the plan); nothing came from sluis.
+
+| Here | From | Changed |
+| --- | --- | --- |
+| `ssm.go` | `source/appconfig/appconfig.go` | the source port over `GetParameter`, `NONE`, no state between reads; the name rule, the refusals, `New`, `Handler` and `Run` of the AppConfig driver; the label of a secret source (the parameter's version and time, as the credential driver's is the file's time and inode) |
+| `internal/ssmfake/` | new; the shape of `source/appconfig/internal/appconfigfake` | a fake of `GetParameter` in the AWS JSON 1.1 protocol, with a main for the conformance run |
+| `cmd/ssm/` | `source/appconfig/cmd/appconfig/` | the flags (`--path`, `--parameter`), the exit codes (`check` exits 3), the socket and the tests of the guard |
+| `memnet_test.go`, `logger_test.go` | `source/appconfig/` | copied; the one log line is the driver's |
+| `docs/ssm.md` | new | |
+
 ## blob
 
 <a id="blob"></a>
