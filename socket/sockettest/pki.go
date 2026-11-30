@@ -1,6 +1,7 @@
 // Package sockettest is test support for a host of the network listener of github.com/truvity/atoom/socket (record 0027): a TEST ONLY
-// certificate authority that writes CA files and certificate pairs, so that a consumer tests its host over TLS without a cluster. It is
-// imported by _test.go files only (the isolation rule refuses a program that imports it), and uses the standard library only.
+// certificate authority that writes CA files and certificate pairs, and a fake issuer of projected ServiceAccount tokens, so that a
+// consumer tests its host over TLS without a cluster. It is imported by _test.go files only (the isolation rule refuses a program that
+// imports it), and uses the standard library only.
 package sockettest
 
 import (
