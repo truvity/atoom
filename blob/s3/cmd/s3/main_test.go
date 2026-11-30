@@ -47,6 +47,7 @@ func TestUsage(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"nope"}, {"serve"}, {"serve", "--socket", "/x"}, {"serve", "--bucket", "b"}, with("extra"),
 		with("--socket-mode", "zz"), with("--pointer", "a/b"), with("--pointer", ".x"), with("--prefix", "nos"),
+		with("--sse-kms-key-id", "alias/k "),
 	} {
 		useFake(t)
 		var errb bytes.Buffer
@@ -75,7 +76,8 @@ func TestTheMainServesThroughItsSocket(t *testing.T) {
 	socket := filepath.Join(dir, "s")
 	done := make(chan int, 1)
 	go func() {
-		done <- run([]string{"serve", "--socket", socket, "--bucket", "b", "--prefix", "p/", "--pointer", "head", "--path-style"},
+		done <- run([]string{"serve", "--socket", socket, "--bucket", "b", "--prefix", "p/", "--pointer", "head", "--path-style",
+			"--sse-kms-key-id", "alias/blob"},
 			&bytes.Buffer{}, &bytes.Buffer{})
 	}()
 	deadline := time.Now().Add(10 * time.Second)
@@ -116,5 +118,10 @@ func TestTheMainServesThroughItsSocket(t *testing.T) {
 	}
 	if d, ok := f.Object("b", "p/log/head"); !ok || string(d) != "h" {
 		t.Fatalf("the pointer under the prefix: %q %v", d, ok)
+	}
+	for _, k := range []string{"p/log/tile", "p/log/head"} {
+		if sse, key, _ := f.Encryption("b", k); sse != "aws:kms" || key != "alias/blob" {
+			t.Fatalf("the write of %s: encryption %q, key %q", k, sse, key)
+		}
 	}
 }
