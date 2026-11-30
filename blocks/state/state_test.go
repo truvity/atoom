@@ -1,0 +1,213 @@
+package state_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/truvity/atoom/blocks/state"
+	statev1alpha1 "github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1"
+	"github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1/statev1alpha1connect"
+	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	"github.com/truvity/atoom/common/refusal"
+)
+
+// The vectors of the address encoding, as the Rust block tests them.
+func TestTheVectorsOfTheAddressEncoding(t *testing.T) {
+	ok := [][4]string{
+		{"prod", "acme", "session-chain", "q7x2m5nt4kz3c6vdp9ba8hwrfe"},
+		{"prod", "acme", "data-key-wrap", "data/1/board-a"},
+		{"prod", state.NoTenant, "lease", "adapter-github/sync"},
+	}
+	for _, a := range ok {
+		if err := state.ValidateAddress(a[0], a[1], a[2], a[3]); err != nil {
+			t.Errorf("%v: %v", a, err)
+		}
+	}
+	id := fmt.Sprintf("%0128d/%0128d", 0, 0)
+	bad := []struct {
+		a    [4]string
+		path string
+	}{
+		{[4]string{"prod", "Acme", "person", "x"}, "tenant"},
+		{[4]string{"Prod", "acme", "person", "x"}, "scope"},
+		{[4]string{"prod", "acme", "Person", "x"}, "kind"},
+		{[4]string{"prod", "acme", "person", "../x"}, "id[0]"},
+		{[4]string{"prod", "acme", "person", "a//x"}, "id[1]"},
+		{[4]string{"prod", "acme", "person", "x/"}, "id[1]"},
+		{[4]string{"prod", "acme", "person", "a b"}, "id[0]"},
+		{[4]string{"prod", "acme", "person", ""}, "id[0]"},
+		{[4]string{"prod", "acme", "person", id + "/" + fmt.Sprintf("%040d", 0)}, "address"},
+	}
+	for _, c := range bad {
+		err := state.ValidateAddress(c.a[0], c.a[1], c.a[2], c.a[3])
+		if p, _ := refusal.FieldPath(err); p != c.path {
+			t.Errorf("%v: path %q, want %q (%v)", c.a, p, c.path, err)
+		}
+	}
+	if err := state.ValidateAddress("prod", "acme", "person", id); err != nil {
+		t.Errorf("an address of 274 bytes: %v", err)
+	}
+}
+
+// fake is a block over a map, with the refusals of the real one for the cases the client meets.
+type fake struct {
+	statev1alpha1connect.UnimplementedStateServiceHandler
+	mu    sync.Mutex
+	items map[string]*statev1alpha1.Item
+	last  *statev1alpha1.WriteRequest
+}
+
+func key(a *statev1alpha1.Address) string { return a.GetTenant() + "/" + a.GetKind() + "/" + a.GetId() }
+
+func (f *fake) Get(_ context.Context, r *connect.Request[statev1alpha1.GetRequest]) (*connect.Response[statev1alpha1.GetResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	it, ok := f.items[key(r.Msg.GetAddress())]
+	if !ok {
+		return nil, refusal.New(connect.CodeNotFound, "absent", "address")
+	}
+	if r.Msg.GetIfNoneMatch() == it.GetVersion() {
+		return connect.NewResponse(&statev1alpha1.GetResponse{Unchanged: true}), nil
+	}
+	return connect.NewResponse(&statev1alpha1.GetResponse{Item: it}), nil
+}
+
+func (f *fake) Write(_ context.Context, r *connect.Request[statev1alpha1.WriteRequest]) (*connect.Response[statev1alpha1.WriteResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.last = r.Msg
+	next := map[string]*statev1alpha1.Item{}
+	for k, v := range f.items {
+		next[k] = v
+	}
+	var out []*statev1alpha1.Item
+	for i, op := range r.Msg.GetOperations() {
+		k := key(op.GetAddress())
+		cur, exists := next[k]
+		switch op.GetVerb() {
+		case statev1alpha1.Verb_CREATE:
+			if exists {
+				return nil, refusal.New(connect.CodeAlreadyExists, "taken", fmt.Sprintf("operations[%d].address", i))
+			}
+		case statev1alpha1.Verb_UPDATE, statev1alpha1.Verb_DELETE:
+			if op.GetIfVersion() != 0 && (!exists || cur.GetVersion() != op.GetIfVersion()) {
+				return nil, refusal.New(connect.CodeAborted, "version", fmt.Sprintf("operations[%d].if_version", i))
+			}
+		}
+		if op.GetVerb() == statev1alpha1.Verb_DELETE {
+			delete(next, k)
+			continue
+		}
+		it := &statev1alpha1.Item{Address: op.GetAddress(), Version: cur.GetVersion() + 1, Value: op.GetValue(), Indexes: op.GetIndexes()}
+		if op.GetTtl() != nil {
+			it.ExpiresAt = timestamppb.New(time.Unix(1_700_000_000, 0).Add(op.GetTtl().AsDuration()))
+		}
+		next[k] = it
+		out = append(out, it)
+	}
+	f.items = next
+	return connect.NewResponse(&statev1alpha1.WriteResponse{Items: out}), nil
+}
+
+// direct is an http.Client transport that calls the handler in process, with no network.
+type direct struct{ h http.Handler }
+
+func (d direct) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	d.h.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+func newClient(t *testing.T) (*state.Client[*commonv1alpha1.IndexEntry], *fake) {
+	t.Helper()
+	f := &fake{items: map[string]*statev1alpha1.Item{}}
+	mux := http.NewServeMux()
+	mux.Handle(statev1alpha1connect.NewStateServiceHandler(f))
+	rpc := statev1alpha1connect.NewStateServiceClient(&http.Client{Transport: direct{mux}}, "http://block")
+	c, err := state.New(rpc, "setting", func() *commonv1alpha1.IndexEntry { return &commonv1alpha1.IndexEntry{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, f
+}
+
+func TestTheClientWritesAndReadsOneKind(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	v := &commonv1alpha1.IndexEntry{Name: "n", Value: []byte("one")}
+	made, err := c.Create(ctx, "acme", "a/b", v, state.WithAuthorization([]byte("auth")), state.WithIndex("by-owner", []byte("o")), state.WithTTL(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.Version != 1 || made.Tenant != "acme" || made.ID != "a/b" || !proto.Equal(made.Value, v) || made.ExpiresAt.IsZero() {
+		t.Fatalf("created %+v", made)
+	}
+	if got := string(f.last.GetAuthorization()); got != "auth" {
+		t.Errorf("the authorization sent is %q", got)
+	}
+	op := f.last.GetOperations()[0]
+	if op.GetAddress().GetKind() != "setting" || op.GetTtl().AsDuration() != time.Minute || op.GetIndexes()[0].GetName() != "by-owner" {
+		t.Errorf("the operation sent: %v", op)
+	}
+	if _, err := c.Create(ctx, "acme", "a/b", v); !errors.Is(err, state.ErrExists) {
+		t.Errorf("a second create: %v", err)
+	}
+	got, err := c.Get(ctx, "acme", "a/b")
+	if err != nil || !proto.Equal(got.Value, v) {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+	if _, err := c.Get(ctx, "acme", "a/b", state.IfNoneMatch(1)); !errors.Is(err, state.ErrUnchanged) {
+		t.Errorf("unchanged: %v", err)
+	}
+	if _, err := c.Update(ctx, "acme", "a/b", v, 7); !errors.Is(err, state.ErrVersion) {
+		t.Errorf("a stale update: %v", err)
+	}
+	up, err := c.Apply(ctx, "acme", "a/b", v)
+	if err != nil || up.Version != 2 {
+		t.Fatalf("apply: %+v %v", up, err)
+	}
+	if err := c.Delete(ctx, "acme", "a/b", 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get(ctx, "acme", "a/b"); !errors.Is(err, state.ErrNotFound) {
+		t.Errorf("after delete: %v", err)
+	}
+	all, err := c.CreateAll(ctx, []state.NewItem[*commonv1alpha1.IndexEntry]{{ID: "x", Value: v}, {ID: "y", Value: v, Indexes: []state.Index{{Name: "i", Value: []byte("1")}}}})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("create all: %v %v", all, err)
+	}
+	if _, err := c.CreateAll(ctx, nil); err == nil {
+		t.Error("an empty batch")
+	}
+}
+
+func TestTheClientRefusesABadAddressBeforeTheCall(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	v := &commonv1alpha1.IndexEntry{}
+	for _, a := range [][2]string{{"-", "x"}, {"Acme", "x"}, {"", "a//b"}, {"", ""}} {
+		_, err := c.Create(ctx, a[0], a[1], v)
+		if r, _ := refusal.Reason(err); r != "address" {
+			t.Errorf("%v: %v", a, err)
+		}
+	}
+	if f.last != nil {
+		t.Error("a call was made")
+	}
+	if _, err := c.Create(ctx, "", "x", v, state.WithTTL(-time.Second)); err == nil {
+		t.Error("a negative TTL")
+	}
+	if _, err := state.New[*commonv1alpha1.IndexEntry](nil, "setting", nil); err == nil {
+		t.Error("a nil client")
+	}
+}

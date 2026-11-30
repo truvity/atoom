@@ -140,10 +140,10 @@ gen-check: gen
 # The conformance kits (a directory <port>/conformance each; a Go module or, for the Rust ports, a crate with the binary
 # <port>-conformance). Each kit is built once and run against every driver built on this architecture, through the driver's socket:
 # `conformance-store` for the item port, `conformance-source` for the source port, `conformance-blob`, `conformance-transport`,
-# `conformance-index` and `conformance-destination` for the audit ports, `conformance-seal` for the seal block, `conformance-token` for the token block. The Go kits (key) run through the loop below: a driver directory
+# `conformance-index` and `conformance-destination` for the audit ports, `conformance-seal` for the seal block, `conformance-token` for the token block, `conformance-state` for the state block. The Go kits (key) run through the loop below: a driver directory
 # that has a conformance.sh gets the path of the kit binary, serves its own thin main and runs the kit against it. A driver that needs hardware
 # (key/yubikeypiv, a real card) runs the same kit in-process over a fake card in its own tests instead.
-conformance: conformance-store conformance-source conformance-blob conformance-transport conformance-index conformance-destination conformance-seal conformance-token
+conformance: conformance-store conformance-source conformance-blob conformance-transport conformance-index conformance-destination conformance-seal conformance-token conformance-state
     #!/usr/bin/env bash
     set -euo pipefail
     kits=$(git ls-files -- '*/conformance/go.mod' | sed 's#/go.mod$##')
@@ -200,6 +200,12 @@ conformance-seal: rust-toolchain
 [private]
 conformance-token: rust-toolchain
     tools/scripts/conformance-token.sh
+
+# The kit of the state block over the memory driver of the store port, through the socket of its thin main; the block is hosted in the
+# process of the kit and called in-process (tools/scripts/conformance-state.sh).
+[private]
+conformance-state: rust-toolchain
+    tools/scripts/conformance-state.sh
 
 # The transport-port kit against the spool driver, the NATS JetStream driver (over an embedded NATS server run as a process) and the SQS
 # driver (against ElasticMQ in a container; Linux, where there is a runtime), each through the socket of its thin main
