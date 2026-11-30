@@ -3,7 +3,8 @@
 //! The client binds the kind; the declaration describes it. It names no caller (the host learns it from the transport) and no scope (the
 //! instance's).
 //!
-//! This first slice has `get` and the writes; `list` and `watch` come with their slice.
+//! It has `get`, `list` and the writes, and [`watch`] follows a kind: the list-watch loop with its resume point, resyncs, reconnects and
+//! the confirmation that the stream is caught up.
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
@@ -17,10 +18,14 @@ use connectrpc::error::ErrorCode;
 use crate::address::{invalid_id_part, valid_part};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
-    Address, Consistency, GetRequest, Item as WireItem, Operation, StateServiceClient, Verb,
-    WriteRequest,
+    Address, Consistency, GetRequest, Item as WireItem, ListRequest, Operation, StateServiceClient,
+    Verb, WriteRequest,
 };
 use crate::service::from_timestamp;
+
+pub mod watch;
+
+pub use watch::{Backoff, Confirmation, Event, ResumePoint, ResyncCause, Watch, WatchOpts};
 
 /// A kind, bound to its Protobuf message at compile time.
 pub trait Kind {
@@ -85,8 +90,14 @@ pub enum Error {
     Address(String),
     /// The block returned bytes that are not the kind's message.
     Decode,
+    /// The kind has no change log to follow: a kind that is not watchable.
+    NotWatchable,
     /// The block answered something outside its contract.
     Protocol(&'static str),
+    /// A [`Watch`] whose failures went on for [`WatchOpts::give_up_after`].
+    GaveUp,
+    /// A [`Watch`] that ended with an error is used again.
+    Closed,
     /// Any other refusal or transport failure, with the reason of its `Refusal` detail if any.
     Rpc(ConnectError, Option<String>),
 }
@@ -100,7 +111,10 @@ impl fmt::Display for Error {
             Error::Unchanged => write!(f, "unchanged since the version"),
             Error::Address(p) => write!(f, "address: {p}"),
             Error::Decode => write!(f, "the stored value is not the kind's message"),
+            Error::NotWatchable => write!(f, "the kind cannot be watched"),
             Error::Protocol(w) => write!(f, "protocol: {w}"),
+            Error::GaveUp => write!(f, "the watch gave up: the block stayed unreachable"),
+            Error::Closed => write!(f, "the watch has ended"),
             Error::Rpc(e, r) => write!(f, "{} ({})", e.code.as_str(), r.as_deref().unwrap_or("-")),
         }
     }
@@ -120,6 +134,13 @@ impl From<ConnectError> for Error {
             }
         }
     }
+}
+
+/// One page of a listing, with the position of the listing (the same on every page of one listing).
+pub(crate) struct Page<K: Kind> {
+    pub(crate) items: Vec<Item<K>>,
+    pub(crate) next: Option<String>,
+    pub(crate) resume_point: ResumePoint,
 }
 
 /// The typed client of one kind.
@@ -156,12 +177,18 @@ impl<K: Kind> State<K> {
         }
     }
 
-    /// The address of a call: a tenant that is empty or a part (never `-`, the text form of "no tenant"), and an id of parts. Whether
-    /// the kind takes a tenant is the block's check.
-    fn address(tenant: &str, id: &str) -> Result<Address, Error> {
+    /// The tenant of a call: empty or a part (never `-`, the text form of "no tenant"). Whether the kind takes a tenant is the block's
+    /// check.
+    fn wire_tenant(tenant: &str) -> Result<String, Error> {
         if !tenant.is_empty() && (tenant == "-" || !valid_part(tenant)) {
             return Err(Error::Address("tenant".into()));
         }
+        Ok(tenant.to_owned())
+    }
+
+    /// The address of a call: a tenant (see [`State::wire_tenant`]) and an id of parts.
+    fn address(tenant: &str, id: &str) -> Result<Address, Error> {
+        Self::wire_tenant(tenant)?;
         if let Some(i) = invalid_id_part(id) {
             return Err(Error::Address(format!("id[{i}]")));
         }
@@ -223,6 +250,108 @@ impl<K: Kind> State<K> {
         }
         let item = resp.item.as_option().ok_or(Error::Protocol("no item"))?;
         Self::item(item)
+    }
+
+    /// One page of the tenant's items of the kind, and the token of the next page. The listing is not linearizable: the leader
+    /// answers it without confirming that it still leads (`ListRequest.consistency`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Address`], or the block's refusal.
+    pub async fn list(
+        &self,
+        tenant: &str,
+        page: Option<String>,
+    ) -> Result<(Vec<Item<K>>, Option<String>), Error> {
+        let p = self.list_page(tenant, page).await?;
+        Ok((p.items, p.next))
+    }
+
+    /// As [`State::list`], for a reader that a decision rests on: the listing sees every write acknowledged before it. A `List` that
+    /// does not ask is not linearizable, unlike a `Get`; a reader that fails closed on what a listing says, such as a list of
+    /// revocations, asks for this one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Address`], or the block's refusal, which includes a store that cannot provide the read.
+    pub async fn list_linearizable(
+        &self,
+        tenant: &str,
+        page: Option<String>,
+    ) -> Result<(Vec<Item<K>>, Option<String>), Error> {
+        let p = self
+            .list_page_by(tenant, None, page, Consistency::LINEARIZABLE)
+            .await?;
+        Ok((p.items, p.next))
+    }
+
+    /// The items that a declared index of the kind maps to `value`, in place of the tenant's items, with a listing that sees every
+    /// write acknowledged before it (see [`State::list_linearizable`]). An item the writer did not give the index entry is not in the
+    /// answer, so a reader that decides on it must know that the writer always does.
+    ///
+    /// # Errors
+    ///
+    /// As [`State::list`]; the block refuses an index the kind does not declare.
+    pub async fn list_by_index_linearizable(
+        &self,
+        tenant: &str,
+        index: &str,
+        value: &[u8],
+        page: Option<String>,
+    ) -> Result<(Vec<Item<K>>, Option<String>), Error> {
+        let p = self
+            .list_page_by(
+                tenant,
+                Some((index, value)),
+                page,
+                Consistency::LINEARIZABLE,
+            )
+            .await?;
+        Ok((p.items, p.next))
+    }
+
+    /// A page with the `resume_point` of the listing (the same on every page of one listing).
+    pub(crate) async fn list_page(
+        &self,
+        tenant: &str,
+        page: Option<String>,
+    ) -> Result<Page<K>, Error> {
+        self.list_page_by(tenant, None, page, Consistency::CONSISTENCY_UNSPECIFIED)
+            .await
+    }
+
+    async fn list_page_by(
+        &self,
+        tenant: &str,
+        index: Option<(&str, &[u8])>,
+        page: Option<String>,
+        consistency: Consistency,
+    ) -> Result<Page<K>, Error> {
+        let (index, index_value) = index.unwrap_or(("", &[]));
+        let req = ListRequest {
+            kind: K::SEGMENT.to_owned(),
+            tenant: Self::wire_tenant(tenant)?,
+            index: index.to_owned(),
+            index_value: index_value.to_vec(),
+            page_token: page.unwrap_or_default(),
+            consistency: consistency.into(),
+            ..ListRequest::default()
+        };
+        let resp = self.client.list(req).await?.into_owned();
+        let items = resp
+            .items
+            .iter()
+            .map(Self::item)
+            .collect::<Result<Vec<_>, _>>()?;
+        let next = (!resp.next_page_token.is_empty()).then_some(resp.next_page_token);
+        Ok(Page {
+            items,
+            next,
+            resume_point: ResumePoint {
+                epoch: resp.log_epoch,
+                sequence: resp.resume_point,
+            },
+        })
     }
 
     fn operation(

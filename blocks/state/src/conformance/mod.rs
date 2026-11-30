@@ -10,6 +10,7 @@
 //! levels below the root, which the dependency rules refuse.
 
 mod cases;
+mod list_watch;
 
 use std::future::Future;
 use std::io::Write;

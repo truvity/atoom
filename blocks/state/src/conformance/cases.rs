@@ -17,7 +17,7 @@ use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
     Address, Class, Declaration, DescribeRequest, GetRequest, GetSignedConfigRequest,
     KindDeclaration, ListRequest, Operation, PayloadForm, Scope, StateServiceClient, Treatment,
-    Verb as WireVerb, WriteRequest, WriteResponse,
+    Verb as WireVerb, WatchRequest, WriteRequest, WriteResponse,
 };
 use crate::client::{self, State, WriteOpts};
 use crate::hooks::{Call, Event, Events, Refusal, Rules, Values, Verb};
@@ -27,14 +27,22 @@ use crate::{Binding, Options, StartError, start};
 /// The header that names the caller of a call to the kit's host: the kit's own transport rule, since a call in process has no peer.
 const CALLER: &str = "x-state-kit-caller";
 /// The caller that the kit's rules allow everything but `Describe`.
-const WRITER: &str = "writer";
+pub(super) const WRITER: &str = "writer";
 /// The caller that the kit's rules allow `Get` and `Describe` only.
-const READER: &str = "reader";
+pub(super) const READER: &str = "reader";
+/// The caller that the kit's rules allow to read: `Get`, `List` and `Watch`.
+pub(super) const WATCHER: &str = "watcher";
+/// Two callers that the kit's rules allow every verb on the self-scoped kind (`claim`) only, each under its own ids.
+pub(super) const ALICE: &str = "alice";
+pub(super) const BOB: &str = "bob";
 /// The value that the kit's values hook refuses.
 const REFUSED_VALUE: &[u8] = b"refused-by-the-values-hook";
 /// The TTLs of the kit's temp kind.
 const TICKET_DEFAULT: Duration = Duration::from_secs(60);
 const TICKET_MAX: Duration = Duration::from_secs(600);
+/// The TTLs of the kit's watchable temp kinds (`signal`, `claim`).
+const SIGNAL_DEFAULT: Duration = Duration::from_secs(600);
+const SIGNAL_MAX: Duration = Duration::from_secs(3600);
 
 fn pb(d: Duration) -> PbDuration {
     PbDuration {
@@ -54,9 +62,9 @@ fn kind_decl(name: &str, segment: &str, class: Class, scope: Scope) -> KindDecla
     }
 }
 
-/// The kit's declaration of test kinds, as the key kit declares its own purposes: a durable kind of a tenant with an index (`note`), a
-/// durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a config kind (`plan`) and a secret
-/// kind (`token`).
+/// The kit's declaration of test kinds, as the key kit declares its own purposes: a durable kind of a tenant with an index (`note`,
+/// watchable), a durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a config kind (`plan`), a
+/// secret kind (`token`), a watchable temp kind of the scope (`signal`) and a self-scoped one (`claim`).
 #[must_use]
 pub fn declaration() -> Declaration {
     let mut note = kind_decl("Note", "note", Class::CLASS_DURABLE, Scope::SCOPE_TENANT);
@@ -76,27 +84,50 @@ pub fn declaration() -> Declaration {
     let mut plan = kind_decl("Plan", "plan", Class::CLASS_CONFIG, Scope::SCOPE_SCOPE);
     plan.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
     let token = kind_decl("Token", "token", Class::CLASS_SECRET, Scope::SCOPE_SCOPE);
+    let mut signal = kind_decl("Signal", "signal", Class::CLASS_TEMP, Scope::SCOPE_SCOPE);
+    signal.ttl_default = pb(SIGNAL_DEFAULT).into();
+    signal.ttl_max = pb(SIGNAL_MAX).into();
+    signal.watchable = true;
+    let mut claim = signal.clone();
+    claim.name = "Claim".into();
+    claim.segment = "claim".into();
+    claim.self_scoped = true;
+    claim.indexes = vec!["by-holder".into()];
     Declaration {
         name: "state-kit".into(),
-        kinds: vec![note, setting, vault, ticket, plan, token],
+        kinds: vec![note, setting, vault, ticket, plan, token, signal, claim],
         ..Declaration::default()
     }
 }
 
-/// The kit's rules: deny by default. The writer may do everything to every kind but `Describe`; the reader may `Get` and `Describe`. A
-/// write to an address of a tenant needs the authorization `tenant:<tenant>`, which the block hands over unread.
-struct KitRules;
+/// The kit's rules: deny by default. The writer may do everything to every kind but `Describe`; the reader may `Get` and `Describe`; the
+/// watcher may `Get`, `List` and `Watch`; alice and bob may do everything to the self-scoped kind, and write only ids under their own
+/// name (the rules hook checks whose, as record 0028 says). A write to an address of a tenant needs the authorization `tenant:<tenant>`,
+/// which the block hands over unread.
+pub(super) struct KitRules;
 
 impl Rules for KitRules {
     fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<(), Refusal>> {
         Box::pin(async move {
+            let claim = call.kind.is_some_and(|k| k.segment == "claim");
             let allowed = match call.caller {
                 WRITER => call.verb != Verb::Describe,
                 READER => matches!(call.verb, Verb::Get | Verb::Describe),
+                WATCHER => matches!(call.verb, Verb::Get | Verb::List | Verb::Watch),
+                ALICE | BOB => claim && call.verb != Verb::Describe,
                 _ => false,
             };
             if !allowed {
                 return Err(Refusal::denied("kit-rule"));
+            }
+            if claim
+                && call.verb.writes()
+                && !call.id.is_some_and(|id| {
+                    id.strip_prefix(call.caller)
+                        .is_some_and(|r| r.starts_with('/'))
+                })
+            {
+                return Err(Refusal::denied("kit-own"));
             }
             if call.verb.writes()
                 && !call.tenant.is_empty()
@@ -120,7 +151,7 @@ impl Values for KitValues {
 
 /// The kit's events hook: keeps every event.
 #[derive(Clone, Default)]
-struct Heard(Arc<Mutex<Vec<Event>>>);
+pub(super) struct Heard(Arc<Mutex<Vec<Event>>>);
 
 impl Events for Heard {
     fn emit(&self, event: Event) -> BoxFuture<'_, ()> {
@@ -133,7 +164,7 @@ impl Events for Heard {
 }
 
 impl Heard {
-    fn take(&self) -> Vec<Event> {
+    pub(super) fn take(&self) -> Vec<Event> {
         std::mem::take(
             &mut *self
                 .0
@@ -143,7 +174,7 @@ impl Heard {
     }
 }
 
-fn identify(ctx: &RequestContext) -> Option<String> {
+pub(super) fn identify(ctx: &RequestContext) -> Option<String> {
     ctx.headers()
         .get(CALLER)
         .and_then(|v| v.to_str().ok())
@@ -151,7 +182,7 @@ fn identify(ctx: &RequestContext) -> Option<String> {
 }
 
 /// A unique scope for each host of a run, so that a run against a store that served another one finds nothing of it.
-fn new_scope() -> String {
+pub(super) fn new_scope() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     let t = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -160,17 +191,49 @@ fn new_scope() -> String {
 }
 
 /// The block hosted in this process over the kit's store, with a clock the kit moves.
-struct Host {
-    scope: String,
+pub(super) struct Host {
+    pub(super) scope: String,
     block: Client,
-    store: Client,
-    heard: Heard,
+    pub(super) store: Client,
+    pub(super) heard: Heard,
     /// Seconds added to the real clock.
     later: Arc<AtomicU64>,
 }
 
+/// How a host differs from the default: the watch interval, and the store it is bound to (the kit's own, or a rig in front of it).
+pub(super) struct Setup {
+    pub(super) bookmark_every: Duration,
+    pub(super) binding: Option<Client>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            bookmark_every: crate::BOOKMARK_EVERY,
+            binding: None,
+        }
+    }
+}
+
 impl Host {
-    async fn start(store: &Client) -> anyhow::Result<Self> {
+    pub(super) async fn start(store: &Client) -> anyhow::Result<Self> {
+        Self::start_with(store, Setup::default()).await
+    }
+
+    /// A host with a watch interval of `every`.
+    pub(super) async fn every(store: &Client, every: Duration) -> anyhow::Result<Self> {
+        Self::start_with(
+            store,
+            Setup {
+                bookmark_every: every,
+                binding: None,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn start_with(store: &Client, setup: Setup) -> anyhow::Result<Self> {
+        let bound = setup.binding.unwrap_or_else(|| store.clone());
         let scope = new_scope();
         let heard = Heard::default();
         let later = Arc::new(AtomicU64::new(0));
@@ -178,17 +241,23 @@ impl Host {
         let opts = Options::new(scope.clone(), KitRules, identify)
             .declare(declaration())
             // The kit binds store/memory, which is lossy, to the durable class on purpose (record 0017).
-            .durable(Binding::new(store.clone()).allow_lossy_for_durable())
-            .temp(Binding::new(store.clone()))
+            .durable(Binding::new(bound.clone()).allow_lossy_for_durable())
+            .temp(Binding::new(bound))
             .values(KitValues)
             .events(heard.clone())
+            .bookmark_every(setup.bookmark_every)
             .clock(move || SystemTime::now() + Duration::from_secs(l.load(Ordering::Relaxed)));
         let block = start(opts)
             .await
             .map_err(|e| anyhow::anyhow!("the block did not start: {e}"))?;
         Ok(Self {
             scope,
-            block: atoom_socket::in_process(block.router()),
+            // A watch outlives the default deadline of an in-process call (30 seconds): the kit gives its calls ten minutes.
+            block: atoom_socket::in_process_with(
+                block.router(),
+                atoom_socket::InProcessConfig::new()
+                    .with_default_deadline(Duration::from_secs(600)),
+            ),
             store: store.clone(),
             heard,
             later,
@@ -196,7 +265,7 @@ impl Host {
     }
 
     /// A client of the block that calls as `caller` (none: a call the host names no caller for).
-    fn rpc(&self, caller: Option<&str>) -> StateServiceClient<Transport> {
+    pub(super) fn rpc(&self, caller: Option<&str>) -> StateServiceClient<Transport> {
         let mut cfg = self.block.config();
         if let Some(c) = caller {
             cfg = cfg.with_default_header(CALLER, c);
@@ -204,16 +273,16 @@ impl Host {
         StateServiceClient::new(self.block.transport(), cfg)
     }
 
-    fn writer(&self) -> StateServiceClient<Transport> {
+    pub(super) fn writer(&self) -> StateServiceClient<Transport> {
         self.rpc(Some(WRITER))
     }
 
-    fn advance(&self, by: Duration) {
+    pub(super) fn advance(&self, by: Duration) {
         self.later.fetch_add(by.as_secs(), Ordering::Relaxed);
     }
 }
 
-fn addr(tenant: &str, kind: &str, id: &str) -> Address {
+pub(super) fn addr(tenant: &str, kind: &str, id: &str) -> Address {
     Address {
         tenant: tenant.into(),
         kind: kind.into(),
@@ -222,7 +291,7 @@ fn addr(tenant: &str, kind: &str, id: &str) -> Address {
     }
 }
 
-fn op(verb: WireVerb, a: Address, value: &[u8], if_version: u64) -> Operation {
+pub(super) fn op(verb: WireVerb, a: Address, value: &[u8], if_version: u64) -> Operation {
     Operation {
         verb: verb.into(),
         address: a.into(),
@@ -240,7 +309,7 @@ fn batch(ops: Vec<Operation>, authorization: &str) -> WriteRequest {
     }
 }
 
-async fn write(
+pub(super) async fn write(
     c: &StateServiceClient<Transport>,
     ops: Vec<Operation>,
     authorization: &str,
@@ -250,7 +319,7 @@ async fn write(
         .map(connectrpc::client::UnaryResponse::into_owned)
 }
 
-async fn get(
+pub(super) async fn get(
     c: &StateServiceClient<Transport>,
     a: Address,
 ) -> Result<crate::atoom::state::v1alpha1::GetResponse, ConnectError> {
@@ -263,7 +332,7 @@ async fn get(
 }
 
 /// The refusal must have this code, reason and field path.
-fn refused<T>(
+pub(super) fn refused<T>(
     r: Result<T, ConnectError>,
     code: ErrorCode,
     reason: &str,
@@ -285,7 +354,7 @@ fn refused<T>(
 
 /// Runs every case against a store driver reached through `store`, which is bound to both the durable and the temp class.
 pub async fn suite(store: Client) -> Vec<Case> {
-    vec![
+    let mut cases = vec![
         run_case("two_declarations_collide", collide(&store)).await,
         run_case("lossy_store_refused_for_durable", lossy_refused(&store)).await,
         run_case("unbound_class_refused", unbound(&store)).await,
@@ -309,7 +378,9 @@ pub async fn suite(store: Client) -> Vec<Case> {
         run_case("describe", describe(&store)).await,
         run_case("later_slices_unimplemented", unimplemented(&store)).await,
         run_case("typed_client", typed(&store)).await,
-    ]
+    ];
+    cases.extend(Box::pin(super::list_watch::suite(&store)).await);
+    cases
 }
 
 // ---- the start ----
@@ -1148,12 +1219,34 @@ async fn unimplemented(store: &Client) -> anyhow::Result<()> {
     )?;
     code(
         w.list(ListRequest {
-            kind: "setting".into(),
+            kind: "plan".into(),
             ..ListRequest::default()
         })
         .await
         .map(|_| ()),
-        "List",
+        "a list of a config kind",
+    )?;
+    code(
+        w.list(ListRequest {
+            kind: "token".into(),
+            ..ListRequest::default()
+        })
+        .await
+        .map(|_| ()),
+        "a list of a secret kind",
+    )?;
+    code(
+        match w
+            .watch(WatchRequest {
+                kind: "plan".into(),
+                ..WatchRequest::default()
+            })
+            .await
+        {
+            Ok(mut s) => s.message().await.map(|_| ()),
+            Err(e) => Err(e),
+        },
+        "a watch of a config kind",
     )?;
     code(
         w.get_signed_config(GetSignedConfigRequest {

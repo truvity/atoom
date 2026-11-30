@@ -202,6 +202,8 @@ dependencies = [
  "atoom-common",
  "atoom-socket",
  "atoom-store",
+ "aws-lc-rs",
+ "base64 0.22.1",
  "buffa",
  "buffa-types",
  "connectrpc",

@@ -193,8 +193,9 @@ pub enum Event {
         kind: Option<String>,
         /// The Connect code.
         code: ErrorCode,
-        /// The reason: the block's (`address`, `batch`, `ttl`, `index`, `schema`, `version`, `taken`, `absent`, `engine`) or the rule
-        /// the host's hook named.
+        /// The reason: the block's (`address`, `batch`, `ttl`, `index`, `schema`, `version`, `taken`, `absent`, `engine`,
+        /// `resume_point_expired`, `watch_limit`, and `rule` for a call the block refuses itself) or the rule the host's hook named. A
+        /// watch stream that ends in an error is heard too, after its call returned.
         reason: String,
     },
 }
