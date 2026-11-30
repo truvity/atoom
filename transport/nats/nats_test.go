@@ -308,11 +308,127 @@ func TestTheOptionsAreChecked(t *testing.T) {
 		"no emitter":          func(o *nats.Options) { o.Emitter = "" },
 		"an emitter too long": func(o *nats.Options) { o.Emitter = strings.Repeat("e", nats.EmitterMax+1) },
 		"a negative bound":    func(o *nats.Options) { o.MessageMax = -1 },
+		"an unknown role":     func(o *nats.Options) { o.Role = nats.Role(7) },
 	} {
 		o := good
 		mut(&o)
 		if _, err := nats.New(o); !errors.Is(err, nats.ErrOptions) {
 			t.Errorf("%s: %v, want ErrOptions", name, err)
 		}
+	}
+}
+
+func receiveOpts(js jetstream.JetStream) nats.Options {
+	return nats.Options{JetStream: js, Role: nats.RoleReceive, Stream: "LOG", Consumer: "writer", Create: true, WaitTime: 200 * time.Millisecond}
+}
+
+// A receive-only driver needs the stream and the consumer and no subject or emitter; one given an emitter is refused, since it would read
+// as a setting. The default role is checked as before.
+func TestTheOptionsOfAReceiveOnlyDriverAreChecked(t *testing.T) {
+	js, _, _ := server(t, "")
+	for name, o := range map[string]nats.Options{
+		"no subject and no emitter":         receiveOpts(js),
+		"a subject for the stream it makes": func() nats.Options { o := receiveOpts(js); o.Subject = "log.records"; return o }(),
+		"no create":                         func() nats.Options { o := receiveOpts(js); o.Create = false; return o }(),
+	} {
+		if _, err := nats.New(o); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, mut := range map[string]func(o *nats.Options){
+		"no JetStream":     func(o *nats.Options) { o.JetStream = nil },
+		"no stream":        func(o *nats.Options) { o.Stream = "" },
+		"no consumer":      func(o *nats.Options) { o.Consumer = "" },
+		"an emitter":       func(o *nats.Options) { o.Emitter = "placeholder" },
+		"an Identify":      func(o *nats.Options) { o.Identify = func(context.Context) (string, bool) { return "x", true } },
+		"a negative bound": func(o *nats.Options) { o.WaitTime = -1 },
+	} {
+		o := receiveOpts(js)
+		mut(&o)
+		if _, err := nats.New(o); !errors.Is(err, nats.ErrOptions) {
+			t.Errorf("%s: %v, want ErrOptions", name, err)
+		}
+	}
+	both := natsOpts(js)
+	both.Role = nats.RoleBoth
+	if _, err := nats.New(both); err != nil {
+		t.Errorf("the default role, stated: %v", err)
+	}
+	for _, name := range []string{"both", "receive"} {
+		r, err := nats.ParseRole(name)
+		if err != nil || r.String() != name {
+			t.Errorf("ParseRole(%q) = %v, %v", name, r, err)
+		}
+	}
+	if _, err := nats.ParseRole("emit"); !errors.Is(err, nats.ErrOptions) {
+		t.Errorf("ParseRole(emit): %v, want ErrOptions", err)
+	}
+}
+
+// A writer that only consumes takes what an emitter of the same stream published, with no subject and no emitter of its own, and refuses
+// an emit with unimplemented and the reason unsupported.
+func TestAReceiveOnlyDriverReceivesAndRefusesToEmit(t *testing.T) {
+	js, _, _ := server(t, "")
+	emitter, _ := mount(t, natsOpts(js)) // the emitter's side makes the stream
+	reader, svc := mount(t, receiveOpts(js))
+	for _, u := range []string{"a", "b"} {
+		emit(t, emitter, msg(u))
+	}
+	k := receive(t, reader)
+	got := k.take(t, 2)
+	if !slices.Equal(uids(got), []string{"a", "b"}) || got[0].GetEmitter() != "test@host" {
+		t.Fatalf("%v", got)
+	}
+	ack(t, reader, got...)
+	if p, _ := pendingAcks(t, js); p != 0 || len(svc.Held()) != 0 {
+		t.Fatalf("after the ack: %d pending, %v held", p, svc.Held())
+	}
+	for _, m := range []*transportv1alpha1.Message{msg("c"), nil} {
+		_, err := reader.Emit(context.Background(), connect.NewRequest(&transportv1alpha1.EmitRequest{Message: m, Blocking: true}))
+		wantRefusal(t, err, connect.CodeUnimplemented, "unsupported", "")
+	}
+	if n := streamMsgs(t, js); n != 2 {
+		t.Fatalf("%d messages in the stream after a refused emit", n)
+	}
+}
+
+// With Create and no subject a receive-only driver makes the consumer and not the stream: a missing stream is a failure of the backend.
+// Given the subject, it makes the stream too.
+func TestAReceiveOnlyDriverMakesAStreamOnlyWithASubject(t *testing.T) {
+	js, _, _ := server(t, "")
+	c, _ := mount(t, receiveOpts(js))
+	stream, err := c.Receive(context.Background(), connect.NewRequest(&transportv1alpha1.ReceiveRequest{}))
+	if err == nil {
+		for stream.Receive() {
+			t.Fatal("a delivery came with no stream")
+		}
+		err = stream.Err()
+	}
+	wantRefusal(t, err, connect.CodeUnavailable, "engine", "")
+	if _, err := js.Stream(context.Background(), "LOG"); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Fatalf("a stream was made with no subject: %v", err)
+	}
+
+	opts := receiveOpts(js)
+	opts.Subject = "log.records"
+	c2, _ := mount(t, opts)
+	k := receive(t, c2)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := js.Consumer(context.Background(), "LOG", "writer"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the stream and the consumer were not made")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := js.Publish(context.Background(), "log.records", []byte("not a message")); err != nil {
+		t.Fatal(err)
+	}
+	emitter, _ := mount(t, natsOpts(js))
+	emit(t, emitter, msg("a"))
+	if got := k.take(t, 1); got[0].GetMessage().GetId() != "a" {
+		t.Fatalf("%v", uids(got))
 	}
 }

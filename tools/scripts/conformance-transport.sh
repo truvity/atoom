@@ -59,6 +59,19 @@ wait_for "the NATS driver" test -S "$tmp/nats.sock"
 echo "conformance-transport: transport-conformance against transport/nats (cmd/nats, over a NATS server with JetStream)"
 "$bin/transport-conformance" --emit-socket "$tmp/nats.sock" --receive-socket "$tmp/nats.sock"
 
+# The same driver split by role, on a stream of its own: one thin main emits, and a receive-only one (--role receive, no --emitter) is the
+# consumer. The receive-only main is given the subject only so that --create can make the stream, since the kit opens its stream first.
+"$tmp/transport-nats" serve --socket "$tmp/nats-emit.sock" --url "$(cat "$tmp/nats.url")" --token-file "$tmp/nats.token" \
+    --stream SPLIT --subject conformance.split --consumer unused --create &
+pids+=($!)
+"$tmp/transport-nats" serve --role receive --socket "$tmp/nats-receive.sock" --url "$(cat "$tmp/nats.url")" --token-file "$tmp/nats.token" \
+    --stream SPLIT --subject conformance.split --consumer writer --create --wait-time 1s &
+pids+=($!)
+wait_for "the NATS driver (emit)" test -S "$tmp/nats-emit.sock"
+wait_for "the NATS driver (receive only)" test -S "$tmp/nats-receive.sock"
+echo "conformance-transport: transport-conformance against transport/nats split by role (an emitting main, a --role receive main)"
+"$bin/transport-conformance" --emit-socket "$tmp/nats-emit.sock" --receive-socket "$tmp/nats-receive.sock"
+
 # The SQS driver, against ElasticMQ. The image is the multi-arch index of softwaremill/elasticmq-native 1.7.1, pinned by digest (linux/amd64
 # and linux/arm64); it keeps its queues in memory, listens on a random loopback port and is removed when the script ends. The credentials
 # are placeholders that ElasticMQ does not check. The queue is made through its query API, a FIFO queue with a visibility timeout of 30 s.

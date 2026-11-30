@@ -13,6 +13,7 @@ How the [transport port](../../docs/transport-port.md) maps to NATS JetStream.
 | The delivery id | the message's stream sequence |
 | `Ack` | an acknowledgement of each message that waits for JetStream's answer (`DoubleAck`); an id the driver does not hold is ignored |
 | A message the driver did not write | terminated (`Term`), so that JetStream does not deliver it again, and logged |
+| The role | `Role`: `RoleBoth` (the default) serves the three calls; `RoleReceive` serves `Receive` and `Ack` only, for a host that only consumes. It names no subject to publish to and no emitter (setting `Emitter` or `Identify` is refused, since it would read as a setting), and its `Emit` is `unimplemented` / `unsupported`. With `Create` it makes the consumer, and the stream only when it is given `Subject` (what the stream captures); with no subject a missing stream is a failure of the backend |
 
 ## At least once, and one message
 
@@ -28,7 +29,7 @@ A consumer that must count a message once (audit's usage class, for one) keeps o
 
 ## Permissions
 
-The user the broker maps the host to needs, on the stream: publish on the subject, and the JetStream API calls `STREAM.INFO` (with `Create`: `STREAM.CREATE`); for a host that consumes, `CONSUMER.INFO` and `CONSUMER.MSG.NEXT` on the consumer and publish on its acknowledgement subjects (`$JS.ACK.<stream>.<consumer>.>`), and with `Create` `CONSUMER.CREATE`. An emitter-only host, such as session, needs the first set alone.
+The user the broker maps the host to needs, on the stream: publish on the subject, and the JetStream API calls `STREAM.INFO` (with `Create`: `STREAM.CREATE`); for a host that consumes, `CONSUMER.INFO` and `CONSUMER.MSG.NEXT` on the consumer and publish on its acknowledgement subjects (`$JS.ACK.<stream>.<consumer>.>`), and with `Create` `CONSUMER.CREATE`. An emitter-only host, such as session, needs the first set alone. A receive-only host (`RoleReceive`) needs the second set alone, and `STREAM.INFO` and `STREAM.CREATE` only when it makes the stream (`Create` with a subject); it publishes nothing on the stream's subject.
 
 ## Not tested here
 

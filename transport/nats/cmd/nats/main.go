@@ -5,12 +5,16 @@
 //
 //	nats serve --socket PATH --url URL --stream NAME --subject SUBJECT --consumer NAME [--create] [--ack-wait D]
 //	           [--creds FILE | --token-file FILE] [--tls-ca FILE] [--emitter NAME] [--wait-time D]
+//	nats serve --role receive --socket PATH --url URL --stream NAME --consumer NAME [--create [--subject SUBJECT]] [--ack-wait D]
+//	           [--creds FILE | --token-file FILE] [--tls-ca FILE] [--wait-time D]
 //	           [--allow-uid UID]... [--allow-any-uid] [--socket-gid GID] [--socket-mode MODE]
 //	nats version  (also --version)
 //
 // The connection is the deployment's: --creds names a NATS credentials file (a user JWT and its seed), --token-file a file that holds a
 // token (one the broker maps to a NATS user, a workload's identity token for one); the driver reads them and knows nothing of how they were
-// made. Every message emitted through the socket carries the --emitter name (default local). The socket is guarded
+// made. Every message emitted through the socket carries the --emitter name (default local). --role receive serves Receive and Ack only,
+// for a host that only consumes: it takes no --emitter, needs --subject only for --create to make the stream, and refuses Emit with
+// unimplemented and the reason unsupported. The socket is guarded
 // (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
 // and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 package main
@@ -74,22 +78,38 @@ func serve(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var guard atoomsocket.Flags
 	guard.Register(fs)
+	roleName := fs.String("role", "both", "both (Emit, Receive and Ack) or receive (Receive and Ack only, for a host that only consumes)")
 	socket := fs.String("socket", "", "the UNIX socket to serve on (required)")
 	url := fs.String("url", "", "the NATS server or servers, comma separated (required)")
 	stream := fs.String("stream", "", "the JetStream stream of the log (required)")
-	subject := fs.String("subject", "", "the subject an emit publishes to (required)")
+	subject := fs.String("subject", "", "the subject an emit publishes to (required, except with --role receive, where it is what --create's stream captures)")
 	consumer := fs.String("consumer", "", "the durable consumer that Receive pulls from (required)")
 	create := fs.Bool("create", false, "make the stream and the consumer when they are not there")
 	ackWait := fs.Duration("ack-wait", nats.DefaultAckWait, "the ack wait of a consumer the driver makes")
 	creds := fs.String("creds", "", "a NATS credentials file (user JWT and seed)")
 	tokenFile := fs.String("token-file", "", "a file holding the token to present")
 	tlsCA := fs.String("tls-ca", "", "a PEM file of the CAs that sign the server's certificate")
-	emitter := fs.String("emitter", "local", "the emitter name every message emitted through the socket carries")
+	emitter := fs.String("emitter", "local", "the emitter name every message emitted through the socket carries (not with --role receive)")
 	wait := fs.Duration("wait-time", nats.DefaultWaitTime, "how long one pull waits for a message")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *socket == "" || *url == "" || *stream == "" || *subject == "" || *consumer == "" || fs.NArg() != 0 {
+	role, err := nats.ParseRole(*roleName)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "nats serve: --role is both or receive")
+		return 2
+	}
+	if role == nats.RoleReceive {
+		if *socket == "" || *url == "" || *stream == "" || *consumer == "" || fs.NArg() != 0 {
+			_, _ = fmt.Fprintln(stderr, "nats serve: --socket, --url, --stream and --consumer are required")
+			return 2
+		}
+		if set(fs, "emitter") {
+			_, _ = fmt.Fprintln(stderr, "nats serve: --role receive emits nothing and takes no --emitter")
+			return 2
+		}
+		*emitter = ""
+	} else if *socket == "" || *url == "" || *stream == "" || *subject == "" || *consumer == "" || fs.NArg() != 0 {
 		_, _ = fmt.Fprintln(stderr, "nats serve: --socket, --url, --stream, --subject and --consumer are required")
 		return 2
 	}
@@ -120,7 +140,7 @@ func serve(args []string, stderr io.Writer) int {
 	if *tlsCA != "" {
 		copts = append(copts, natsgo.RootCAs(*tlsCA))
 	}
-	opts := nats.Options{Stream: *stream, Subject: *subject, Consumer: *consumer, Create: *create, AckWait: *ackWait, Emitter: *emitter, WaitTime: *wait}
+	opts := nats.Options{Role: role, Stream: *stream, Subject: *subject, Consumer: *consumer, Create: *create, AckWait: *ackWait, Emitter: *emitter, WaitTime: *wait}
 	if _, err := nats.New(withPlaceholder(opts)); err != nil {
 		_, _ = fmt.Fprintln(stderr, "nats serve:", err)
 		return 2
@@ -150,6 +170,13 @@ func serve(args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// set says whether the flag name was given on the command line.
+func set(fs *flag.FlagSet, name string) bool {
+	found := false
+	fs.Visit(func(f *flag.Flag) { found = found || f.Name == name })
+	return found
 }
 
 // withPlaceholder fills the connection with a placeholder, so that the options are checked before a connection is made.
