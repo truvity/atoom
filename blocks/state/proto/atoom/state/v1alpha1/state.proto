@@ -208,7 +208,7 @@ message KindDeclaration {
   google.protobuf.Duration ttl_max = 7;           // the longest lifetime a writer may ask for; unset, the default is the maximum
   repeated string indexes = 8;                    // the names of the declared indexes, each a part of an address
   bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log
-  bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose)
+  bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
   PayloadForm payload = 11;                       // a config kind: the form of its signed document's payload
   string schema = 12;                             // a config kind: the JSON Schema of each item of its payload, as JSON text
 }

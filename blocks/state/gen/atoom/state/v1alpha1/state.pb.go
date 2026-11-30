@@ -1575,7 +1575,7 @@ type KindDeclaration struct {
 	TtlMax        *durationpb.Duration   `protobuf:"bytes,7,opt,name=ttl_max,json=ttlMax,proto3" json:"ttl_max,omitempty"`                              // the longest lifetime a writer may ask for; unset, the default is the maximum
 	Indexes       []string               `protobuf:"bytes,8,rep,name=indexes,proto3" json:"indexes,omitempty"`                                          // the names of the declared indexes, each a part of an address
 	Watchable     bool                   `protobuf:"varint,9,opt,name=watchable,proto3" json:"watchable,omitempty"`                                     // the kind may be watched: its writes go to the store's change log
-	SelfScoped    bool                   `protobuf:"varint,10,opt,name=self_scoped,json=selfScoped,proto3" json:"self_scoped,omitempty"`                // the ids of the kind start with the name of an owner (the rules hook checks whose)
+	SelfScoped    bool                   `protobuf:"varint,10,opt,name=self_scoped,json=selfScoped,proto3" json:"self_scoped,omitempty"`                // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
 	Payload       PayloadForm            `protobuf:"varint,11,opt,name=payload,proto3,enum=atoom.state.v1alpha1.PayloadForm" json:"payload,omitempty"`  // a config kind: the form of its signed document's payload
 	Schema        string                 `protobuf:"bytes,12,opt,name=schema,proto3" json:"schema,omitempty"`                                           // a config kind: the JSON Schema of each item of its payload, as JSON text
 	unknownFields protoimpl.UnknownFields

@@ -7,10 +7,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::digest;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
 use atoom_store::atoom::common::v1alpha1::IndexEntry as StoreIndexEntry;
 use atoom_store::atoom::store::v1alpha1::__buffa::oneof::condition::Expect;
 use atoom_store::atoom::store::v1alpha1::{
-    Condition, Delete, DriverItem, Durability, Put, TransactRequest, TransactResponse,
+    Condition, Delete, DriverItem, Durability, Put, QueryRequest, TransactRequest, TransactResponse,
 };
 use buffa_types::google::protobuf::Timestamp;
 use connectrpc::error::ErrorCode;
@@ -29,6 +33,7 @@ use crate::atoom::state::v1alpha1::{
 use crate::hooks::{Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
 use crate::store::{Binding, Store, StoreError};
+use crate::watch::{self, LogWatch, Slots};
 
 /// A write batch holds at most this many operations.
 pub const BATCH_MAX: usize = 64;
@@ -37,6 +42,13 @@ pub const BATCH_MAX: usize = 64;
 /// (blocks/seal, docs/seal-block.md "The envelope").
 const ENVELOPE_VERSION: u8 = 0x01;
 const ENVELOPE_MIN: usize = 34;
+
+/// The default and the largest page of a `List` (the driver's page is at most 500).
+const PAGE_DEFAULT: i32 = 100;
+const PAGE_MAX: i32 = 500;
+/// A page token is good for this long.
+const PAGE_TOKEN_TTL: Duration = Duration::from_secs(300);
+const PAGE_TOKEN_VERSION: u8 = 1;
 
 /// The clock of the block. The default is `SystemTime::now`.
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -53,6 +65,7 @@ pub struct Options {
     durable: Option<Binding>,
     temp: Option<Binding>,
     clock: Clock,
+    bookmark_every: Duration,
 }
 
 impl Options {
@@ -74,6 +87,7 @@ impl Options {
             durable: None,
             temp: None,
             clock: Arc::new(SystemTime::now),
+            bookmark_every: watch::BOOKMARK_EVERY,
         }
     }
 
@@ -124,6 +138,14 @@ impl Options {
     #[must_use]
     pub fn clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The silence after which a watch stream says its resume point, and the interval at which a caught-up stream renews its claim.
+    /// The default is 30 seconds ([`watch::BOOKMARK_EVERY`]); a test shortens it.
+    #[must_use]
+    pub fn bookmark_every(mut self, every: Duration) -> Self {
+        self.bookmark_every = every;
         self
     }
 }
@@ -190,6 +212,9 @@ pub struct StateBlock {
     durable: Option<Store>,
     temp: Option<Store>,
     clock: Clock,
+    /// The watches that are open, by caller (at most [`watch::MAX_WATCHES_PER_CALLER`] each).
+    watches: Slots,
+    bookmark_every: Duration,
 }
 
 /// Checks the options, asks each store driver what it declares, and tells the events hook that the block started.
@@ -267,6 +292,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
         durable,
         temp,
         clock: o.clock,
+        watches: Slots::default(),
+        bookmark_every: o.bookmark_every,
     };
     block
         .emit(Event::Started {
@@ -314,6 +341,19 @@ fn unserved() -> Refuse {
     let mut r = refuse(ErrorCode::Unimplemented, "unimplemented", "");
     r.unserved = true;
     r
+}
+
+impl From<StoreError> for Refuse {
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::SequenceExpired => refuse(
+                ErrorCode::FailedPrecondition,
+                "resume_point_expired",
+                "resume_point",
+            ),
+            StoreError::Aborted(_) | StoreError::Unavailable => engine_down(),
+        }
+    }
 }
 
 impl From<Refusal> for Refuse {
@@ -386,6 +426,45 @@ fn ttl_of(kind: &Kind, given: Option<Duration>) -> Result<Option<Duration>, ()> 
         d if d.is_zero() || d > max => Err(()),
         d => Ok(Some(d)),
     }
+}
+
+/// A driver item as the block returns it.
+pub(crate) fn wire_item(address: Address, item: &DriverItem) -> Item {
+    Item {
+        address: address.into(),
+        version: item.version,
+        value: item.value.clone(),
+        expires_at: item.expires_at.as_option().cloned().into(),
+        indexes: item
+            .indexes
+            .iter()
+            .map(|e| IndexEntry {
+                name: e.name.clone(),
+                value: e.value.clone(),
+                ..IndexEntry::default()
+            })
+            .collect(),
+        ..Item::default()
+    }
+}
+
+/// The 16 bytes that bind a page token to its query and its caller: a SHA-384 of each part, length-prefixed, so two queries cannot
+/// collide by moving a byte across a boundary.
+fn query_binding(caller: &str, r: &ListRequest) -> [u8; 16] {
+    let mut ctx = digest::Context::new(&digest::SHA384);
+    for part in [
+        caller.as_bytes(),
+        r.kind.as_bytes(),
+        r.tenant.as_bytes(),
+        r.index.as_bytes(),
+        &r.index_value,
+    ] {
+        ctx.update(&(part.len() as u64).to_be_bytes());
+        ctx.update(part);
+    }
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&ctx.finish().as_ref()[..16]);
+    out
 }
 
 /// Whether `value` has the version and the size of a seal envelope. The purpose code is the seal block's host's, and a host that holds
@@ -495,23 +574,20 @@ impl StateBlock {
             .is_some_and(|e| e <= self.now())
     }
 
-    /// A driver item as the block returns it.
-    fn wire_item(address: Address, item: &DriverItem) -> Item {
-        Item {
-            address: address.into(),
-            version: item.version,
-            value: item.value.clone(),
-            expires_at: item.expires_at.as_option().cloned().into(),
-            indexes: item
-                .indexes
-                .iter()
-                .map(|e| IndexEntry {
-                    name: e.name.clone(),
-                    value: e.value.clone(),
-                    ..IndexEntry::default()
-                })
-                .collect(),
-            ..Item::default()
+    /// The address of a key the driver returned: it must be this scope's, under `prefix`.
+    fn address_of(&self, key: &[u8], prefix: &[u8]) -> Res<Address> {
+        if !key.starts_with(prefix) {
+            return Err(engine_down());
+        }
+        watch::address_of(&self.scope, key).ok_or_else(engine_down)
+    }
+
+    /// The prefix of ids a call of a self-scoped kind is narrowed to: the caller's own, `<caller>/`. Empty for any other kind.
+    fn own_ids(kind: &Kind, caller: &str) -> String {
+        if kind.self_scoped {
+            format!("{caller}/")
+        } else {
+            String::new()
         }
     }
 
@@ -559,7 +635,7 @@ impl StateBlock {
             });
         }
         Ok(GetResponse {
-            item: Self::wire_item(addr, &item).into(),
+            item: wire_item(addr, &item).into(),
             ..GetResponse::default()
         })
     }
@@ -759,7 +835,7 @@ impl StateBlock {
                 .iter()
                 .find(|i| i.key == key)
                 .ok_or_else(engine_down)?;
-            let mut item = Self::wire_item(address, written);
+            let mut item = wire_item(address, written);
             if item.expires_at.as_option().is_none() {
                 item.expires_at = expires.map(to_timestamp).into();
             }
@@ -785,7 +861,7 @@ impl StateBlock {
         let conditions = tx.conditions.len();
         match self.store(class)?.transact(tx).await {
             Ok(r) => Ok(r),
-            Err(StoreError::Unavailable) => Err(engine_down()),
+            Err(StoreError::Unavailable | StoreError::SequenceExpired) => Err(engine_down()),
             Err(StoreError::Aborted(idx)) => {
                 // Without the index, the first condition is the best answer the driver left.
                 let c = idx.unwrap_or(0).min(conditions.saturating_sub(1));
@@ -809,6 +885,275 @@ impl StateBlock {
         }
     }
 
+    // ---- List ----
+
+    /// An opaque page token, bound to the query and the caller, with an expiry.
+    fn seal_token(&self, binding: [u8; 16], inner: &[u8]) -> String {
+        let expires = self
+            .now()
+            .checked_add(PAGE_TOKEN_TTL)
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let mut raw = vec![PAGE_TOKEN_VERSION];
+        raw.extend_from_slice(&expires.to_be_bytes());
+        raw.extend_from_slice(&binding);
+        raw.extend_from_slice(inner);
+        URL_SAFE_NO_PAD.encode(raw)
+    }
+
+    fn open_token(&self, binding: [u8; 16], token: &str) -> Res<Vec<u8>> {
+        let bad = || refuse(ErrorCode::InvalidArgument, "schema", "page_token");
+        if token.is_empty() {
+            return Ok(Vec::new());
+        }
+        let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| bad())?;
+        if raw.len() < 25 || raw[0] != PAGE_TOKEN_VERSION {
+            return Err(bad());
+        }
+        let expires = u64::from_be_bytes(raw[1..9].try_into().map_err(|_| bad())?);
+        let now = self
+            .now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if expires <= now || raw[9..25] != binding {
+            return Err(bad());
+        }
+        Ok(raw[25..].to_vec())
+    }
+
+    async fn list_inner(&self, caller: &str, req: ListRequest) -> Res<ListResponse> {
+        let kind = self.kind_and_tenant("kind", &req.kind, &req.tenant)?;
+        let blame = |mut r: Refuse| {
+            r.kind = Some(kind.name.clone());
+            r.verb = Some(Verb::List);
+            r
+        };
+        self.authorise(Call {
+            caller,
+            verb: Verb::List,
+            kind: Some(kind),
+            tenant: &req.tenant,
+            id: None,
+            authorization: &[],
+        })
+        .await?;
+        if req.page_size < 0 {
+            return Err(blame(refuse(
+                ErrorCode::InvalidArgument,
+                "schema",
+                "page_size",
+            )));
+        }
+        // A List left unset keeps the read it always had (the leader's, unconfirmed); only LINEARIZABLE asks for more, and a value
+        // this build does not know is refused, not read as the weak one.
+        let linearizable = match req.consistency.as_known() {
+            Some(Consistency::LINEARIZABLE) => true,
+            Some(_) => false,
+            None => {
+                return Err(blame(refuse(
+                    ErrorCode::InvalidArgument,
+                    "schema",
+                    "consistency",
+                )));
+            }
+        };
+        let page_size = if req.page_size == 0 {
+            PAGE_DEFAULT
+        } else {
+            req.page_size.min(PAGE_MAX)
+        };
+        if !req.index.is_empty() && !kind.indexes.contains(&req.index) {
+            return Err(blame(refuse(ErrorCode::InvalidArgument, "index", "index")));
+        }
+        // A self-scoped kind lists the caller's own ids only.
+        let id_prefix = Self::own_ids(kind, caller);
+        if !id_prefix.is_empty() && !req.index.is_empty() {
+            // An index cannot be narrowed to a prefix of ids.
+            return Err(blame(refuse(ErrorCode::PermissionDenied, "rule", "index")));
+        }
+        let binding = query_binding(caller, &req);
+        let inner = self.open_token(binding, &req.page_token).map_err(blame)?;
+
+        match kind.class {
+            Class::CLASS_DURABLE | Class::CLASS_TEMP => {
+                let prefix = address::prefix(&self.scope, &req.tenant, &kind.segment, &id_prefix);
+                // The first page's position is the one of the listing: it travels in the token, so that every page names the same
+                // resume point and a watch from it misses nothing the listing shows. The position is the pair of the epoch of the log
+                // and the sequence, read together.
+                let (position, driver_token) = if inner.is_empty() {
+                    (None, Vec::new())
+                } else {
+                    let bad = || blame(refuse(ErrorCode::InvalidArgument, "schema", "page_token"));
+                    let (p, rest) = inner.split_at_checked(16).ok_or_else(bad)?;
+                    let (epoch, head) = p.split_at(8);
+                    let epoch = u64::from_be_bytes(epoch.try_into().map_err(|_| bad())?);
+                    let head = u64::from_be_bytes(head.try_into().map_err(|_| bad())?);
+                    (Some((epoch, head)), rest.to_vec())
+                };
+                let q = QueryRequest {
+                    prefix: prefix.clone(),
+                    index: req.index.clone(),
+                    index_value: req.index_value.clone(),
+                    page_size,
+                    page_token: driver_token,
+                    linearizable,
+                    ..QueryRequest::default()
+                };
+                let resp = self
+                    .store(kind.class)
+                    .map_err(blame)?
+                    .query(q)
+                    .await
+                    .map_err(|e| blame(e.into()))?;
+                let mut items = Vec::with_capacity(resp.items.len());
+                for it in &resp.items {
+                    let a = self.address_of(&it.key, &prefix).map_err(blame)?;
+                    if !self.expired(it) {
+                        items.push(wire_item(a, it));
+                    }
+                }
+                // A kind that is not watchable has no change log, and so no resume point and no epoch.
+                let (head, epoch) = if kind.watchable {
+                    let (epoch, head) = position.unwrap_or((resp.log_epoch, resp.log_head));
+                    // A log with no epoch is a driver out of its contract: a position without one could be mistaken for the same
+                    // number in another log, so the block names none and fails closed.
+                    if epoch == 0 {
+                        return Err(blame(engine_down()));
+                    }
+                    (head, epoch)
+                } else {
+                    (0, 0)
+                };
+                let next = if resp.next_page_token.is_empty() {
+                    String::new()
+                } else {
+                    let mut inner = epoch.to_be_bytes().to_vec();
+                    inner.extend_from_slice(&head.to_be_bytes());
+                    inner.extend_from_slice(&resp.next_page_token);
+                    self.seal_token(binding, &inner)
+                };
+                Ok(ListResponse {
+                    items,
+                    next_page_token: next,
+                    resume_point: head,
+                    log_epoch: epoch,
+                    ..ListResponse::default()
+                })
+            }
+            // The config and secret classes are served from the source port: a later slice of the block.
+            _ => Err(blame(unserved())),
+        }
+    }
+
+    // ---- Watch ----
+
+    /// Opens a watch: the checks of a read, then the stream (`watch.rs`).
+    async fn watch_open(
+        &self,
+        caller: &str,
+        req: WatchRequest,
+    ) -> Res<ServiceStream<WatchResponse>> {
+        let kind = self.kind_and_tenant("kind", &req.kind, &req.tenant)?;
+        let blame = |mut r: Refuse| {
+            r.kind = Some(kind.name.clone());
+            r.verb = Some(Verb::Watch);
+            r
+        };
+        // A write logs only for a watchable kind, so any other kind of a store has no log to follow: a stream over it would say it
+        // is caught up at once and then deliver nothing, whatever a rule allows. Like the address, this is a fact of the kind and is
+        // judged before the rules.
+        if matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) && !kind.watchable {
+            return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
+        }
+        self.authorise(Call {
+            caller,
+            verb: Verb::Watch,
+            kind: Some(kind),
+            tenant: &req.tenant,
+            id: None,
+            authorization: &[],
+        })
+        .await?;
+        if !matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) {
+            // A config kind has no change log; its stream comes with the config slice of the block. A secret kind is not watched.
+            return Err(blame(unserved()));
+        }
+        // A self-scoped kind watches the caller's own ids only, as a listing does.
+        let id_prefix = Self::own_ids(kind, caller);
+        let slot = self
+            .watches
+            .take(caller)
+            .ok_or_else(|| blame(refuse(ErrorCode::ResourceExhausted, "watch_limit", "")))?;
+        let store = self.store(kind.class).map_err(blame)?.clone();
+        let prefix = address::prefix(&self.scope, &req.tenant, &kind.segment, &id_prefix);
+        // The head of the log and its epoch, read linearizably when the stream opens: a weaker read can lag a write that was
+        // acknowledged before the call, and the stream says "caught up" up to this head (`watch.rs`), so a head that lagged would let
+        // it say so early. A store that cannot read at that level refuses (`unavailable`) and never answers a weaker one.
+        let (head, epoch) = watch::read_head(&store, &prefix)
+            .await
+            .map_err(|e| blame(e.into()))?;
+        // A log with no epoch is a driver out of its contract (see the listing): fail closed.
+        if epoch == 0 {
+            return Err(blame(engine_down()));
+        }
+        // From 0 is from now: the stream starts at the head. Otherwise the point is the pair the watcher saved. One with no epoch was
+        // made up or saved before epochs existed; one with another epoch belongs to another log (a restore or a reset made the log
+        // again, and its sequence numbers begin again); one past the head was never reached by this log. None of them names a position
+        // in this log, so all are refused as a point the log does not hold, and the watcher lists again. The driver compares the epoch
+        // with its own and says the same.
+        let start = if req.resume_point == 0 {
+            head
+        } else if req.log_epoch != epoch || req.resume_point > head {
+            return Err(blame(StoreError::SequenceExpired.into()));
+        } else {
+            req.resume_point
+        };
+        // A resume point the log does not hold is refused: at once when the driver says it on the call, and otherwise as the first
+        // thing the driver's stream says, which ends this stream with the refusal (heard like any other).
+        let rows = store
+            .tail_log(start, epoch)
+            .await
+            .map_err(|e| blame(e.into()))?;
+        let w = LogWatch::new(
+            store,
+            self.scope.clone(),
+            prefix,
+            Arc::clone(&self.clock),
+            self.bookmark_every,
+            rows,
+            start,
+            head,
+            epoch,
+            // A watch from 0 was given no point, so there is nothing it could say it had delivered up to.
+            req.resume_point != 0,
+            slot,
+        );
+        let events = self.events.clone();
+        let caller = caller.to_owned();
+        let kind_name = kind.name.clone();
+        Ok(Box::pin(futures::stream::unfold(Some(w), move |state| {
+            let events = events.clone();
+            let caller = caller.clone();
+            let kind_name = kind_name.clone();
+            async move {
+                let mut w = state?;
+                match w.next().await {
+                    Ok(m) => Some((Ok(m), Some(w))),
+                    Err(end) => {
+                        // A stream that ends in an error is a refusal like any other: heard, once.
+                        let mut r = match end {
+                            watch::Ended::Expired => StoreError::SequenceExpired.into(),
+                            watch::Ended::Engine => engine_down(),
+                        };
+                        r.kind = Some(kind_name);
+                        r.verb = Some(Verb::Watch);
+                        Some((Err(fail_with(events.as_deref(), &caller, r).await), None))
+                    }
+                }
+            }
+        })))
+    }
+
     // ---- Describe ----
 
     async fn describe_inner(&self, caller: &str) -> Res<DescribeResponse> {
@@ -829,19 +1174,7 @@ impl StateBlock {
     /// Turns a refusal into the Connect error with its `Refusal` detail, and tells the events hook: every refusal is an event, whatever
     /// its code.
     async fn fail(&self, caller: &str, r: Refuse) -> ConnectError {
-        self.emit(Event::Refused {
-            caller: caller.to_owned(),
-            verb: r.verb,
-            kind: r.kind.clone(),
-            code: r.code,
-            reason: r.reason.clone(),
-        })
-        .await;
-        if r.unserved {
-            // The method exists and the feature does not yet: no reason fits.
-            return ConnectError::new(ErrorCode::Unimplemented, "not served yet");
-        }
-        atoom_common::refusal::new(r.code, &r.reason, &r.path)
+        fail_with(self.events.as_deref(), caller, r).await
     }
 
     /// The caller, as the host names it from the call's context. A call the host names no caller for is refused (and reported).
@@ -865,6 +1198,26 @@ impl StateBlock {
     }
 }
 
+/// Turns a refusal into the Connect error with its `Refusal` detail, and tells the events hook: every refusal is an event, whatever its
+/// code. A watch stream that ends calls it after its call has returned.
+async fn fail_with(events: Option<&dyn Events>, caller: &str, r: Refuse) -> ConnectError {
+    if let Some(e) = events {
+        e.emit(Event::Refused {
+            caller: caller.to_owned(),
+            verb: r.verb,
+            kind: r.kind.clone(),
+            code: r.code,
+            reason: r.reason.clone(),
+        })
+        .await;
+    }
+    if r.unserved {
+        // The method exists and the feature does not yet: no reason fits.
+        return ConnectError::new(ErrorCode::Unimplemented, "not served yet");
+    }
+    atoom_common::refusal::new(r.code, &r.reason, &r.path)
+}
+
 #[allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; the concrete type is fine
 impl StateService for StateBlock {
     async fn get(
@@ -880,12 +1233,11 @@ impl StateService for StateBlock {
     async fn list(
         &self,
         ctx: RequestContext,
-        _request: ServiceRequest<'_, ListRequest>,
+        request: ServiceRequest<'_, ListRequest>,
     ) -> ServiceResult<ListResponse> {
         let who = self.caller(&ctx).await?;
-        let mut r = unserved();
-        r.verb = Some(Verb::List);
-        Err(self.fail(&who, r).await)
+        let r = self.list_inner(&who, request.to_owned_message()).await;
+        self.answer(&who, r).await
     }
 
     async fn write(
@@ -901,12 +1253,13 @@ impl StateService for StateBlock {
     async fn watch(
         &self,
         ctx: RequestContext,
-        _request: ServiceRequest<'_, WatchRequest>,
+        request: ServiceRequest<'_, WatchRequest>,
     ) -> ServiceResult<ServiceStream<WatchResponse>> {
         let who = self.caller(&ctx).await?;
-        let mut r = unserved();
-        r.verb = Some(Verb::Watch);
-        Err(self.fail(&who, r).await)
+        match self.watch_open(&who, request.to_owned_message()).await {
+            Ok(stream) => Response::stream_ok(stream),
+            Err(e) => Err(self.fail(&who, e).await),
+        }
     }
 
     async fn get_signed_config(

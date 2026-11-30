@@ -152,6 +152,65 @@ func (c *Client[T]) Get(ctx context.Context, tenant, id string, opts ...GetOptio
 	return c.decode(res.Msg.GetItem())
 }
 
+// ListOption modifies a List.
+type ListOption func(*listOpts)
+
+type listOpts struct {
+	index       string
+	indexValue  []byte
+	pageSize    int32
+	pageToken   string
+	consistency statev1alpha1.Consistency
+}
+
+// ByIndex lists the items that a declared index of the kind maps to value, in place of the tenant's items.
+func ByIndex(name string, value []byte) ListOption {
+	return func(o *listOpts) { o.index, o.indexValue = name, value }
+}
+
+// Linearizable asks for a listing that sees every write acknowledged before it. A List that does not ask is not linearizable (the
+// leader answers without confirming that it still leads), unlike a Get, which is. A reader that decides on what it lists, such as a
+// revocation check, asks. A store that cannot provide it refuses the call, and the error is returned, never a weaker answer.
+func Linearizable() ListOption {
+	return func(o *listOpts) { o.consistency = statev1alpha1.Consistency_LINEARIZABLE }
+}
+
+// PageSize sets the size of a page; the block cuts one above the maximum its contract declares.
+func PageSize(n int32) ListOption { return func(o *listOpts) { o.pageSize = n } }
+
+// PageToken continues a listing from the token of the previous page.
+func PageToken(t string) ListOption { return func(o *listOpts) { o.pageToken = t } }
+
+// List returns one page of the items of the kind in the tenant ("" for a kind with none), and the token of the next page, empty on the
+// last. Whether the kind takes a tenant is the block's check.
+func (c *Client[T]) List(ctx context.Context, tenant string, opts ...ListOption) ([]Item[T], string, error) {
+	wt, err := wireTenant(tenant)
+	if err != nil {
+		return nil, "", describe("list", err)
+	}
+	var o listOpts
+	for _, f := range opts {
+		f(&o)
+	}
+	res, err := c.c.List(ctx, connect.NewRequest(&statev1alpha1.ListRequest{
+		Kind: c.segment, Tenant: wt,
+		Index: o.index, IndexValue: o.indexValue,
+		PageSize: o.pageSize, PageToken: o.pageToken, Consistency: o.consistency,
+	}))
+	if err != nil {
+		return nil, "", mapErr("list", err)
+	}
+	items := make([]Item[T], 0, len(res.Msg.GetItems()))
+	for _, it := range res.Msg.GetItems() {
+		d, err := c.decode(it)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, d)
+	}
+	return items, res.Msg.GetNextPageToken(), nil
+}
+
 // WriteOption modifies a write.
 type WriteOption func(*writeOpts)
 

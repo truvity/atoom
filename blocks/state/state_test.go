@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +68,7 @@ type fake struct {
 	mu    sync.Mutex
 	items map[string]*statev1alpha1.Item
 	last  *statev1alpha1.WriteRequest
+	lists []*statev1alpha1.ListRequest
 }
 
 func key(a *statev1alpha1.Address) string { return a.GetTenant() + "/" + a.GetKind() + "/" + a.GetId() }
@@ -117,6 +121,39 @@ func (f *fake) Write(_ context.Context, r *connect.Request[statev1alpha1.WriteRe
 	}
 	f.items = next
 	return connect.NewResponse(&statev1alpha1.WriteResponse{Items: out}), nil
+}
+
+func (f *fake) List(_ context.Context, r *connect.Request[statev1alpha1.ListRequest]) (*connect.Response[statev1alpha1.ListResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lists = append(f.lists, r.Msg)
+	var all []*statev1alpha1.Item
+	for _, it := range f.items {
+		a := it.GetAddress()
+		if a.GetKind() == r.Msg.GetKind() && a.GetTenant() == r.Msg.GetTenant() {
+			all = append(all, it)
+		}
+	}
+	// Ordered by id: a stable listing to page through.
+	sort.Slice(all, func(i, j int) bool { return all[i].GetAddress().GetId() < all[j].GetAddress().GetId() })
+	start := 0
+	if t := r.Msg.GetPageToken(); t != "" {
+		n, err := strconv.Atoi(t)
+		if err != nil {
+			return nil, refusal.New(connect.CodeInvalidArgument, "schema", "page_token")
+		}
+		start = n
+	}
+	size := int(r.Msg.GetPageSize())
+	if size == 0 {
+		size = 100
+	}
+	end := min(start+size, len(all))
+	res := &statev1alpha1.ListResponse{Items: all[start:end]}
+	if end < len(all) {
+		res.NextPageToken = strconv.Itoa(end)
+	}
+	return connect.NewResponse(res), nil
 }
 
 // direct is an http.Client transport that calls the handler in process, with no network.
@@ -209,5 +246,89 @@ func TestTheClientRefusesABadAddressBeforeTheCall(t *testing.T) {
 	}
 	if _, err := state.New[*commonv1alpha1.IndexEntry](nil, "setting", nil); err == nil {
 		t.Error("a nil client")
+	}
+}
+
+// A listing pages through the tenant's items, and the request carries the kind, the tenant, the index and the consistency asked for.
+func TestTheClientListsPages(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	v := &commonv1alpha1.IndexEntry{Name: "n"}
+	for _, id := range []string{"a", "b", "c", "d", "e"} {
+		if _, err := c.Create(ctx, "acme", id, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Create(ctx, "globex", "other", v); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	token := ""
+	pages := 0
+	for {
+		items, next, err := c.List(ctx, "acme", state.PageSize(2), state.PageToken(token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages++
+		for _, it := range items {
+			ids = append(ids, it.ID)
+		}
+		if next == "" {
+			break
+		}
+		token = next
+	}
+	if pages != 3 || strings.Join(ids, ",") != "a,b,c,d,e" {
+		t.Fatalf("pages %d ids %v", pages, ids)
+	}
+	if _, _, err := c.List(ctx, "acme", state.ByIndex("by-x", []byte("v")), state.Linearizable()); err != nil {
+		t.Fatal(err)
+	}
+	last := f.lists[len(f.lists)-1]
+	if last.GetKind() != "setting" || last.GetTenant() != "acme" || last.GetIndex() != "by-x" || string(last.GetIndexValue()) != "v" ||
+		last.GetConsistency() != statev1alpha1.Consistency_LINEARIZABLE {
+		t.Fatalf("list request = %v", last)
+	}
+	if f.lists[0].GetConsistency() != statev1alpha1.Consistency_CONSISTENCY_UNSPECIFIED {
+		t.Fatalf("a listing that does not ask: %v", f.lists[0].GetConsistency())
+	}
+}
+
+// A kind with no tenant is listed with the tenant "", which is empty on the wire (only the text address carries "-").
+func TestTheTenantOfAListingIsEmptyOnTheWire(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	if _, err := c.Create(ctx, "", "x", &commonv1alpha1.IndexEntry{}); err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := c.List(ctx, "")
+	if err != nil || len(items) != 1 || items[0].Tenant != "" {
+		t.Fatalf("list = %+v, %v", items, err)
+	}
+	if got := f.lists[0].GetTenant(); got != "" {
+		t.Fatalf("the wire tenant of a List = %q, want empty", got)
+	}
+}
+
+// A listing with a tenant that is not a part is refused before the call, and a refusal of the block keeps its reason.
+func TestTheClientRefusesABadListingBeforeTheCall(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	for _, tenant := range []string{"-", "Acme", "a/b"} {
+		_, _, err := c.List(ctx, tenant)
+		if connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Errorf("%q: %v, want invalid_argument", tenant, err)
+		}
+		if r, _ := refusal.Reason(err); r != "address" {
+			t.Errorf("%q: reason %q, want address", tenant, r)
+		}
+	}
+	if len(f.lists) != 0 {
+		t.Fatal("a listing with a bad tenant reached the block")
+	}
+	_, _, err := c.List(ctx, "acme", state.PageToken("not-a-token"))
+	if r, _ := refusal.Reason(err); r != "schema" {
+		t.Fatalf("a bad token: %v", err)
 	}
 }

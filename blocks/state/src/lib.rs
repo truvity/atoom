@@ -11,8 +11,9 @@
 //! - [`client::State`] is the typed client of one kind.
 //! - [`conformance`] is the kit: the cases every host of the block passes, over a store driver it is given.
 //!
-//! This is the first slice of the block: `Get`, `Write` and `Describe` over the store port. `List`, `Watch`, `GetSignedConfig` and the
-//! config and secret classes answer `unimplemented` until their slices (record 0028, "The order of the pull requests").
+//! The first two slices of the block are built: `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port.
+//! `GetSignedConfig` and the reads of the config and secret classes answer `unimplemented` until their slice (record 0028, "The order of
+//! the pull requests").
 
 #[allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 mod generated {
@@ -27,6 +28,8 @@ pub mod hooks;
 pub mod registry;
 mod service;
 mod store;
+mod watch;
 
 pub use service::{Clock, Options, StartError, StateBlock, start};
 pub use store::Binding;
+pub use watch::{BOOKMARK_EVERY, MAX_WATCHES_PER_CALLER};

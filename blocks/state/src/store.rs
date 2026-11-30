@@ -1,10 +1,12 @@
 //! The binding of a storage class to a driver of the store port (record 0028, "What moves"; record 0012): the calls the block makes, and
 //! the durability a binding must declare. Moved from sluis store@ (`engine.rs`).
 
+use std::future::Future;
+
 use atoom_socket::{Client, Transport};
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, DriverItem, Durability, ItemGetRequest, ItemServiceClient,
-    TransactRequest, TransactResponse,
+    CapabilitiesRequest, DriverItem, Durability, ItemGetRequest, ItemServiceClient, QueryRequest,
+    QueryResponse, TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
 };
 use connectrpc::error::ErrorCode;
 
@@ -46,6 +48,33 @@ pub(crate) enum StoreError {
     Aborted(Option<usize>),
     /// The driver is down, slow or answered something outside its contract: the block fails closed.
     Unavailable,
+    /// The change log no longer holds the sequence asked for, or has not reached it, or it is another log (another epoch): a change
+    /// could be missed.
+    SequenceExpired,
+}
+
+/// The rows of the change log as a task reads them from the driver: bounded, so a slow consumer stops the read and the driver's stream
+/// waits (flow control is the only buffer). The channel closing without an error is a driver that ended its stream.
+pub(crate) type LogRows = tokio::sync::mpsc::Receiver<Result<TailLogResponse, StoreError>>;
+
+/// Rows a tail task may hold before it waits for the consumer.
+const LOG_BUFFER: usize = 64;
+
+/// The reads a watch stream makes of the store of its kind while it is open: the seam of the unit tests of the stream (`watch.rs`),
+/// which run a stub. A clone shares the store: a stream outlives the call that opened it.
+pub(crate) trait Engine: Clone + Send + Sync + 'static {
+    /// The item at a key, or None when it is absent or expired.
+    fn get(
+        &self,
+        key: Vec<u8>,
+        linearizable: bool,
+    ) -> impl Future<Output = Result<Option<DriverItem>, StoreError>> + Send;
+
+    /// One page of items by key prefix or by index entry, with the head of the change log and its epoch.
+    fn query(
+        &self,
+        request: QueryRequest,
+    ) -> impl Future<Output = Result<QueryResponse, StoreError>> + Send;
 }
 
 /// What a driver said of itself at the start.
@@ -155,6 +184,74 @@ impl Store {
             }
             Err(e) => Err(self.down(&e)),
         }
+    }
+
+    /// One page of items by key prefix or by index entry.
+    pub(crate) async fn query(&self, request: QueryRequest) -> Result<QueryResponse, StoreError> {
+        match self.client.query(request).await {
+            Ok(r) => Ok(r.into_owned()),
+            Err(e) => Err(self.down(&e)),
+        }
+    }
+
+    /// The reason of a refusal that says the sequence is gone.
+    fn tail_error(&self, e: &connectrpc::ConnectError) -> StoreError {
+        if e.code == ErrorCode::FailedPrecondition
+            && atoom_common::refusal::reason(e).as_deref() == Some("sequence_expired")
+        {
+            return StoreError::SequenceExpired;
+        }
+        self.down(e)
+    }
+
+    /// The change log after `from_sequence` (0: from now) of the log with `log_epoch`. The rows end with an error when the driver
+    /// fails; a sequence the log does not hold, or an epoch it does not have (the log was made again), is
+    /// [`StoreError::SequenceExpired`], as the answer to the call or as the end of the rows.
+    pub(crate) async fn tail_log(
+        &self,
+        from_sequence: u64,
+        log_epoch: u64,
+    ) -> Result<LogRows, StoreError> {
+        let mut stream = self
+            .client
+            .tail_log(TailLogRequest {
+                from_sequence,
+                log_epoch,
+                ..TailLogRequest::default()
+            })
+            .await
+            .map_err(|e| self.tail_error(&e))?;
+        let (tx, rx) = tokio::sync::mpsc::channel(LOG_BUFFER);
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let next = match stream.message().await {
+                    Ok(Some(m)) => Ok(m.to_owned_message()),
+                    Ok(None) => return,
+                    Err(e) => Err(this.tail_error(&e)),
+                };
+                let failed = next.is_err();
+                // The consumer is gone (the watch ended): stop reading, and the driver's stream is dropped.
+                if tx.send(next).await.is_err() || failed {
+                    return;
+                }
+            }
+        });
+        Ok(rx)
+    }
+}
+
+impl Engine for Store {
+    async fn get(
+        &self,
+        key: Vec<u8>,
+        linearizable: bool,
+    ) -> Result<Option<DriverItem>, StoreError> {
+        Store::get(self, key, linearizable).await
+    }
+
+    async fn query(&self, request: QueryRequest) -> Result<QueryResponse, StoreError> {
+        Store::query(self, request).await
     }
 }
 

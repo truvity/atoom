@@ -2,13 +2,13 @@
 
 The `state` block ([record 0008](../../docs/decisions/0008-blocks.md), [record 0028](../../docs/decisions/0028-the-state-block-and-its-registry-of-kinds.md)): items of declared kinds, addressed by tenant, kind and id, kept in the [store port](../../store/docs/store-port.md) per storage class; the registry of kinds that each consumer declares as data and the host merges; the checks of every call that need no product knowledge; and the host's hooks for the rest. Moved from sluis's store@, which becomes its host. The page is [docs/state-block.md](docs/state-block.md).
 
-This is the first slice of the block (record 0028, "The order of the pull requests"): `Get`, `Write` and `Describe` over the store port. `List` and `Watch`, the signed config and the secrets, the thin main and the counters follow.
+Two slices of the block are built (record 0028, "The order of the pull requests"): `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port. The signed config and the secrets, the thin main and the counters follow.
 
 | | |
 | --- | --- |
 | Contract | `atoom.state.v1alpha1.StateService` ([state.proto](proto/atoom/state/v1alpha1/state.proto)): `Get`, `List`, `Write`, `Watch`, `GetSignedConfig`, `Describe`; the declaration (`Declaration`, `KindDeclaration`); Go stubs in `gen/`, Rust stubs in the crate (made by `build.rs`) |
-| Library | Rust crate `atoom-blocks-state`: `start(Options::new(scope, rules, identify).declare(..).durable(Binding::new(..)).temp(..))` returns the `StateBlock`; `StateBlock::router()` is the ConnectRPC handler, to call in process (`atoom_socket::in_process`) or serve on a socket. The hooks are `hooks::Rules` (required), `Values`, `ConfigSet` and `Events`; `registry::Registry` merges the declarations; `client::State<K>` is the typed client |
-| Go | module `github.com/truvity/atoom/blocks/state`: the stubs, and the typed client `state.Client[T]` (`state.New(rpc, segment, newT)`), for a Go consumer that reaches the block over a socket |
+| Library | Rust crate `atoom-blocks-state`: `start(Options::new(scope, rules, identify).declare(..).durable(Binding::new(..)).temp(..))` returns the `StateBlock`; `StateBlock::router()` is the ConnectRPC handler, to call in process (`atoom_socket::in_process`) or serve on a socket. The hooks are `hooks::Rules` (required), `Values`, `ConfigSet` and `Events`; `registry::Registry` merges the declarations; `client::State<K>` is the typed client, and `client::Watch<K>` its list-watch loop |
+| Go | module `github.com/truvity/atoom/blocks/state`: the stubs, and the typed client `state.Client[T]` (`state.New(rpc, segment, newT)`: get, list and the writes; no watch loop), for a Go consumer that reaches the block over a socket |
 | Kit | module `atoom_blocks_state::conformance` (`suite(store)`, `declaration()`, `report`), run by `just conformance-state` over `store/memory` on a socket (`tools/scripts/conformance-state.sh`) |
 
 ```rust
