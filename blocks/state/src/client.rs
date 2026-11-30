@@ -1,0 +1,355 @@
+//! The typed client of one kind (record 0028, "The Rust crate and the Go client"), moved from sluis's kit (`sluis-store`): `State<K: Kind>`
+//! binds one kind by its segment and its Protobuf message, validates the address before the call, and encodes and decodes the message.
+//! The client binds the kind; the declaration describes it. It names no caller (the host learns it from the transport) and no scope (the
+//! instance's).
+//!
+//! This first slice has `get` and the writes; `list` and `watch` come with their slice.
+
+use std::fmt;
+use std::time::{Duration, SystemTime};
+
+use atoom_socket::{Client, Transport};
+use buffa::Message;
+use buffa_types::google::protobuf::Duration as PbDuration;
+use connectrpc::ConnectError;
+use connectrpc::error::ErrorCode;
+
+use crate::address::{invalid_id_part, valid_part};
+use crate::atoom::common::v1alpha1::IndexEntry;
+use crate::atoom::state::v1alpha1::{
+    Address, Consistency, GetRequest, Item as WireItem, Operation, StateServiceClient, Verb,
+    WriteRequest,
+};
+use crate::service::from_timestamp;
+
+/// A kind, bound to its Protobuf message at compile time.
+pub trait Kind {
+    /// The kind's Protobuf message.
+    type Value: Message + Default;
+    /// The kind's segment, as its declaration gives it: `"session-chain"`.
+    const SEGMENT: &'static str;
+}
+
+/// An item as the block returned it.
+pub struct Item<K: Kind> {
+    /// The tenant; empty for a kind with none.
+    pub tenant: String,
+    /// The id.
+    pub id: String,
+    /// 1 at create, plus 1 at each change.
+    pub version: u64,
+    /// The decoded message.
+    pub value: K::Value,
+    /// When the item expires, for a kind with a TTL.
+    pub expires_at: Option<SystemTime>,
+}
+
+impl<K: Kind> fmt::Debug for Item<K>
+where
+    K::Value: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Item")
+            .field("tenant", &self.tenant)
+            .field("id", &self.id)
+            .field("version", &self.version)
+            .field("value", &self.value)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// What a write may carry.
+#[derive(Clone, Debug, Default)]
+pub struct WriteOpts {
+    /// The host's authorization (`WriteRequest.authorization`), passed as it is.
+    pub authorization: Vec<u8>,
+    /// A TTL within the kind's maximum; without it the kind's default applies.
+    pub ttl: Option<Duration>,
+    /// The entries of the kind's declared indexes, computed by the writer.
+    pub indexes: Vec<(String, Vec<u8>)>,
+}
+
+/// Why a call did not give an item.
+#[derive(Debug)]
+pub enum Error {
+    /// No such item, or an expired one (`not_found`).
+    NotFound,
+    /// A create found the address in use (`already_exists`).
+    Exists,
+    /// An update or delete named a version that is no longer current (`aborted`).
+    Version,
+    /// A get with `if_none_match` found the item still at that version.
+    Unchanged,
+    /// The address is not well formed; the string is a field path, never the value.
+    Address(String),
+    /// The block returned bytes that are not the kind's message.
+    Decode,
+    /// The block answered something outside its contract.
+    Protocol(&'static str),
+    /// Any other refusal or transport failure, with the reason of its `Refusal` detail if any.
+    Rpc(ConnectError, Option<String>),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NotFound => write!(f, "not found"),
+            Error::Exists => write!(f, "already exists"),
+            Error::Version => write!(f, "version moved"),
+            Error::Unchanged => write!(f, "unchanged since the version"),
+            Error::Address(p) => write!(f, "address: {p}"),
+            Error::Decode => write!(f, "the stored value is not the kind's message"),
+            Error::Protocol(w) => write!(f, "protocol: {w}"),
+            Error::Rpc(e, r) => write!(f, "{} ({})", e.code.as_str(), r.as_deref().unwrap_or("-")),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<ConnectError> for Error {
+    fn from(e: ConnectError) -> Self {
+        match e.code {
+            ErrorCode::NotFound => Error::NotFound,
+            ErrorCode::AlreadyExists => Error::Exists,
+            ErrorCode::Aborted => Error::Version,
+            _ => {
+                let reason = atoom_common::refusal::reason(&e);
+                Error::Rpc(e, reason)
+            }
+        }
+    }
+}
+
+/// The typed client of one kind.
+pub struct State<K: Kind> {
+    client: StateServiceClient<Transport>,
+    _kind: std::marker::PhantomData<fn() -> K>,
+}
+
+impl<K: Kind> Clone for State<K> {
+    fn clone(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+            _kind: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<K: Kind> State<K> {
+    /// A client of the kind `K` over a client of the block (a socket, or the block in process).
+    #[must_use]
+    pub fn new(client: &Client) -> Self {
+        Self {
+            client: StateServiceClient::new(client.transport(), client.config()),
+            _kind: std::marker::PhantomData,
+        }
+    }
+
+    /// A client of the kind `K` over a generated client of the block, for a caller that sets its own options (a default header, say).
+    #[must_use]
+    pub fn from_client(client: StateServiceClient<Transport>) -> Self {
+        Self {
+            client,
+            _kind: std::marker::PhantomData,
+        }
+    }
+
+    /// The address of a call: a tenant that is empty or a part (never `-`, the text form of "no tenant"), and an id of parts. Whether
+    /// the kind takes a tenant is the block's check.
+    fn address(tenant: &str, id: &str) -> Result<Address, Error> {
+        if !tenant.is_empty() && (tenant == "-" || !valid_part(tenant)) {
+            return Err(Error::Address("tenant".into()));
+        }
+        if let Some(i) = invalid_id_part(id) {
+            return Err(Error::Address(format!("id[{i}]")));
+        }
+        Ok(Address {
+            tenant: tenant.to_owned(),
+            kind: K::SEGMENT.to_owned(),
+            id: id.to_owned(),
+            ..Address::default()
+        })
+    }
+
+    fn item(w: &WireItem) -> Result<Item<K>, Error> {
+        let value = K::Value::decode_from_slice(&w.value).map_err(|_| Error::Decode)?;
+        let address = w
+            .address
+            .as_option()
+            .ok_or(Error::Protocol("an item with no address"))?;
+        Ok(Item {
+            tenant: address.tenant.clone(),
+            id: address.id.clone(),
+            version: w.version,
+            value,
+            expires_at: w.expires_at.as_option().and_then(from_timestamp),
+        })
+    }
+
+    /// One item by address, read linearizably.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`], [`Error::Address`], or the block's refusal.
+    pub async fn get(&self, tenant: &str, id: &str) -> Result<Item<K>, Error> {
+        self.get_with(tenant, id, Consistency::LINEARIZABLE, 0)
+            .await
+    }
+
+    /// One item by address, with the read guarantee and the version the caller holds: an item still at `if_none_match` (not 0) is
+    /// [`Error::Unchanged`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`], [`Error::Unchanged`], [`Error::Address`], or the block's refusal.
+    pub async fn get_with(
+        &self,
+        tenant: &str,
+        id: &str,
+        consistency: Consistency,
+        if_none_match: u64,
+    ) -> Result<Item<K>, Error> {
+        let req = GetRequest {
+            address: Self::address(tenant, id)?.into(),
+            consistency: consistency.into(),
+            if_none_match,
+            ..GetRequest::default()
+        };
+        let resp = self.client.get(req).await?.into_owned();
+        if resp.unchanged {
+            return Err(Error::Unchanged);
+        }
+        let item = resp.item.as_option().ok_or(Error::Protocol("no item"))?;
+        Self::item(item)
+    }
+
+    fn operation(
+        verb: Verb,
+        tenant: &str,
+        id: &str,
+        value: Option<&K::Value>,
+        if_version: u64,
+        opts: &WriteOpts,
+    ) -> Result<Operation, Error> {
+        let ttl = match opts.ttl {
+            None => None,
+            Some(d) => Some(PbDuration {
+                seconds: i64::try_from(d.as_secs()).map_err(|_| Error::Address("ttl".into()))?,
+                nanos: i32::try_from(d.subsec_nanos()).unwrap_or(0),
+                ..PbDuration::default()
+            }),
+        };
+        Ok(Operation {
+            verb: verb.into(),
+            address: Self::address(tenant, id)?.into(),
+            value: value.map(Message::encode_to_vec).unwrap_or_default(),
+            if_version,
+            ttl: ttl.into(),
+            indexes: opts
+                .indexes
+                .iter()
+                .map(|(name, value)| IndexEntry {
+                    name: name.clone(),
+                    value: value.clone(),
+                    ..IndexEntry::default()
+                })
+                .collect(),
+            ..Operation::default()
+        })
+    }
+
+    async fn write_one(&self, op: Operation, opts: &WriteOpts) -> Result<Option<Item<K>>, Error> {
+        let delete = op.verb.as_known() == Some(Verb::DELETE);
+        let resp = self
+            .client
+            .write(WriteRequest {
+                operations: vec![op],
+                authorization: opts.authorization.clone(),
+                ..WriteRequest::default()
+            })
+            .await?
+            .into_owned();
+        if delete {
+            return Ok(None);
+        }
+        match resp.items.as_slice() {
+            [one] => Self::item(one).map(Some),
+            _ => Err(Error::Protocol(
+                "a write of one item answered another number",
+            )),
+        }
+    }
+
+    /// Writes a new item, only if the address is free; a taken address is [`Error::Exists`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Exists`], [`Error::Address`], or the block's refusal.
+    pub async fn create(
+        &self,
+        tenant: &str,
+        id: &str,
+        value: &K::Value,
+        opts: &WriteOpts,
+    ) -> Result<Item<K>, Error> {
+        let op = Self::operation(Verb::CREATE, tenant, id, Some(value), 0, opts)?;
+        self.write_one(op, opts)
+            .await?
+            .ok_or(Error::Protocol("no item"))
+    }
+
+    /// Writes the item only at `if_version`, the version the caller read; a moved version is [`Error::Version`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Version`], [`Error::Address`], or the block's refusal.
+    pub async fn update(
+        &self,
+        tenant: &str,
+        id: &str,
+        value: &K::Value,
+        if_version: u64,
+        opts: &WriteOpts,
+    ) -> Result<Item<K>, Error> {
+        let op = Self::operation(Verb::UPDATE, tenant, id, Some(value), if_version, opts)?;
+        self.write_one(op, opts)
+            .await?
+            .ok_or(Error::Protocol("no item"))
+    }
+
+    /// Creates the item or sets it to the value, for a writer that owns the whole item and replays idempotently.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Address`], or the block's refusal.
+    pub async fn apply(
+        &self,
+        tenant: &str,
+        id: &str,
+        value: &K::Value,
+        opts: &WriteOpts,
+    ) -> Result<Item<K>, Error> {
+        let op = Self::operation(Verb::APPLY, tenant, id, Some(value), 0, opts)?;
+        self.write_one(op, opts)
+            .await?
+            .ok_or(Error::Protocol("no item"))
+    }
+
+    /// Removes the item, at `if_version` when it is not 0; a moved version is [`Error::Version`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Version`], [`Error::Address`], or the block's refusal.
+    pub async fn delete(
+        &self,
+        tenant: &str,
+        id: &str,
+        if_version: u64,
+        opts: &WriteOpts,
+    ) -> Result<(), Error> {
+        let op = Self::operation(Verb::DELETE, tenant, id, None, if_version, opts)?;
+        self.write_one(op, opts).await.map(|_| ())
+    }
+}

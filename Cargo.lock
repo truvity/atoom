@@ -195,6 +195,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoom-blocks-state"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "atoom-common",
+ "atoom-socket",
+ "atoom-store",
+ "buffa",
+ "buffa-types",
+ "connectrpc",
+ "connectrpc-build",
+ "futures",
+ "http",
+ "serde",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "atoom-blocks-token"
 version = "0.12.0"
 dependencies = [

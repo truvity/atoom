@@ -1,0 +1,245 @@
+// The contract of the state block (docs/state-block.md; record 0028): items of declared kinds addressed by tenant, kind and id, kept
+// in the store port per storage class, with the registry of kinds that the host merges from each declaration. Moved from sluis's store
+// contract (sluis.store.v2alpha1.StoreService) with sluis's names taken out: the instance's scope is a start option and never on the
+// wire, and sluis's grant is the opaque `authorization` that the host's rules hook reads. The messages and enums keep the meaning and the
+// names they had there; Describe and the declaration are new.
+syntax = "proto3";
+
+package atoom.state.v1alpha1;
+
+import "atoom/common/v1alpha1/common.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+// StateService is the one generic data service of a host: a kind is named, never a method.
+service StateService {
+  rpc Get(GetRequest) returns (GetResponse);                // one item by address
+  rpc List(ListRequest) returns (ListResponse);             // a tenant's items of a kind, or by a declared index
+  rpc Write(WriteRequest) returns (WriteResponse);          // create, update, delete or apply, all or none (at most 64)
+  rpc Watch(WatchRequest) returns (stream WatchResponse);   // the changes of a kind from a resume point
+  rpc GetSignedConfig(GetSignedConfigRequest) returns (GetSignedConfigResponse);  // the signed bytes of a config kind
+  rpc Describe(DescribeRequest) returns (DescribeResponse); // the registry in force: its kinds and who declared each
+}
+
+// Address names an item: the text form at a store driver is <scope>/<tenant | ->/<kind>/<id>, and the scope is the instance's, never a
+// field (the host names it when it starts the block).
+message Address {
+  string tenant = 1;  // empty for a kind with no tenant; the key at the driver then carries "-"
+  string kind = 2;    // the kebab-case segment of the kind's name
+  string id = 3;      // one or more parts, separated by "/"
+}
+
+// Item is a stored item as the block returns it.
+message Item {
+  Address address = 1;                                     // where the item lives
+  uint64 version = 2;                                      // 1 at create, plus 1 at each change; set by the store
+  bytes value = 3;                                         // the kind's Protobuf message; for a sealed kind, the envelope
+  google.protobuf.Timestamp expires_at = 4;                // set by the block when the kind has a TTL
+  repeated atoom.common.v1alpha1.IndexEntry indexes = 5;   // the declared indexes, computed by the writer
+}
+
+// Consistency is the read guarantee a Get or a List asks for. Left unset it differs: a Get is linearizable, a List is not
+// (ListRequest.consistency).
+enum Consistency {
+  CONSISTENCY_UNSPECIFIED = 0;  // not set: the same as LINEARIZABLE for a Get; the leader's unconfirmed read for a List
+  LINEARIZABLE = 1;             // the default; the read sees every write that finished before it
+  FOLLOWER = 2;                 // a read that tolerates lag
+}
+
+// Layer is the layer of a layered kind that set a field. Layered reads are a later slice of the block (record 0028); the enum is here so
+// that they are additive.
+enum Layer {
+  LAYER_UNSPECIFIED = 0;  // not set
+  BUILT_IN = 1;           // the built-in layer
+  CONFIG = 2;             // the signed config
+  OPERATOR = 3;           // the operator's items
+  TENANT = 4;             // the tenant's items
+}
+
+// Verb is what a write operation does.
+enum Verb {
+  VERB_UNSPECIFIED = 0;  // not set
+  CREATE = 1;            // the item, only if the address is free
+  UPDATE = 2;            // the item, only at if_version
+  DELETE = 3;            // removes the item, at if_version when given
+  APPLY = 4;             // creates the item or sets it to the value; never refused for a version
+}
+
+// ChangeType is what a watched change did to its item.
+enum ChangeType {
+  CHANGE_TYPE_UNSPECIFIED = 0;  // not set
+  CHANGE_TYPE_PUT = 1;          // the item was written
+  CHANGE_TYPE_DELETE = 2;       // the item was removed, or it expired
+  CHANGE_TYPE_BOOKMARK = 3;     // no change: the latest resume point, sent on a stream that has been idle (no item)
+}
+
+// Provenance says which layer set a field of a layered kind. Empty until layered reads are built.
+message Provenance {
+  string field_path = 1;  // the path of the field
+  Layer layer = 2;        // the layer that set it
+  uint64 version = 3;     // the version of the item of that layer
+}
+
+// GetRequest reads one item.
+message GetRequest {
+  Address address = 1;          // the item
+  Consistency consistency = 2;  // LINEARIZABLE (the default) or FOLLOWER
+  uint64 if_none_match = 3;     // a version the caller holds; the reply may be "unchanged"
+}
+
+// GetResponse is the item, or "unchanged".
+message GetResponse {
+  bool unchanged = 1;                  // true when the item is still at if_none_match; item is then empty
+  Item item = 2;                       // the item
+  repeated Provenance provenance = 3;  // for a layered kind only
+}
+
+// ListRequest lists a tenant's items of a kind, or follows a declared index.
+message ListRequest {
+  string kind = 1;         // the kind's segment
+  string tenant = 2;       // the tenant; empty for a kind with none
+  string index = 3;        // a declared index of the kind, or empty to list the tenant's items
+  bytes index_value = 4;   // the value to match under that index
+  int32 page_size = 5;     // at most the maximum the contract declares
+  string page_token = 6;   // opaque; bound to the query and the caller
+  // The read guarantee of the listing. Unlike a Get, a List that leaves this unset keeps the read it always had, which is not
+  // linearizable: UNSPECIFIED and FOLLOWER both mean that read (the leader answers without confirming that it still leads).
+  // LINEARIZABLE asks for a read that sees every write acknowledged before it; a store that cannot provide it refuses the call and
+  // never answers a weaker one. A reader that decides on what it lists, such as a revocation check, asks for LINEARIZABLE. A config
+  // kind is served from the signed documents the block holds, and this field does not change it.
+  Consistency consistency = 7;
+}
+
+// ListResponse is one page of items.
+message ListResponse {
+  repeated Item items = 1;     // the items of the page
+  string next_page_token = 2;  // empty on the last page
+  uint64 resume_point = 3;     // the change-log position that the snapshot reflects or is older than; Watch from it misses nothing (at-least-once). 0 for a config kind
+  uint64 log_epoch = 4;        // the epoch of the change log that resume_point belongs to: hand it back with the point. 0 where resume_point is 0
+}
+
+// WriteRequest is a batch of operations, applied all or none.
+message WriteRequest {
+  repeated Operation operations = 1;  // at most 64, applied all or none, to kinds of one storage class
+  bytes authorization = 2;            // opaque to the block: the host's rules hook reads it (sluis puts its sealed grant here)
+}
+
+// Operation is one write of a batch.
+message Operation {
+  Verb verb = 1;                                          // CREATE, UPDATE, DELETE or APPLY
+  Address address = 2;                                    // the item
+  bytes value = 3;                                        // the kind's Protobuf message; for a sealed kind, the envelope
+  uint64 if_version = 4;                                  // UPDATE: the version read; DELETE: optional
+  google.protobuf.Duration ttl = 5;                       // optional: within the kind's maximum; absent, the kind's default
+  repeated atoom.common.v1alpha1.IndexEntry indexes = 6;  // the declared indexes, computed by the writer
+}
+
+// WriteResponse carries the items as written.
+message WriteResponse {
+  repeated Item items = 1;  // the items as written, with their versions (a DELETE has none)
+}
+
+// WatchRequest asks for the changes of a kind from a resume point.
+message WatchRequest {
+  string kind = 1;          // the kind's segment
+  string tenant = 2;        // the tenant; empty for a kind with none, as for List
+  uint64 resume_point = 3;  // the change-log sequence last seen, or ListResponse.resume_point; 0 starts from now
+  uint64 log_epoch = 4;     // the epoch that came with resume_point; a nonzero resume_point with any other epoch (0 included) is refused as resume_point_expired. Ignored when resume_point is 0
+}
+
+// WatchResponse is one change.
+message WatchResponse {
+  uint64 resume_point = 1;  // the log sequence of this change; hand it back after a restart, and dedupe by it. 0 for a config kind: apply every config change
+  ChangeType type = 2;      // PUT, DELETE or BOOKMARK
+  Item item = 3;            // PUT: the item as read at delivery. DELETE: its address and the version of the row, no value. BOOKMARK: none
+  uint64 log_epoch = 4;     // the epoch of the change log that resume_point belongs to: the same on every message of a stream, and to be handed back with the point. 0 for a config kind
+  // true on a BOOKMARK that says the stream has delivered every change up to a log head that the block read, linearizably: when the
+  // stream opened (resume_point is that head; it is sent at once when there was nothing to deliver, and never before the rows up to the
+  // head), and again each bookmark interval, quiet stream or busy, when a new linearizable read finds the head at or below the last row
+  // the stream has dealt with (resume_point is that row). The claim is renewed only on a read that succeeded and found nothing ahead,
+  // so its age is the bound a reader that fails closed applies. False on every other message, an idle bookmark included: that one is a
+  // sign of life and a point to resume from, and proves nothing about what the stream has seen. The claim covers only what the client
+  // supplied as its point: a watch from resume_point 0 ("from now") was given none, so it never says caught_up.
+  bool caught_up = 5;
+}
+
+// GetSignedConfigRequest asks for the signed document of one config kind.
+message GetSignedConfigRequest {
+  string kind = 1;  // the kind's segment; a config kind the caller may read
+}
+
+// GetSignedConfigResponse is the signed document in force, so that the caller verifies it itself.
+message GetSignedConfigResponse {
+  bytes document = 1;  // the JWS bytes exactly as the config source gave them; the block vouches for nothing in them
+}
+
+// DescribeRequest asks for the registry in force.
+message DescribeRequest {}
+
+// DescribeResponse is the registry in force: every kind of every declaration the host merged, in the order of the declarations and of
+// their kinds.
+message DescribeResponse {
+  repeated DescribedKind kinds = 1;  // the kinds in force
+}
+
+// DescribedKind is one kind of the registry and the declaration it came from.
+message DescribedKind {
+  KindDeclaration kind = 1;  // the kind as it was declared
+  string declared_by = 2;    // the name of the declaration that declared it (Declaration.name)
+}
+
+// Declaration is what one consumer of the block declares: its kinds. A host builds it in code or reads it from a file, and merges every
+// declaration it is given at the start; a name or a segment declared twice refuses the start. The registry is fixed for the life of
+// the instance: a new kind is a new declaration and a restart.
+message Declaration {
+  string name = 1;                       // who declares: a part of an address (lower-case letters, digits, "-", "_" and ".")
+  repeated KindDeclaration kinds = 2;    // the kinds it declares
+}
+
+// KindDeclaration is one kind: what the block itself needs to know of it. Who may read or write it is the host's rules hook, not the
+// declaration.
+message KindDeclaration {
+  string name = 1;                                // PascalCase: "SessionChain"
+  string segment = 2;                             // kebab-case, the kind's part of an address: "session-chain"
+  Class class = 3;                                // which storage class holds it
+  Scope scope = 4;                                // whether an address of the kind names a tenant
+  Treatment treatment = 5;                        // how the value is kept
+  google.protobuf.Duration ttl_default = 6;       // the lifetime of an item written with no TTL; a temp kind declares a TTL
+  google.protobuf.Duration ttl_max = 7;           // the longest lifetime a writer may ask for; unset, the default is the maximum
+  repeated string indexes = 8;                    // the names of the declared indexes, each a part of an address
+  bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log
+  bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose)
+  PayloadForm payload = 11;                       // a config kind: the form of its signed document's payload
+  string schema = 12;                             // a config kind: the JSON Schema of each item of its payload, as JSON text
+}
+
+// Class is the storage class of a kind: which binding of the instance holds it.
+enum Class {
+  CLASS_UNSPECIFIED = 0;  // not set: refused
+  CLASS_CONFIG = 1;       // signed config documents from the source port, read only
+  CLASS_SECRET = 2;       // values of a secret source, read only
+  CLASS_DURABLE = 3;      // items of the durable store: a binding that declares strict durability
+  CLASS_TEMP = 4;         // items of the temp store, each with a lifetime
+}
+
+// Scope says whether an address of a kind names a tenant.
+enum Scope {
+  SCOPE_UNSPECIFIED = 0;  // not set: refused
+  SCOPE_SCOPE = 1;        // the instance's scope only: the tenant is empty
+  SCOPE_TENANT = 2;       // a tenant of the scope: the tenant is a part
+}
+
+// Treatment is how a kind's value is kept.
+enum Treatment {
+  TREATMENT_UNSPECIFIED = 0;  // not set: refused
+  TREATMENT_PLAIN = 1;        // the value as the writer gave it
+  TREATMENT_HASHED = 2;       // the writer keeps a keyed hash (in the id or the value); the block treats it as plain
+  TREATMENT_SEALED = 3;       // the value is an envelope of the seal block, which the block checks for its form and never opens
+}
+
+// PayloadForm is the form of the payload of a config kind's signed document.
+enum PayloadForm {
+  PAYLOAD_FORM_UNSPECIFIED = 0;  // not set: refused for a config kind, the only value for any other
+  PAYLOAD_FORM_ITEMS = 1;        // a mapping from id to item
+  PAYLOAD_FORM_OPAQUE = 2;       // one item, "default", with the bytes as they are (Cedar text)
+}

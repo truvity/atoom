@@ -1,0 +1,487 @@
+//! The registry of kinds (record 0028, "The registry of kinds"): each consumer declares its kinds as data (a [`Declaration`]), and the
+//! host merges every declaration at the start. A name or a segment declared twice refuses the start and names both declarations. The
+//! registry is fixed for the life of the instance.
+//!
+//! What the registry holds is what the block itself needs: the kind's name and segment, its storage class, its scope, its treatment, its
+//! TTL, its index names, whether it may be watched or is self-scoped, and for a config kind the form and schema of its payload. Who may
+//! read or write a kind is each host's rules hook ([`crate::hooks::Rules`]), not the registry.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::time::Duration;
+
+use buffa_types::google::protobuf::Duration as PbDuration;
+
+use crate::address::valid_part;
+use crate::atoom::state::v1alpha1::{
+    Class, Declaration, DescribeResponse, DescribedKind, KindDeclaration, PayloadForm, Scope,
+    Treatment,
+};
+
+/// One kind of the registry, checked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kind {
+    /// PascalCase: `SessionChain`.
+    pub name: String,
+    /// kebab-case, the kind's part of an address: `session-chain`.
+    pub segment: String,
+    /// The storage class.
+    pub class: Class,
+    /// Whether an address of the kind names a tenant.
+    pub scope: Scope,
+    /// How the value is kept.
+    pub treatment: Treatment,
+    /// The lifetime of an item written with no TTL; zero for none.
+    pub ttl_default: Duration,
+    /// The longest lifetime a writer may ask for; zero means the default is the maximum.
+    pub ttl_max: Duration,
+    /// The names of the declared indexes.
+    pub indexes: Vec<String>,
+    /// Whether the kind may be watched: its writes go to the store's change log.
+    pub watchable: bool,
+    /// Whether the ids of the kind start with the name of an owner. The rules hook checks whose.
+    pub self_scoped: bool,
+    /// A config kind: the form of its payload.
+    pub payload: PayloadForm,
+    /// A config kind: the JSON Schema of each item of its payload.
+    pub schema: String,
+    /// The name of the declaration that declared it.
+    pub declared_by: String,
+    /// The kind as it was declared, for `Describe`.
+    declared: KindDeclaration,
+}
+
+impl Kind {
+    /// The kind as it was declared.
+    #[must_use]
+    pub fn declaration(&self) -> &KindDeclaration {
+        &self.declared
+    }
+}
+
+/// Why a declaration, or the merge of several, is refused. It names the declaration, the kind when there is one, and the rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclarationError {
+    /// The declaration at fault (for a collision, the later one).
+    pub declaration: String,
+    /// The kind at fault, when the problem is a kind's.
+    pub kind: Option<String>,
+    /// What is wrong, in words.
+    pub problem: String,
+}
+
+impl fmt::Display for DeclarationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            Some(k) => write!(
+                f,
+                "declaration {:?}, kind {k:?}: {}",
+                self.declaration, self.problem
+            ),
+            None => write!(f, "declaration {:?}: {}", self.declaration, self.problem),
+        }
+    }
+}
+
+impl std::error::Error for DeclarationError {}
+
+/// The registry in force: the kinds of every declaration the host merged.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    kinds: Vec<Kind>,
+    by_segment: HashMap<String, usize>,
+}
+
+/// A PascalCase name: a capital letter, then letters and digits.
+fn pascal(s: &str) -> bool {
+    let mut b = s.bytes();
+    b.next().is_some_and(|c| c.is_ascii_uppercase()) && b.all(|c| c.is_ascii_alphanumeric())
+}
+
+/// A kebab-case segment: lower-case words of letters and digits joined by single hyphens, starting with a letter, and a part of an
+/// address.
+fn kebab(s: &str) -> bool {
+    valid_part(s)
+        && s.bytes().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.split('-')
+            .all(|w| !w.is_empty() && w.bytes().all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9')))
+}
+
+/// A protobuf duration as a `Duration`, or None when it is negative or malformed.
+pub(crate) fn duration_of(d: &PbDuration) -> Option<Duration> {
+    let secs = u64::try_from(d.seconds).ok()?;
+    let nanos = u32::try_from(d.nanos).ok().filter(|n| *n < 1_000_000_000)?;
+    Some(Duration::new(secs, nanos))
+}
+
+fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, DeclarationError> {
+    let bad = |problem: &str| DeclarationError {
+        declaration: declared_by.to_owned(),
+        kind: Some(k.name.clone()),
+        problem: problem.to_owned(),
+    };
+    if !pascal(&k.name) {
+        return Err(bad("the name is not PascalCase"));
+    }
+    if !kebab(&k.segment) {
+        return Err(bad("the segment is not kebab-case"));
+    }
+    let class = match k.class.as_known() {
+        Some(c) if c != Class::CLASS_UNSPECIFIED => c,
+        _ => {
+            return Err(bad(
+                "the class is not one of config, secret, durable or temp",
+            ));
+        }
+    };
+    let scope = match k.scope.as_known() {
+        Some(s) if s != Scope::SCOPE_UNSPECIFIED => s,
+        _ => return Err(bad("the scope is not one of scope or tenant")),
+    };
+    let treatment = match k.treatment.as_known() {
+        Some(t) if t != Treatment::TREATMENT_UNSPECIFIED => t,
+        _ => return Err(bad("the treatment is not one of plain, hashed or sealed")),
+    };
+    let ttl = |d: Option<&PbDuration>, what: &str| match d {
+        None => Ok(Duration::ZERO),
+        Some(d) => duration_of(d).ok_or_else(|| bad(&format!("{what} is not a duration"))),
+    };
+    let ttl_default = ttl(k.ttl_default.as_option(), "ttl_default")?;
+    let ttl_max = ttl(k.ttl_max.as_option(), "ttl_max")?;
+    let items = matches!(class, Class::CLASS_DURABLE | Class::CLASS_TEMP);
+    if !items && (!ttl_default.is_zero() || !ttl_max.is_zero()) {
+        return Err(bad("only a durable or temp kind has a TTL"));
+    }
+    if class == Class::CLASS_TEMP && ttl_default.is_zero() && ttl_max.is_zero() {
+        return Err(bad("a temp kind declares a TTL"));
+    }
+    if !ttl_max.is_zero() && ttl_default > ttl_max {
+        return Err(bad("ttl_default is longer than ttl_max"));
+    }
+    for (i, ix) in k.indexes.iter().enumerate() {
+        if !valid_part(ix) {
+            return Err(bad(&format!("index {i} is not a part of an address")));
+        }
+        if k.indexes[..i].contains(ix) {
+            return Err(bad(&format!("index {ix:?} is declared twice")));
+        }
+    }
+    let payload = k.payload.as_known();
+    let payload = match (class, payload) {
+        (Class::CLASS_CONFIG, Some(p)) if p != PayloadForm::PAYLOAD_FORM_UNSPECIFIED => p,
+        (Class::CLASS_CONFIG, _) => {
+            return Err(bad(
+                "a config kind declares its payload form, items or opaque",
+            ));
+        }
+        (_, Some(PayloadForm::PAYLOAD_FORM_UNSPECIFIED)) => PayloadForm::PAYLOAD_FORM_UNSPECIFIED,
+        _ => return Err(bad("only a config kind declares a payload form")),
+    };
+    if class != Class::CLASS_CONFIG && !k.schema.is_empty() {
+        return Err(bad("only a config kind declares a schema"));
+    }
+    Ok(Kind {
+        name: k.name.clone(),
+        segment: k.segment.clone(),
+        class,
+        scope,
+        treatment,
+        ttl_default,
+        ttl_max,
+        indexes: k.indexes.clone(),
+        watchable: k.watchable,
+        self_scoped: k.self_scoped,
+        payload,
+        schema: k.schema.clone(),
+        declared_by: declared_by.to_owned(),
+        declared: k.clone(),
+    })
+}
+
+impl Registry {
+    /// Checks every declaration and merges them, in order.
+    ///
+    /// # Errors
+    ///
+    /// A declaration with no name, a name given twice, a kind that is not well formed, and a kind name or segment that two declarations
+    /// (or one, twice) declare.
+    pub fn merge(declarations: &[Declaration]) -> Result<Self, DeclarationError> {
+        let mut r = Registry::default();
+        let mut names: HashMap<String, String> = HashMap::new();
+        let mut seen_decl: Vec<&str> = Vec::new();
+        for d in declarations {
+            if !valid_part(&d.name) {
+                return Err(DeclarationError {
+                    declaration: d.name.clone(),
+                    kind: None,
+                    problem: "the name of a declaration is a part of an address".to_owned(),
+                });
+            }
+            if seen_decl.contains(&d.name.as_str()) {
+                return Err(DeclarationError {
+                    declaration: d.name.clone(),
+                    kind: None,
+                    problem: "two declarations have this name".to_owned(),
+                });
+            }
+            seen_decl.push(&d.name);
+            for k in &d.kinds {
+                let kind = check_kind(&d.name, k)?;
+                let collide = |first: &str, what: &str| DeclarationError {
+                    declaration: d.name.clone(),
+                    kind: Some(kind.name.clone()),
+                    problem: format!(
+                        "the {what} is declared twice: by {first:?} and by {:?}",
+                        d.name
+                    ),
+                };
+                if let Some(first) = names.get(&kind.name) {
+                    return Err(collide(first, "name"));
+                }
+                if let Some(&i) = r.by_segment.get(&kind.segment) {
+                    return Err(collide(&r.kinds[i].declared_by, "segment"));
+                }
+                names.insert(kind.name.clone(), d.name.clone());
+                r.by_segment.insert(kind.segment.clone(), r.kinds.len());
+                r.kinds.push(kind);
+            }
+        }
+        Ok(r)
+    }
+
+    /// The kind of a segment.
+    #[must_use]
+    pub fn by_segment(&self, segment: &str) -> Option<&Kind> {
+        self.by_segment.get(segment).map(|&i| &self.kinds[i])
+    }
+
+    /// Every kind, in the order of the declarations and of their kinds.
+    #[must_use]
+    pub fn kinds(&self) -> &[Kind] {
+        &self.kinds
+    }
+
+    /// The answer of `Describe`.
+    #[must_use]
+    pub fn describe(&self) -> DescribeResponse {
+        DescribeResponse {
+            kinds: self
+                .kinds
+                .iter()
+                .map(|k| DescribedKind {
+                    kind: k.declared.clone().into(),
+                    declared_by: k.declared_by.clone(),
+                    ..DescribedKind::default()
+                })
+                .collect(),
+            ..DescribeResponse::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(name: &str, segment: &str, class: Class) -> KindDeclaration {
+        let mut k = KindDeclaration {
+            name: name.into(),
+            segment: segment.into(),
+            class: class.into(),
+            scope: Scope::SCOPE_TENANT.into(),
+            treatment: Treatment::TREATMENT_PLAIN.into(),
+            ..KindDeclaration::default()
+        };
+        if class == Class::CLASS_TEMP {
+            k.ttl_default = PbDuration {
+                seconds: 60,
+                ..PbDuration::default()
+            }
+            .into();
+        }
+        if class == Class::CLASS_CONFIG {
+            k.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
+        }
+        k
+    }
+
+    /// A change that makes a well-formed kind ill-formed.
+    type Change = Box<dyn Fn(&mut KindDeclaration)>;
+
+    fn decl(name: &str, kinds: Vec<KindDeclaration>) -> Declaration {
+        Declaration {
+            name: name.into(),
+            kinds,
+            ..Declaration::default()
+        }
+    }
+
+    #[test]
+    fn declarations_merge_in_order_and_keep_who_declared() {
+        let r = Registry::merge(&[
+            decl("one", vec![kind("Person", "person", Class::CLASS_DURABLE)]),
+            decl(
+                "two",
+                vec![
+                    kind("AuditLog", "audit-log", Class::CLASS_CONFIG),
+                    kind("Lease", "lease", Class::CLASS_TEMP),
+                ],
+            ),
+        ])
+        .expect("merge");
+        let names: Vec<_> = r.kinds().iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(names, ["Person", "AuditLog", "Lease"]);
+        assert_eq!(
+            r.by_segment("audit-log").map(|k| k.declared_by.as_str()),
+            Some("two")
+        );
+        assert!(r.by_segment("nothing").is_none());
+        let d = r.describe();
+        assert_eq!(d.kinds.len(), 3);
+        assert_eq!(d.kinds[0].declared_by, "one");
+        assert_eq!(
+            d.kinds[0].kind.as_option().map(|k| k.segment.as_str()),
+            Some("person")
+        );
+    }
+
+    #[test]
+    fn a_name_or_segment_declared_twice_names_both_declarations() {
+        let e = Registry::merge(&[
+            decl("one", vec![kind("Person", "person", Class::CLASS_DURABLE)]),
+            decl("two", vec![kind("Person", "human", Class::CLASS_DURABLE)]),
+        ])
+        .expect_err("a name twice");
+        assert!(
+            e.problem.contains("\"one\"") && e.problem.contains("\"two\""),
+            "{e}"
+        );
+        let e = Registry::merge(&[
+            decl("one", vec![kind("Person", "person", Class::CLASS_DURABLE)]),
+            decl("two", vec![kind("Human", "person", Class::CLASS_DURABLE)]),
+        ])
+        .expect_err("a segment twice");
+        assert!(
+            e.problem.contains("segment") && e.problem.contains("\"one\""),
+            "{e}"
+        );
+        let e = Registry::merge(&[decl(
+            "one",
+            vec![
+                kind("Person", "person", Class::CLASS_DURABLE),
+                kind("Person", "person-2", Class::CLASS_DURABLE),
+            ],
+        )])
+        .expect_err("twice in one declaration");
+        assert_eq!(e.declaration, "one");
+        let e =
+            Registry::merge(&[decl("one", vec![]), decl("one", vec![])]).expect_err("two names");
+        assert!(e.problem.contains("two declarations"), "{e}");
+        assert!(Registry::merge(&[decl("", vec![])]).is_err());
+    }
+
+    #[test]
+    fn a_kind_that_is_not_well_formed_is_refused() {
+        let base = kind("Person", "person", Class::CLASS_DURABLE);
+        let cases: Vec<(&str, Change)> = vec![
+            ("lower-case name", Box::new(|k| k.name = "person".into())),
+            ("name with a dash", Box::new(|k| k.name = "Per-son".into())),
+            (
+                "segment with a capital",
+                Box::new(|k| k.segment = "Person".into()),
+            ),
+            (
+                "segment with a double dash",
+                Box::new(|k| k.segment = "per--son".into()),
+            ),
+            (
+                "segment with a dot",
+                Box::new(|k| k.segment = "per.son".into()),
+            ),
+            (
+                "no class",
+                Box::new(|k| k.class = Class::CLASS_UNSPECIFIED.into()),
+            ),
+            (
+                "no scope",
+                Box::new(|k| k.scope = Scope::SCOPE_UNSPECIFIED.into()),
+            ),
+            (
+                "no treatment",
+                Box::new(|k| k.treatment = Treatment::TREATMENT_UNSPECIFIED.into()),
+            ),
+            (
+                "bad index",
+                Box::new(|k| k.indexes = vec!["By Owner".into()]),
+            ),
+            (
+                "index twice",
+                Box::new(|k| k.indexes = vec!["a".into(), "a".into()]),
+            ),
+            (
+                "payload on a durable kind",
+                Box::new(|k| k.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into()),
+            ),
+            (
+                "schema on a durable kind",
+                Box::new(|k| k.schema = "{}".into()),
+            ),
+            (
+                "negative ttl",
+                Box::new(|k| {
+                    k.ttl_max = PbDuration {
+                        seconds: -1,
+                        ..PbDuration::default()
+                    }
+                    .into();
+                }),
+            ),
+            (
+                "default above the maximum",
+                Box::new(|k| {
+                    k.ttl_default = PbDuration {
+                        seconds: 10,
+                        ..PbDuration::default()
+                    }
+                    .into();
+                    k.ttl_max = PbDuration {
+                        seconds: 5,
+                        ..PbDuration::default()
+                    }
+                    .into();
+                }),
+            ),
+        ];
+        for (what, change) in cases {
+            let mut k = base.clone();
+            change(&mut k);
+            assert!(
+                Registry::merge(&[decl("one", vec![k])]).is_err(),
+                "{what} was accepted"
+            );
+        }
+        let mut temp = kind("Lease", "lease", Class::CLASS_TEMP);
+        temp.ttl_default = None.into();
+        assert!(
+            Registry::merge(&[decl("one", vec![temp])]).is_err(),
+            "a temp kind with no TTL"
+        );
+        let mut config = kind("Plan", "plan", Class::CLASS_CONFIG);
+        config.payload = PayloadForm::PAYLOAD_FORM_UNSPECIFIED.into();
+        assert!(
+            Registry::merge(&[decl("one", vec![config])]).is_err(),
+            "a config kind with no payload form"
+        );
+        let mut config = kind("Plan", "plan", Class::CLASS_CONFIG);
+        config.ttl_max = PbDuration {
+            seconds: 5,
+            ..PbDuration::default()
+        }
+        .into();
+        assert!(
+            Registry::merge(&[decl("one", vec![config])]).is_err(),
+            "a config kind with a TTL"
+        );
+        assert!(Registry::merge(&[decl("one", vec![base])]).is_ok());
+    }
+}
