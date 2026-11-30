@@ -1,6 +1,6 @@
 # store/postgres
 
-The PostgreSQL driver of atoom: the [store port](../README.md) over four tables of one PostgreSQL schema. Versioned items with an expiry and declared indexes, conditions and all-or-none writes in one transaction, the change log with its epoch, linearizable reads on the primary, and a sweeper for the space of expired items. It passes the [conformance suite](../conformance/docs/suite.md) against a real PostgreSQL with `--durability strict`. The design is [record 0029](../../docs/decisions/0029-the-postgres-store-driver.md) (accepted); how it works is [docs/design.md](docs/design.md).
+The PostgreSQL driver of atoom: the [store port](../README.md) over four tables of one PostgreSQL schema. Versioned items with an expiry and declared indexes, conditions and all-or-none writes in one transaction, the counter of `Add` in one conditional write, the change log with its epoch, linearizable reads on the primary, and a sweeper for the space of expired items. It passes the [conformance suite](../conformance/docs/suite.md) against a real PostgreSQL with `--durability strict`. The design is [record 0029](../../docs/decisions/0029-the-postgres-store-driver.md) (accepted); how it works is [docs/design.md](docs/design.md).
 
 | | |
 | --- | --- |

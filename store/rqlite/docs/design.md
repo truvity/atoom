@@ -6,13 +6,13 @@ One set of tables per namespace, `durable` or `temp` (the two ports of a consume
 
 | Table | Holds |
 | --- | --- |
-| `<ns>_items` | the items: `key` (text), `version`, `value` (blob), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row) |
+| `<ns>_items` | the items: `key` (text), `version`, `value` (blob), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
 | `<ns>_index` | one row per index entry: `(name, value, key)` |
 | `<ns>_log` | the change log: `seq` (autoincrement), `key`, `version`, `deleted`, `logged_at` (the driver's clock, used only to trim old rows) |
 | `<ns>_meta` | `schema_version` and `log_epoch` |
 | `<ns>_guard` | always empty: a failed condition inserts a null into it, which fails the transaction and tells which statement failed |
 
-The schema is made idempotently (`ensure_schema`, which `serve` runs), so three nodes may run it at once. The version of the schema this build speaks (2) is checked at start; another version is refused with the instruction to recreate the data of the store; the driver migrates nothing, and how a host recreates its data is the host's. The log's epoch is drawn once, when the log is created, and the statements that take it are conditional, so a second run keeps the epoch it finds.
+The schema is made idempotently (`ensure_schema`, which `serve` runs), so three nodes may run it at once. The version of the schema this build speaks (2) is checked at start; another version is refused with the instruction to recreate the data of the store; the driver migrates nothing, and how a host recreates its data is the host's. One exception adds and moves nothing: an items table made before the counter gains the column `counter` (`ALTER TABLE ... ADD COLUMN counter INTEGER NOT NULL DEFAULT 0`, every row 0) when `serve` runs the schema; a node that finds the column there takes SQLite's "duplicate column name" as done, and `check` refuses a table without it with "run serve once". The schema version stays 2. The log's epoch is drawn once, when the log is created, and the statements that take it are conditional, so a second run keeps the epoch it finds.
 
 ## Statements
 
@@ -22,6 +22,16 @@ Every statement is in [`sql.rs`](../src/sql.rs), one function per shape, so that
 - **Bytes travel as hex text** (`unhex(?)`, `hex(x)`), keys as text. A blob comes back from rqlite's query API as base64 text that cannot be told from a string; hex can.
 - **A key range is `key >= prefix AND key < successor`**, never `LIKE` with user bytes.
 - **A conditional update is a conditional statement** that checks the version and the number of rows changed. Writes go through the Raft log.
+
+## Add
+
+`Add` is one request with three statements, so one transaction and one Raft entry:
+
+1. A guard that fails (`SQLITE_CONSTRAINT_NOTNULL`) when the item is live and its counter is above `ceiling - delta`: the refusal `resource_exhausted/ceiling`, and the transaction writes nothing.
+2. A delete of the index entries of the key when the item is not live (absent or past its expiry); a live item keeps them.
+3. An upsert with `RETURNING counter, version`: on a live item it adds `delta` and raises the version, keeping the value, the expiry and `logged`; otherwise it makes the item with an empty value, the counter `delta` and the add's expiry, the version continuing over an expired row not yet swept.
+
+The sum and the comparison are made by SQLite on the leader, inside the Raft entry; it is never a read and then a compare-and-set. A put sets `counter = 0`.
 
 ## Read levels
 

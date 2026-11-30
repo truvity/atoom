@@ -98,10 +98,10 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 
 | Driver | Engine | Durability | Counter (`Add`) | Where it fits |
 | --- | --- | --- | --- | --- |
-| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | not yet | a board or a local installation, one node or a cluster |
+| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | yes | a board or a local installation, one node or a cluster |
 | [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | yes | tests, and a consumer that needs no backend |
-| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | not yet | AWS, serverless; a Go library that links into a Lambda function; no change log |
-| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | not yet | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
+| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | yes | AWS, serverless; a Go library that links into a Lambda function; no change log |
+| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | yes | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
 | `store/valkey` | Valkey | strict on one node with the append-only file synced on every write; lossy with asynchronous replication | | session records and other temporary data (planned, step B10) |
 
 ## The call context

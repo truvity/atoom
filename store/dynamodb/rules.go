@@ -151,3 +151,24 @@ func checkTransact(req *storev1alpha1.TransactRequest) ([]expectation, error) {
 	}
 	return expected, nil
 }
+
+// checkAdd holds an Add to the contract before anything is read (rules::check_add of the Rust engines) and returns the most the counter
+// may hold before the add: ceiling - delta. With delta at least 1 and ceiling at least 0 the subtraction cannot overflow, and a counter at
+// most that bound plus delta cannot either; below 0, no add fits, an absent item's included.
+func checkAdd(req *storev1alpha1.AddRequest) (int64, error) {
+	if err := checkKey(req.GetKey(), "key"); err != nil {
+		return 0, err
+	}
+	if req.GetDelta() < 1 {
+		return 0, refuse(connect.CodeInvalidArgument, "counter", "delta")
+	}
+	if req.GetCeiling() < 0 {
+		return 0, refuse(connect.CodeInvalidArgument, "counter", "ceiling")
+	}
+	return req.GetCeiling() - req.GetDelta(), nil
+}
+
+// ceilingRefused is the refusal of an Add whose sum would pass its ceiling: nothing is written.
+func ceilingRefused() *connect.Error {
+	return refuse(connect.CodeResourceExhausted, "ceiling", "ceiling")
+}

@@ -28,13 +28,14 @@ mux.Handle(svc.Handler())
 client := storev1alpha1connect.NewItemServiceClient(inMemoryHTTPClient(mux), "http://store")
 ```
 
-The role needs `dynamodb:GetItem`, `BatchGetItem`, `Query`, `PutItem`, `DeleteItem` and `TransactWriteItems` (which needs the item-level actions it carries) on the table, and nothing on any index: there is none. The table is made by the deployment (Terraform, CloudFormation) in the shape of [docs/layout.md](docs/layout.md), "The table", or by `dynamodb create-table` / `EnsureTable` for a test or a first start; the driver never makes a table by itself.
+The role needs `dynamodb:GetItem`, `BatchGetItem`, `Query`, `PutItem`, `UpdateItem` (for `Add`), `DeleteItem` and `TransactWriteItems` (which needs the item-level actions it carries) on the table, and nothing on any index: there is none. The table is made by the deployment (Terraform, CloudFormation) in the shape of [docs/layout.md](docs/layout.md), "The table", or by `dynamodb create-table` / `EnsureTable` for a test or a first start; the driver never makes a table by itself.
 
 ## What it keeps
 
 - **An item is one DynamoDB item; an index entry is another.** Entries are written and deleted in the transaction of their item, so an index is exactly as consistent as the table, and a strongly consistent query by index is possible (a global secondary index cannot do it).
 - **A condition is judged on what the write is made on.** `Transact` reads what it touches, checks the conditions, and writes with a condition that the keys are still as read; a write that loses a race reads and decides again, so a counter or a lease taken by many callers has one winner each round.
 - **One put with one condition is one conditional `PutItem`**, not a transaction (half the cost).
+- **An add to a live counter is one conditional `UpdateItem`** (`Add`, `counter: true`): the sum and the ceiling are DynamoDB's, never a read and a compare-and-set; making a counter is a guarded put ([docs/layout.md](docs/layout.md), "Counters").
 - **Expiry is checked on read**; DynamoDB's time to live frees the space, "typically within a few days" of the expiry, so an item past its expiry is absent whether or not it is still there.
 - **A `Transact` is at most 100 writes** (one for each put, delete and index entry written or removed, one for each condition on a key that is not written). More is refused (`invalid_argument`, `batch`) and never split, because a split is not all or none. The contract's limit is 256 operations.
 - **What DynamoDB said stays in the journal.** A refusal carries a code and the word `engine`, never DynamoDB's text.

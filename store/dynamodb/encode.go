@@ -35,6 +35,7 @@ type stored struct {
 	expMs   int64 // the expiry in milliseconds; meaningful when hasExp
 	hasExp  bool
 	indexes []entry // sorted by name, then value, without repeats
+	counter int64   // the counter Add keeps beside the value; 0 after a put
 }
 
 // live reports whether the item is present to a reader: one past its expiry is absent, whatever the table still holds.
@@ -113,6 +114,9 @@ func (s *stored) attributes() map[string]types.AttributeValue {
 	m := itemKey(s.key)
 	m[attrVersion] = unum(s.version)
 	m[attrValue] = bin(s.value)
+	if s.counter != 0 {
+		m[attrCounter] = num(s.counter)
+	}
 	if s.hasExp {
 		m[attrExpires] = num(s.expMs)
 		m[attrTTL] = num(ttlSeconds(s.expMs))
@@ -161,6 +165,13 @@ func decode(m map[string]types.AttributeValue) (*stored, error) {
 	if val, ok := m[attrValue].(*types.AttributeValueMemberB); ok {
 		s.value = bytes.Clone(val.Value)
 	}
+	if c, ok := m[attrCounter].(*types.AttributeValueMemberN); ok {
+		n, err := strconv.ParseInt(c.Value, 10, 64)
+		if err != nil {
+			return nil, errBadItem
+		}
+		s.counter = n
+	}
 	if e, ok := m[attrExpires].(*types.AttributeValueMemberN); ok {
 		ms, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
@@ -188,7 +199,7 @@ func decode(m map[string]types.AttributeValue) (*stored, error) {
 
 // driverItem is the item as the contract carries it.
 func (s *stored) driverItem() *storev1alpha1.DriverItem {
-	it := &storev1alpha1.DriverItem{Key: bytes.Clone(s.key), Version: s.version, Value: bytes.Clone(s.value)}
+	it := &storev1alpha1.DriverItem{Key: bytes.Clone(s.key), Version: s.version, Value: bytes.Clone(s.value), Counter: s.counter}
 	if s.hasExp {
 		it.ExpiresAt = timestamppb.New(msToTime(s.expMs))
 	}

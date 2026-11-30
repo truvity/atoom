@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -443,6 +444,19 @@ func TestACrashKeepsEveryAcknowledgedWrite(t *testing.T) {
 			versions[key] = s.put(t, key, true, nil)
 		}
 	}
+	// A counter: every acknowledged add survives too.
+	var added *storev1alpha1.AddResponse
+	for range 7 {
+		res, err := s.c.Add(context.Background(), connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("c/counter"), Delta: 3, Ceiling: math.MaxInt64}))
+		if err != nil {
+			t.Fatalf("an add before the crash: %v", err)
+		}
+		added = res.Msg
+	}
+	if added.GetCounter() != 21 || added.GetVersion() != 7 {
+		t.Fatalf("the adds before the crash answered counter %d at version %d, want 21 at 7", added.GetCounter(), added.GetVersion())
+	}
+	versions["c/counter"] = added.GetVersion()
 	head, epoch := s.position(t)
 	for _, args := range [][]string{{"kill", "--signal", "KILL", name}, {"start", name}} {
 		if out, err := exec.Command("docker", args...).CombinedOutput(); err != nil { //nolint:gosec // the test's own container
@@ -478,6 +492,9 @@ func TestACrashKeepsEveryAcknowledgedWrite(t *testing.T) {
 		}
 		if got.GetItem().GetVersion() != v {
 			t.Fatalf("%s is at version %d after the crash, want %d", key, got.GetItem().GetVersion(), v)
+		}
+		if key == "c/counter" && got.GetItem().GetCounter() != added.GetCounter() {
+			t.Fatalf("the counter is %d after the crash, want %d", got.GetItem().GetCounter(), added.GetCounter())
 		}
 	}
 	h2, e2 := s.position(t)

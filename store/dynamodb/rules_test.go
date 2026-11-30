@@ -3,6 +3,7 @@ package dynamodb
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -168,5 +169,49 @@ func TestIndexEntriesOfAnItemAndOfAValueAreInDifferentPartitions(t *testing.T) {
 	c := entryPKBytes(entry{"nv", nil})
 	if bytes.Equal(a, b) || bytes.Equal(a, c) || a[0] != partEntry {
 		t.Fatal("two entries share a partition")
+	}
+}
+
+func TestAnAddIsBoundedBeforeTheDataIsTouched(t *testing.T) {
+	add := func(key string, delta, ceiling int64) *storev1alpha1.AddRequest {
+		return &storev1alpha1.AddRequest{Key: []byte(key), Delta: delta, Ceiling: ceiling}
+	}
+	for _, c := range []struct {
+		req  *storev1alpha1.AddRequest
+		most int64
+	}{
+		{add("k", 1, 10), 9},
+		{add("k", 3, 0), -3},
+		{add("k", math.MaxInt64, 0), -math.MaxInt64},
+		{add("k", 1, math.MaxInt64), math.MaxInt64 - 1},
+	} {
+		most, err := checkAdd(c.req)
+		if err != nil || most != c.most {
+			t.Fatalf("checkAdd(%v) = %d, %v; want %d", c.req, most, err, c.most)
+		}
+	}
+	for _, c := range []struct {
+		req    *storev1alpha1.AddRequest
+		reason string
+		field  string
+	}{
+		{add("a b", 1, 1), "address", "key"},
+		{add("k", 0, 1), "counter", "delta"},
+		{add("k", -1, 1), "counter", "delta"},
+		{add("k", 1, -1), "counter", "ceiling"},
+	} {
+		_, err := checkAdd(c.req)
+		if connect.CodeOf(err) != connect.CodeInvalidArgument {
+			t.Fatalf("checkAdd(%v): %v, want invalid_argument", c.req, err)
+		}
+		if r, _ := refusal.Reason(err); r != c.reason {
+			t.Fatalf("checkAdd(%v): reason %q, want %q", c.req, r, c.reason)
+		}
+		if p, _ := refusal.FieldPath(err); p != c.field {
+			t.Fatalf("checkAdd(%v): field %q, want %q", c.req, p, c.field)
+		}
+	}
+	if r, _ := refusal.Reason(ceilingRefused()); r != "ceiling" || connect.CodeOf(ceilingRefused()) != connect.CodeResourceExhausted {
+		t.Fatal("the ceiling refusal is not resource_exhausted/ceiling")
 	}
 }

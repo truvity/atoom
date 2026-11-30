@@ -74,13 +74,14 @@ func SchemaSQL(name string) ([]string, error) {
 )`, t.meta),
 		// A key is printable ASCII; the collation "C" orders it byte by byte, which is the order of the contract. The expiry is
 		// milliseconds since the epoch, as the consumer gave it; logged says that the item was written with a log row, so that its removal
-		// leaves one whatever removes it.
+		// leaves one whatever removes it; counter is the one Add keeps beside the value (0 after a put).
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 	key text COLLATE "C" PRIMARY KEY,
 	version bigint NOT NULL,
 	value bytea NOT NULL,
 	expires_at bigint,
-	logged boolean NOT NULL
+	logged boolean NOT NULL,
+	counter bigint NOT NULL DEFAULT 0
 )`, t.items),
 		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS items_expiry ON %s (expires_at) WHERE expires_at IS NOT NULL`, t.items),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
