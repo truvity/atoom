@@ -16,6 +16,13 @@
 //     call that carries no deadline one.
 //   - The package github.com/truvity/atoom/socket/restart is the restart back-off of a program run by systemd.
 //   - [PeerFromContext] is the caller of the call that a handler is serving.
+//   - [ServeTLS] is the network listener (record 0027): TCP with TLS 1.3, the server certificate reloaded from its files, and the same
+//     guard behind an [Authenticator] that says, for every request before its message is decoded, which workload called. A refusal of
+//     it is unauthenticated with the reason "token" (unavailable, "keys", while it cannot verify). [AllowCaller] is the host's rule on
+//     both listeners and [CallerFromContext] the caller of a call on either; [PeerFromContext] is false on the network listener.
+//   - [DialTLS] is the client of the network listener: a CA file, a server name apart from the dialled address, and a token file read at
+//     each call.
+//   - The package github.com/truvity/atoom/socket/sockettest is test support for a host of the network listener: a TEST ONLY CA.
 //   - [Flags] registers the flags --allow-uid, --allow-any-uid, --socket-gid and --socket-mode on a flag set, so that every thin main
 //     spells them the same.
 //
