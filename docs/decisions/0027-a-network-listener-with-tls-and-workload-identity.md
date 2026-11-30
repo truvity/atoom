@@ -1,6 +1,6 @@
 # 0027. A network listener for the socket: TLS, and a workload-identity authenticator (Kubernetes projected ServiceAccount tokens)
 
-Status: proposed, 2026-11-30 (step B16 of the [plan](../plan.md)). The choices Q1 to Q8 below wait for the owner; no code is written before they are answered.
+Status: accepted, 2026-11-30 (the owner's answers: Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 B; step B16 of the [plan](../plan.md))
 
 ## Context
 
@@ -158,7 +158,7 @@ The Go API only grows: new functions, new types, new fields of `Refused`. The UN
 1. **This record**, docs only.
 2. **The identity and the listener**: `Caller`, `CallerFromContext`, `AllowCaller`, the authenticator interface, `ServeTLS` with the certificate reload, `DialTLS` with the token file, `Refused`'s new fields, the network cases that need no token check (a fake authenticator), and the socket guard page's new section.
 3. **The token verifier**: `socket/satoken`, the key-set cache, `TLSFlags`, the test-support package, the token cases.
-4. **(Q8 B only) The SPIFFE authenticator**: the trust bundle, the client certificate, the URI SAN.
+4. **The SPIFFE authenticator** (Q8 B): the trust bundle, the client certificate, the URI SAN.
 5. **The seal kit over the network listener**, the plan (B16 built), then the release.
 
 ## Consequences
@@ -169,58 +169,60 @@ The Go API only grows: new functions, new types, new fields of `Refused`. The UN
 - The verifier depends on the issuer's key set being reachable: egress to a public issuer, or the in-cluster key set with the pod's own token.
 - sluis's Rust runtime waits for the Rust step, which follows this design.
 
-## Choices for the owner
+## The owner's choices
+
+The owner took the recommended pick of each choice (2026-11-30): Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 B. The options are kept as they were put.
 
 **Q1. Where it lives.**
 
 - **A. In the `socket` Go module: `ServeTLS` and `DialTLS` beside `Serve` and `Client`; the verifier a package of the same module (`socket/satoken`).** Pros: reuses the unexported guard, deny handlers, deadline and correlation code with no new public surface; one import and one page for a host; no new dependency. Cons: a module named for the UNIX socket now holds a network listener; the module grows.
 - **B. A new module `socket/net` (or `listen/tls`) that requires `socket`.** Pros: the name says what it is; a UNIX-only host does not link it. Cons: `socket` must export its deny handlers, deadline and correlation middleware for a sibling, a public surface that only atoom needs; two modules to pin; a shared-library entry in the isolation rules.
-- **Pick: A.** The module is the host plumbing of atoom, and the plumbing is the same on both listeners.
+- **Pick: A. Taken.** The module is the host plumbing of atoom, and the plumbing is the same on both listeners.
 
 **Q2. The languages.**
 
 - **A. Go only now; Rust as a step of its own when sluis needs it.** Pros: both sides of audit are Go; the Rust half is designed here and built against a real consumer. Cons: two releases before sluis has it; the Rust break of `Allow` waits.
 - **B. Go and Rust together.** Pros: one release, one design proven twice. Cons: about twice the work before audit can deploy; the Rust half has no consumer to test against yet.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q3. The identity type in the context.**
 
 - **A. A `Caller` beside `Peer`** (unix peer or workload), `CallerFromContext`, `AllowCaller`; `Peer`, `PeerFromContext` and `AllowFunc` unchanged, and the uid kinds refused on the network listener. Pros: no caller breaks; a uid rule fails closed on the network; one rule can serve both listeners. Cons: two ways to read the caller in Go for a while; hosts move to `CallerFromContext` to serve the network.
 - **B. Workload fields added to `Peer`.** Pros: one type. Cons: a network caller is a `Peer` with uid 0, which an old rule reads as root; every rule must learn to look at a new field to stay safe.
 - **C. Only a `WorkloadFromContext`, no union.** Pros: the least code. Cons: a host writes two rules, one per listener, and its rules hook asks both.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q4. Which claims bind the token.**
 
 - **A. iss, aud, exp, iat, nbf, the lifetime bound, `sub` agreeing with `kubernetes.io`, and the pod binding required; the node claim carried, not checked; no liveness check.** Pros: refuses legacy Secret tokens, unbound TokenRequest tokens and over-long tokens; all local, no API server. Cons: a token of a deleted pod is accepted until it expires (at most its lifetime, 1 hour for a default projected token).
 - **B. As A, without requiring the pod binding.** Pros: accepts a token from `kubectl create token` for a test. Cons: a token minted by anyone with `serviceaccounts/token` rights, outside any pod, is accepted.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q5. Where the key set comes from.**
 
 - **A. The issuer's discovery by default, a configured key-set URL to override it, with an optional CA file and bearer token file for the fetch.** Pros: works on both cluster kinds with a public issuer by configuring only the issuer; the override reaches the in-cluster key set where there is no egress. Cons: one more fetch at the start; the discovery document chooses the key-set URL (still under the issuer's TLS).
 - **B. A configured key-set URL only, no discovery.** Pros: one URL, explicit and auditable; no document to trust. Cons: the host writes the URL (the issuer's path layout) into its configuration; nothing checks that the URL belongs to the issuer.
 - **C. A key-set file mounted in the pod, no fetch.** Pros: no network from the seal pod. Cons: every rotation of the cluster's signing key is a configuration change, and a missed one refuses every caller.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q6. TLS.**
 
 - **A. TLS 1.3 only, server certificate files reloaded, a CA file at the client, no switch to skip verification.** Pros: the least to configure wrong; both sides are Go. Cons: a client stuck on TLS 1.2 cannot connect (none today).
 - **B. TLS 1.2 and 1.3.** Pros: older clients. Cons: a cipher list to keep; no client needs it.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q7. How it is tested.**
 
 - **A. The guard's tests gain the network cases, a test-support package with a fake issuer for consumers, and the seal kit run once over the network listener.** Pros: every refusal proven where it is written; consumers test without a cluster; one port shown end to end. Cons: the kits do not each gain a network mode.
 - **B. Every port kit gains a network mode** (dial with TLS and a token). Pros: every driver is shown behind the listener. Cons: the listener is the same code for every port, so the extra runs prove nothing more; every kit's harness grows.
-- **Pick: A.**
+- **Pick: A. Taken.**
 
 **Q8. ServiceAccount tokens or SPIFFE workload certificates.** audit's C1 (owner, 2026-11-30) currently says TLS and a projected ServiceAccount token. The options the owner saw then included mTLS with workload certificates, but not in the frame of the architecture's identity rule (ID-18: doors carry mTLS with workload certificates, not a mesh) and of csi-driver-spiffe, which the estate runs. This choice is put again so that it is made knowingly. If the owner picks C here, audit follows with a record that supersedes its C1.
 
 - **A. ServiceAccount tokens only.** Pros: what audit's C1 says; the kubelet projects the token into every pod with no extra component; the identity is the API server's own statement; sluis plans the same. Cons: a bearer token, replayable by whatever sees it, within its audience and lifetime (TLS and a per-service audience limit who sees it); a key-set fetch, so egress or the in-cluster key set; the server still needs a certificate, from cert-manager or another CA, and the client a CA file: the PKI is there either way; it does not follow ID-18 as written.
 - **B. Both, behind the one authenticator hook: ServiceAccount tokens first (audit's C1), then a SPIFFE authenticator (mTLS, a client certificate from csi-driver-spiffe, identity from its URI SAN `spiffe://<trust-domain>/ns/<ns>/sa/<name>`, verified against a trust bundle file).** Pros: atoom serves both consumers' choices; the SPIFFE half is small (standard-library X.509, no fetch, no egress) and gives the same `Workload`, so a host switches by configuration; audit deploys on C1 now and can move to ID-18 without code. Cons: one more pull request; two modes to test and document.
 - **C. SPIFFE workload certificates only, no tokens.** Pros: follows ID-18; no bearer secret on the wire; no key-set fetch; the server certificate comes from the same issuer as the clients'. Cons: needs csi-driver-spiffe and its issuer on every cluster where a caller or audit-seal runs, and a trust bundle distributed to each; the CA's key is a high-value secret in each cluster unless it is held outside; overrules audit's C1, so audit writes a superseding record; sluis's plan changes too.
-- **Pick: B.** The hook makes the two a host's configuration, and the SPIFFE half is the smaller of the two. Which one audit deploys first is audit's C1 (tokens, today). The honest weighing for the deployment: if csi-driver-spiffe runs on both cluster kinds where audit-seal and its callers run, SPIFFE certificates are the better fit (ID-18, no bearer token, no egress), and the PKI cost is one audit pays for the server certificate anyway; if it does not, tokens are the only one that works everywhere today.
+- **Pick: B. Taken.** The hook makes the two a host's configuration, and the SPIFFE half is the smaller of the two. Which one audit deploys first is audit's C1 (tokens, today). The honest weighing for the deployment: if csi-driver-spiffe runs on both cluster kinds where audit-seal and its callers run, SPIFFE certificates are the better fit (ID-18, no bearer token, no egress), and the PKI cost is one audit pays for the server certificate anyway; if it does not, tokens are the only one that works everywhere today.
 
 ## Roads not taken
 
