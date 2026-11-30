@@ -521,8 +521,11 @@ impl StateBlock {
             return Err(bad_kind());
         }
         let kind = self.registry.by_segment(segment).ok_or_else(bad_kind)?;
+        let named = tenant != "-" && valid_part(tenant);
         let fits = match kind.scope {
-            Scope::SCOPE_TENANT => tenant != "-" && valid_part(tenant),
+            Scope::SCOPE_TENANT => named,
+            // An either kind is written in a tenant or with none (record 0030): an empty tenant is the scope's `-` slot.
+            Scope::SCOPE_EITHER => tenant.is_empty() || named,
             _ => tenant.is_empty(),
         };
         if !fits {

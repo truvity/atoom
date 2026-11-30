@@ -310,6 +310,7 @@ const (
 	Scope_SCOPE_UNSPECIFIED Scope = 0 // not set: refused
 	Scope_SCOPE_SCOPE       Scope = 1 // the instance's scope only: the tenant is empty
 	Scope_SCOPE_TENANT      Scope = 2 // a tenant of the scope: the tenant is a part
+	Scope_SCOPE_EITHER      Scope = 3 // a tenant of the scope, or the scope only: the tenant is a part or empty (record 0030)
 )
 
 // Enum value maps for Scope.
@@ -318,11 +319,13 @@ var (
 		0: "SCOPE_UNSPECIFIED",
 		1: "SCOPE_SCOPE",
 		2: "SCOPE_TENANT",
+		3: "SCOPE_EITHER",
 	}
 	Scope_value = map[string]int32{
 		"SCOPE_UNSPECIFIED": 0,
 		"SCOPE_SCOPE":       1,
 		"SCOPE_TENANT":      2,
+		"SCOPE_EITHER":      3,
 	}
 )
 
@@ -460,7 +463,7 @@ func (PayloadForm) EnumDescriptor() ([]byte, []int) {
 // field (the host names it when it starts the block).
 type Address struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Tenant        string                 `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"` // empty for a kind with no tenant; the key at the driver then carries "-"
+	Tenant        string                 `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"` // empty for a kind with no tenant, or an item of an either kind written with none; the key at the driver then carries "-"
 	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`     // the kebab-case segment of the kind's name
 	Id            string                 `protobuf:"bytes,3,opt,name=id,proto3" json:"id,omitempty"`         // one or more parts, separated by "/"
 	unknownFields protoimpl.UnknownFields
@@ -1833,11 +1836,12 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\fCLASS_SECRET\x10\x02\x12\x11\n" +
 	"\rCLASS_DURABLE\x10\x03\x12\x0e\n" +
 	"\n" +
-	"CLASS_TEMP\x10\x04*A\n" +
+	"CLASS_TEMP\x10\x04*S\n" +
 	"\x05Scope\x12\x15\n" +
 	"\x11SCOPE_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vSCOPE_SCOPE\x10\x01\x12\x10\n" +
-	"\fSCOPE_TENANT\x10\x02*g\n" +
+	"\fSCOPE_TENANT\x10\x02\x12\x10\n" +
+	"\fSCOPE_EITHER\x10\x03*g\n" +
 	"\tTreatment\x12\x19\n" +
 	"\x15TREATMENT_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fTREATMENT_PLAIN\x10\x01\x12\x14\n" +

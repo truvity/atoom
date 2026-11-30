@@ -24,7 +24,7 @@ service StateService {
 // Address names an item: the text form at a store driver is <scope>/<tenant | ->/<kind>/<id>, and the scope is the instance's, never a
 // field (the host names it when it starts the block).
 message Address {
-  string tenant = 1;  // empty for a kind with no tenant; the key at the driver then carries "-"
+  string tenant = 1;  // empty for a kind with no tenant, or an item of an either kind written with none; the key at the driver then carries "-"
   string kind = 2;    // the kebab-case segment of the kind's name
   string id = 3;      // one or more parts, separated by "/"
 }
@@ -227,6 +227,7 @@ enum Scope {
   SCOPE_UNSPECIFIED = 0;  // not set: refused
   SCOPE_SCOPE = 1;        // the instance's scope only: the tenant is empty
   SCOPE_TENANT = 2;       // a tenant of the scope: the tenant is a part
+  SCOPE_EITHER = 3;       // a tenant of the scope, or the scope only: the tenant is a part or empty (record 0030)
 }
 
 // Treatment is how a kind's value is kept.
