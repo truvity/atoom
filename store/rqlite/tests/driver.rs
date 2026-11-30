@@ -1142,3 +1142,68 @@ async fn the_thin_main_guards_its_socket() {
         }
     }
 }
+
+/// A store made before the counter (schema version 2, an items table without the column `counter`) gains the column at the
+/// next `serve` (`ensure_schema`), with 0 in every row and no data moved; `check` refuses it until then. Running the schema
+/// again, as a second node does, finds the column there and is fine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_store_made_before_the_counter_gains_its_column_at_the_next_start() {
+    use atoom_store::atoom::store::v1alpha1::{AddRequest, ItemGetRequest};
+    let Some(bin) = rqlited() else { return };
+    let node = start_node(&bin, None).await;
+    let rq = Rq::new(&node.url, None).unwrap();
+    let epoch = i64::try_from(atoom_store_conformance::rules::new_log_epoch().unwrap()).unwrap();
+    // The items table as the driver made it before the counter, with an item, then the rest of the schema.
+    let mut stmts = vec![
+        Stmt::new(
+            "CREATE TABLE durable_items(key TEXT PRIMARY KEY, version INTEGER NOT NULL, value BLOB NOT NULL, \
+             expires_at INTEGER, logged INTEGER NOT NULL DEFAULT 0)",
+            vec![],
+        ),
+        Stmt::new(
+            "INSERT INTO durable_items(key, version, value, expires_at, logged) VALUES ('old/a', 3, x'6f6c64', NULL, 0)",
+            vec![],
+        ),
+    ];
+    stmts.extend(Ns::new("durable").unwrap().ddl(epoch));
+    let out = rq.request(&stmts, true).await.unwrap();
+    assert!(
+        atoom_store_rqlite::client::first_failure(&out).is_none(),
+        "{out:?}"
+    );
+    let d = driver(&node, "durable");
+    let err = d.verify_schema(Level::Linearizable).await.unwrap_err();
+    assert!(format!("{err:#}").contains("no column counter"), "{err:#}");
+    d.ensure_schema().await.unwrap();
+    d.ensure_schema().await.unwrap();
+    d.verify_schema(Level::Linearizable).await.unwrap();
+    let served = serve(&d).await;
+    let c = dial(&served.socket);
+    let rpc = ItemServiceClient::new(c.transport(), c.config());
+    let got = rpc
+        .get(ItemGetRequest {
+            key: b"old/a".to_vec(),
+            linearizable: true,
+            ..ItemGetRequest::default()
+        })
+        .await
+        .unwrap()
+        .into_owned();
+    let item = got.item.as_option().unwrap();
+    assert_eq!(
+        (item.version, item.value.as_slice(), item.counter),
+        (3, b"old".as_slice(), 0)
+    );
+    let added = rpc
+        .add(AddRequest {
+            key: b"old/a".to_vec(),
+            delta: 2,
+            ceiling: 5,
+            ..AddRequest::default()
+        })
+        .await
+        .unwrap()
+        .into_owned();
+    assert_eq!((added.counter, added.version), (2, 4));
+    served.stop().await;
+}

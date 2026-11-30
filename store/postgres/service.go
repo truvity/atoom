@@ -28,18 +28,18 @@ func tsToMs(t *timestamppb.Timestamp) int64 {
 
 func (s *Service) nowMs() int64 { return s.now().UnixMilli() }
 
-// Capabilities says what the driver offers: every call, the change log included. Its durability is strict (record 0012): every session
+// Capabilities says what the driver offers: every call, the change log and the counter included. Its durability is strict (record 0012): every session
 // commits with synchronous_commit on, the server is refused at start when it runs with fsync off, and a failover keeps an acknowledged
 // write when the cluster has a synchronous standby, which is the host's part (record 0029, docs/design.md).
 func (*Service) Capabilities(context.Context, *connect.Request[storev1alpha1.CapabilitiesRequest]) (*connect.Response[storev1alpha1.CapabilitiesResponse], error) {
 	return connect.NewResponse(&storev1alpha1.CapabilitiesResponse{
-		Store: "postgres", TailLog: true, Durability: storev1alpha1.Durability_DURABILITY_STRICT,
+		Store: "postgres", TailLog: true, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true,
 	}), nil
 }
 
 // itemColumns are the columns of an item as Get and Query read it, the index entries as two arrays in the order of name, then value.
 func (s *Service) itemColumns(alias string) string {
-	return fmt.Sprintf(`%[1]s.key, %[1]s.version, %[1]s.value, %[1]s.expires_at,
+	return fmt.Sprintf(`%[1]s.key, %[1]s.version, %[1]s.value, %[1]s.expires_at, %[1]s.counter,
 	ARRAY(SELECT e.name FROM %[2]s e WHERE e.key = %[1]s.key ORDER BY e.name, e.value),
 	ARRAY(SELECT e.value FROM %[2]s e WHERE e.key = %[1]s.key ORDER BY e.name, e.value)`, alias, s.t.entries)
 }
@@ -50,12 +50,13 @@ type row struct {
 	version *int64
 	value   []byte
 	expires *int64
+	counter *int64
 	names   []string
 	values  [][]byte
 }
 
 func (r *row) dest() []any {
-	return []any{&r.key, &r.version, &r.value, &r.expires, &r.names, &r.values}
+	return []any{&r.key, &r.version, &r.value, &r.expires, &r.counter, &r.names, &r.values}
 }
 
 func (r *row) driverItem() *storev1alpha1.DriverItem {
@@ -65,6 +66,9 @@ func (r *row) driverItem() *storev1alpha1.DriverItem {
 	}
 	if r.expires != nil {
 		it.ExpiresAt = msToTs(*r.expires)
+	}
+	if r.counter != nil {
+		it.Counter = *r.counter
 	}
 	for i, n := range r.names {
 		it.Indexes = append(it.Indexes, &commonv1alpha1.IndexEntry{Name: n, Value: r.values[i]})
@@ -142,7 +146,7 @@ func (s *Service) Query(ctx context.Context, req *connect.Request[storev1alpha1.
 	q := fmt.Sprintf(`SELECT r.rec, m.log_head, m.log_epoch, %s
 FROM (SELECT pg_is_in_recovery() AS rec) r
 CROSS JOIN %s m
-LEFT JOIN LATERAL (SELECT key, version, value, expires_at FROM %s WHERE %s ORDER BY key LIMIT %s) p ON true
+LEFT JOIN LATERAL (SELECT key, version, value, expires_at, counter FROM %s WHERE %s ORDER BY key LIMIT %s) p ON true
 WHERE m.id = 1
 ORDER BY p.key`, s.itemColumns("p"), s.t.meta, s.t.items, strings.Join(conds, " AND "), limit)
 	rows, err := s.pool.Query(ctx, q, args...)
@@ -291,7 +295,8 @@ INSERT INTO %[3]s (seq, key, version, deleted, logged_at) SELECT h.log_head, d.k
 			// the row is there; only a delete, or the sweeper freeing the row, starts the key again at 1.
 			w.Queue(fmt.Sprintf(`WITH u AS (
 	INSERT INTO %[1]s AS it (key, version, value, expires_at, logged) VALUES ($1, 1, $2, $3, $4)
-	ON CONFLICT (key) DO UPDATE SET version = it.version + 1, value = EXCLUDED.value, expires_at = EXCLUDED.expires_at, logged = EXCLUDED.logged
+	ON CONFLICT (key) DO UPDATE SET version = it.version + 1, value = EXCLUDED.value, expires_at = EXCLUDED.expires_at, logged = EXCLUDED.logged,
+		counter = 0
 	RETURNING version),
 h AS (UPDATE %[2]s SET log_head = log_head + 1 WHERE id = 1 AND $4::boolean RETURNING log_head),
 l AS (INSERT INTO %[3]s (seq, key, version, deleted, logged_at) SELECT h.log_head, $1, u.version, false, $5 FROM u, h)
@@ -324,6 +329,65 @@ SELECT version FROM u`, s.t.items, s.t.meta, s.t.log), key, nonNil(p.GetValue())
 		return nil, s.failed(ctx, "Transact", err)
 	}
 	return connect.NewResponse(&storev1alpha1.TransactResponse{Items: written}), nil
+}
+
+// Add adds to the counter of a key in one conditional write (store/docs/store-port.md "Counters"), in one transaction: the advisory lock of
+// the key, which a Transact takes too, so that no Transact judges a condition on a version an add then changes; the removal of the index
+// entries of an item that is past its expiry; and one INSERT ... ON CONFLICT DO UPDATE ... WHERE that adds delta to a live item whose counter
+// is at most ceiling - delta, makes an absent item, or makes an expired one again (its version continuing), and returns the counter and the
+// version. No row returned is a live item that the add would take past its ceiling. Never a read and then a compare-and-set.
+func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.AddRequest]) (*connect.Response[storev1alpha1.AddResponse], error) {
+	m := req.Msg
+	most, err := checkAdd(m)
+	if err != nil {
+		return nil, s.refused(ctx, "Add", err)
+	}
+	if most < 0 {
+		// Even an absent item starts from 0: no add fits under a bound below 0.
+		return nil, s.refused(ctx, "Add", ceilingRefused())
+	}
+	key := string(m.GetKey())
+	var expires *int64
+	if m.GetExpiresAt() != nil {
+		ms := tsToMs(m.GetExpiresAt())
+		expires = &ms
+	}
+	now := s.nowMs()
+	var counter, version int64
+	found := false
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		b := &pgx.Batch{}
+		b.Queue(`SELECT pg_advisory_xact_lock($1)`, lockID(s.t.schema, key))
+		b.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM %s WHERE key = $1 AND (expires_at IS NULL OR expires_at > $2))`,
+			s.t.entries, s.t.items), key, now)
+		// Every expression reads the row as it was before the statement, so live is the old row's.
+		live := "(it.expires_at IS NULL OR it.expires_at > $4)"
+		b.Queue(fmt.Sprintf(`INSERT INTO %[1]s AS it (key, version, value, expires_at, logged, counter) VALUES ($1, 1, ''::bytea, $3, false, $2)
+ON CONFLICT (key) DO UPDATE SET
+	version = it.version + 1,
+	counter = CASE WHEN %[2]s THEN it.counter + $2 ELSE $2 END,
+	value = CASE WHEN %[2]s THEN it.value ELSE ''::bytea END,
+	expires_at = CASE WHEN %[2]s THEN it.expires_at ELSE $3 END,
+	logged = CASE WHEN %[2]s THEN it.logged ELSE false END
+WHERE NOT %[2]s OR it.counter <= $5
+RETURNING counter, version`, s.t.items, live), key, m.GetDelta(), expires, now, most).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				if err := rows.Scan(&counter, &version); err != nil {
+					return err
+				}
+				found = true
+			}
+			return rows.Err()
+		})
+		return tx.SendBatch(ctx, b).Close()
+	})
+	if err != nil {
+		return nil, s.failed(ctx, "Add", err)
+	}
+	if !found {
+		return nil, s.refused(ctx, "Add", ceilingRefused())
+	}
+	return connect.NewResponse(&storev1alpha1.AddResponse{Counter: counter, Version: uint64(version)}), nil //nolint:gosec // a version is never negative
 }
 
 // sortedEntries are the index entries of a put as a read shows them: by name, then value, without repeats.

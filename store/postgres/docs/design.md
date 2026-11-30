@@ -8,7 +8,7 @@ One set of tables per store, in a PostgreSQL schema the host names (`--schema`, 
 
 | Table | Holds |
 | --- | --- |
-| `items` | the items: `key` (text, collation `C`), `version`, `value` (bytea), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row) |
+| `items` | the items: `key` (text, collation `C`), `version`, `value` (bytea), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
 | `entries` | one row per index entry: `(name, value, key)`, deleted with its item |
 | `log` | the change log: `seq`, `key`, `version`, `deleted`, `logged_at` (the driver's clock, used only to trim old rows) |
 | `meta` | one row: `schema_version` (1), `log_epoch`, `log_head` (the newest sequence given out) and `log_floor` (the highest sequence trimmed) |
@@ -27,6 +27,10 @@ One READ COMMITTED transaction, in two round trips:
    - a put removes the item's index entries, upserts the row (a row past its expiry continues from its version: `version = version + 1`), inserts the entries, and writes a log row when asked.
 
 A log row takes its sequence from `meta.log_head`, raised in the same statement. The first log row of a transaction locks the meta row until the commit, so transactions that log commit in the order of their sequences: a reader that sees sequence n sees every sequence below it, and the log has no gaps. Transactions that log run one at a time at that point; the others do not touch the meta row.
+
+## Add
+
+One READ COMMITTED transaction, in one round trip: the advisory lock of the key (the one a `Transact` takes, so no `Transact` judges a condition on a version an add then changes), a delete of the index entries of the key when its item is not live, and one `INSERT ... ON CONFLICT (key) DO UPDATE ... WHERE NOT live OR counter <= ceiling - delta RETURNING counter, version`. On a live item it adds `delta` and raises the version, keeping the value, the expiry and `logged`; on an absent item it inserts one with an empty value, the counter `delta` and the add's expiry; over an expired row not yet swept it does the same with the version continuing. No row returned is a live item the add would take past its ceiling: `resource_exhausted/ceiling`, nothing written. It is never a read and then a compare-and-set. A put sets `counter = 0`, and an add writes no log row.
 
 ## Reads
 

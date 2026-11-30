@@ -74,11 +74,13 @@ impl Ns {
                 ),
                 none(),
             ),
-            // The expiry is milliseconds since the epoch, as the consumer gave it.
+            // The expiry is milliseconds since the epoch, as the consumer gave it. The counter is the one `Add` keeps beside the
+            // value; a table made before it gains it with [`Ns::add_counter_column`].
             Stmt::new(
                 format!(
                     "CREATE TABLE IF NOT EXISTS {items}(key TEXT PRIMARY KEY, version INTEGER NOT NULL, \
-                     value BLOB NOT NULL, expires_at INTEGER, logged INTEGER NOT NULL DEFAULT 0)"
+                     value BLOB NOT NULL, expires_at INTEGER, logged INTEGER NOT NULL DEFAULT 0, \
+                     counter INTEGER NOT NULL DEFAULT 0)"
                 ),
                 none(),
             ),
@@ -165,6 +167,31 @@ impl Ns {
         )
     }
 
+    /// Adds the column `counter` to an items table made before it (schema version 2 without the counter). It fails with
+    /// "duplicate column name" when the column is there, which [`crate::Driver::ensure_schema`] takes as done: SQLite has no
+    /// `ADD COLUMN IF NOT EXISTS`, and two nodes may run it at once. Every row gets 0, which is the counter of an item no `Add`
+    /// changed: no data moves.
+    #[must_use]
+    pub fn add_counter_column(&self) -> Stmt {
+        Stmt::new(
+            format!(
+                "ALTER TABLE {} ADD COLUMN counter INTEGER NOT NULL DEFAULT 0",
+                self.items
+            ),
+            vec![],
+        )
+    }
+
+    /// Reads no row, and fails when the items table has no column `counter`: the check that the schema is the one this build
+    /// speaks.
+    #[must_use]
+    pub fn counter_column(&self) -> Stmt {
+        Stmt::new(
+            format!("SELECT counter FROM {} LIMIT 0", self.items),
+            vec![],
+        )
+    }
+
     // ---- reads ------------------------------------------------------------------------------
 
     /// One live item with its index entries (one row per entry; one row with a NULL name when it
@@ -173,7 +200,7 @@ impl Ns {
     pub fn get(&self, key: &str, now: i64) -> Stmt {
         Stmt::new(
             format!(
-                "SELECT i.key, i.version, hex(i.value), i.expires_at, x.name, hex(x.value) \
+                "SELECT i.key, i.version, hex(i.value), i.expires_at, i.counter, x.name, hex(x.value) \
                  FROM {items} AS i LEFT JOIN {index} AS x ON x.key = i.key \
                  WHERE i.key = ? AND (i.expires_at IS NULL OR i.expires_at > ?) \
                  ORDER BY x.name, x.value",
@@ -221,8 +248,8 @@ impl Ns {
         params.push(Param::Int(i64::try_from(limit).unwrap_or(i64::MAX)));
         Stmt::new(
             format!(
-                "SELECT i.key, i.version, hex(i.value), i.expires_at, x.name, hex(x.value) \
-                 FROM (SELECT key, version, value, expires_at FROM {items} WHERE {cond} ORDER BY key LIMIT ?) AS i \
+                "SELECT i.key, i.version, hex(i.value), i.expires_at, i.counter, x.name, hex(x.value) \
+                 FROM (SELECT key, version, value, expires_at, counter FROM {items} WHERE {cond} ORDER BY key LIMIT ?) AS i \
                  LEFT JOIN {index} AS x ON x.key = i.key \
                  ORDER BY i.key, x.name, x.value",
                 items = self.items,
@@ -367,7 +394,7 @@ impl Ns {
                 "INSERT INTO {items}(key, version, value, expires_at, logged) VALUES (?, 1, unhex(?), ?, ?) \
                  ON CONFLICT(key) DO UPDATE SET \
                  version = {items}.version + 1, \
-                 value = excluded.value, expires_at = excluded.expires_at, logged = excluded.logged \
+                 value = excluded.value, expires_at = excluded.expires_at, logged = excluded.logged, counter = 0 \
                  RETURNING version"
             ),
             vec![
@@ -375,6 +402,86 @@ impl Ns {
                 Param::Text(hex(value)),
                 expires_ms.map_or(Param::Null, Param::Int),
                 Param::Int(i64::from(logged)),
+            ],
+        )
+    }
+
+    /// The guard of an `Add`: fails, with `SQLITE_CONSTRAINT_NOTNULL`, when the item is live and its counter is above `most`
+    /// (the ceiling less the delta), so that the add would pass the ceiling; inserts nothing otherwise. An absent or expired item
+    /// starts from 0, and `most` is 0 or more by then ([`crate::Driver`] refuses a negative one before it writes).
+    #[must_use]
+    pub fn counter_guard(&self, key: &str, most: i64, now: i64) -> Stmt {
+        Stmt::new(
+            format!(
+                "INSERT INTO {}(ok) SELECT NULL WHERE EXISTS (SELECT 1 FROM {} WHERE key = ? \
+                 AND (expires_at IS NULL OR expires_at > ?) AND counter > ?)",
+                self.guard, self.items
+            ),
+            vec![
+                Param::Text(key.to_owned()),
+                Param::Int(now),
+                Param::Int(most),
+            ],
+        )
+    }
+
+    /// Removes the index entries of an item that is past its expiry, before an `Add` makes the item again; a live item keeps
+    /// them.
+    #[must_use]
+    pub fn delete_expired_index(&self, key: &str, now: i64) -> Stmt {
+        Stmt::new(
+            format!(
+                "DELETE FROM {index} WHERE key = ? AND NOT EXISTS \
+                 (SELECT 1 FROM {items} WHERE key = ? AND (expires_at IS NULL OR expires_at > ?))",
+                index = self.index,
+                items = self.items
+            ),
+            vec![
+                Param::Text(key.to_owned()),
+                Param::Text(key.to_owned()),
+                Param::Int(now),
+            ],
+        )
+    }
+
+    /// The write of an `Add`, behind [`Ns::counter_guard`] in the same transaction: on a live item it adds `delta` to the
+    /// counter and raises the version, and keeps the value, the expiry and whether it is logged; an absent item is made with an
+    /// empty value, the counter `delta` and the expiry `expires_ms`; over an expired item not yet swept the same, with the
+    /// version continuing. `RETURNING` hands back the counter and the version it wrote. Every assignment reads the row as it was
+    /// before the statement, so `live` is the old row's.
+    #[must_use]
+    pub fn add(&self, key: &str, delta: i64, expires_ms: Option<i64>, now: i64) -> Stmt {
+        let items = &self.items;
+        let live = format!("({items}.expires_at IS NULL OR {items}.expires_at > ?)");
+        let expires = || expires_ms.map_or(Param::Null, Param::Int);
+        let (key, delta, now) = (
+            Param::Text(key.to_owned()),
+            Param::Int(delta),
+            Param::Int(now),
+        );
+        Stmt::new(
+            format!(
+                "INSERT INTO {items}(key, version, value, expires_at, logged, counter) VALUES (?, 1, x'', ?, 0, ?) \
+                 ON CONFLICT(key) DO UPDATE SET \
+                 version = {items}.version + 1, \
+                 counter = CASE WHEN {live} THEN {items}.counter + ? ELSE ? END, \
+                 value = CASE WHEN {live} THEN {items}.value ELSE x'' END, \
+                 expires_at = CASE WHEN {live} THEN {items}.expires_at ELSE ? END, \
+                 logged = CASE WHEN {live} THEN {items}.logged ELSE 0 END \
+                 RETURNING counter, version"
+            ),
+            // In the order of the placeholders.
+            vec![
+                key,
+                expires(),
+                delta.clone(),
+                now.clone(),
+                delta.clone(),
+                delta,
+                now.clone(),
+                now.clone(),
+                expires(),
+                now,
             ],
         )
     }
@@ -511,6 +618,10 @@ mod tests {
             ns().guard("k", Expected::Version(2), 1),
             ns().upsert("k", b"v", Some(9), true),
             ns().sweep_expired(1, 500)[0].clone(),
+            ns().counter_guard("k", 4, 1),
+            ns().delete_expired_index("k", 1),
+            ns().add("k", 2, Some(9), 1),
+            ns().add("k", 2, None, 1),
         ] {
             assert_eq!(s.sql.matches('?').count(), s.params.len(), "{}", s.sql);
         }
@@ -549,6 +660,13 @@ mod tests {
             all.push(n.upsert("k", b"v", expiry, true));
         }
         all.push(n.insert_index("k", "i", b"v"));
+        all.push(n.add_counter_column());
+        all.push(n.counter_column());
+        all.push(n.counter_guard("k", 3, 1));
+        all.push(n.delete_expired_index("k", 1));
+        for expiry in [None, Some(9)] {
+            all.push(n.add("k", 2, expiry, 1));
+        }
         all.push(n.log_put("k", 1));
         all.extend(n.sweep_expired(1, 5));
         all.extend(n.trim_log(1));
@@ -569,6 +687,11 @@ mod tests {
             "delete_index",
             "delete_item",
             "upsert",
+            "add_counter_column",
+            "counter_column",
+            "counter_guard",
+            "delete_expired_index",
+            "add",
             "insert_index",
             "log_put",
             "sweep_expired",

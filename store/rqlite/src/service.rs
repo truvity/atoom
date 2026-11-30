@@ -69,6 +69,16 @@ impl Driver {
         if let Some((i, _, message)) = first_failure(&out) {
             bail!("schema statement {i} failed: {message}");
         }
+        // A table made before the counter gains its column (every row 0); one that has it refuses the statement, which is done.
+        let out = self
+            .rq
+            .request(&[self.ns.add_counter_column()], true)
+            .await?;
+        if let Some((_, _, message)) = first_failure(&out)
+            && !message.contains("duplicate column name")
+        {
+            bail!("adding the column counter failed: {message}");
+        }
         self.verify_schema(Level::Linearizable).await
     }
 
@@ -103,7 +113,10 @@ impl Driver {
         let probe = crate::client::Stmt::new("SELECT 1", vec![]);
         let out = self
             .rq
-            .query(level, &[probe, self.ns.schema_version()])
+            .query(
+                level,
+                &[probe, self.ns.schema_version(), self.ns.counter_column()],
+            )
             .await?;
         let one = rows(&out, 0)?
             .first()
@@ -119,6 +132,10 @@ impl Driver {
             version == SCHEMA_VERSION,
             "the schema is version {version}, this driver speaks {SCHEMA_VERSION}: the driver migrates no data, so \
              the host recreates the data of this store"
+        );
+        anyhow::ensure!(
+            rows(&out, 2).is_ok(),
+            "the items table has no column counter: run serve once (it adds the column)"
         );
         Ok(())
     }
@@ -173,8 +190,8 @@ fn text(key: &[u8]) -> String {
 fn items(rows: &[Vec<Value>]) -> anyhow::Result<Vec<DriverItem>> {
     let mut out: Vec<DriverItem> = Vec::new();
     for r in rows {
-        let [key, version, value, expires, name, index_value] = r.as_slice() else {
-            bail!("a row of {} columns, want 6", r.len());
+        let [key, version, value, expires, counter, name, index_value] = r.as_slice() else {
+            bail!("a row of {} columns, want 7", r.len());
         };
         let key = key.as_str().context("key")?.as_bytes().to_vec();
         if out.last().is_none_or(|i| i.key != key) {
@@ -182,6 +199,7 @@ fn items(rows: &[Vec<Value>]) -> anyhow::Result<Vec<DriverItem>> {
                 version: u64::try_from(version.as_i64().context("version")?)?,
                 value: unhex(value.as_str().context("value")?).context("value is not hex")?,
                 expires_at: expires.as_i64().map(rules::ms_to_ts).into(),
+                counter: counter.as_i64().context("counter")?,
                 key,
                 ..DriverItem::default()
             });
@@ -211,6 +229,8 @@ impl ItemService for Driver {
             // Strict (record 0012): rqlite acknowledges a write once a quorum of the Raft cluster has it in its log on disk, so a
             // crash of a node or a change of leader keeps it.
             durability: Durability::DURABILITY_STRICT.into(),
+            // An add is a guard and an upsert in one request: one transaction, one Raft entry.
+            counter: true,
             ..CapabilitiesResponse::default()
         })
     }
@@ -379,13 +399,55 @@ impl ItemService for Driver {
         })
     }
 
-    /// Not served yet (`counter: false` in `Capabilities`): a counter is never a read and then a compare-and-set.
+    /// One request, one transaction, one Raft entry: the guard of the ceiling, the removal of the index entries of an expired
+    /// item, and the upsert that adds and returns the counter and the version. Never a read and then a compare-and-set.
     async fn add(
         &self,
         _ctx: RequestContext,
-        _request: ServiceRequest<'_, AddRequest>,
+        request: ServiceRequest<'_, AddRequest>,
     ) -> ServiceResult<AddResponse> {
-        Err(refusal::new(ErrorCode::Unimplemented, "counter", ""))
+        let req = request.to_owned_message();
+        let most = rules::check_add(&req)?;
+        // Even an absent item starts from 0, so no add fits under a bound below 0.
+        if most < 0 {
+            return Err(rules::ceiling_refusal());
+        }
+        let key = text(&req.key);
+        let now = now_ms();
+        let expires = req.expires_at.as_option().map(rules::ts_to_ms);
+        let ns = &self.ns;
+        let stmts = [
+            ns.counter_guard(&key, most, now),
+            ns.delete_expired_index(&key, now),
+            ns.add(&key, req.delta, expires, now),
+        ];
+        let out = self.rq.request(&stmts, true).await.map_err(engine_down)?;
+        if let Some((i, code, message)) = first_failure(&out) {
+            if i == 0 && code.is_some_and(|c| c == NOT_NULL_FAILED) {
+                return Err(rules::ceiling_refusal());
+            }
+            return Err(engine_down(anyhow::anyhow!(
+                "statement {i} failed: {message}"
+            )));
+        }
+        let row = rows(&out, 2)
+            .map_err(engine_down)?
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let (Some(counter), Some(version)) = (
+            row.first().and_then(Value::as_i64),
+            row.get(1).and_then(Value::as_i64),
+        ) else {
+            return Err(engine_down(anyhow::anyhow!(
+                "the add returned no counter and version"
+            )));
+        };
+        Response::ok(AddResponse {
+            counter,
+            version: u64::try_from(version).map_err(|e| engine_down(e.into()))?,
+            ..AddResponse::default()
+        })
     }
 
     async fn tail_log(

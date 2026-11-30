@@ -15,6 +15,7 @@ One table, on-demand billing, no secondary index, two binary key attributes.
 | `exp` | N | the expiry in milliseconds since the epoch, when the consumer set one |
 | `ttl` | N | the expiry in whole seconds, rounded up, which DynamoDB's time to live reads; the entries of an item carry the item's |
 | `ix` | L of M{n: S, v: B} | the item's declared index entries, so that a rewrite and a delete know which entries to remove |
+| `c` | N | the counter `Add` keeps beside the value (items only); absent is 0, and a put, which replaces the item, removes it |
 
 `EnsureTable` makes this table and enables the time to live on `ttl`; `CheckTable` holds an existing table to the two keys. DynamoDB orders binary keys by unsigned byte, which is the order of the contract.
 
@@ -26,8 +27,9 @@ One table, on-demand billing, no secondary index, two binary key attributes.
 | `Query` by prefix | `Query` on `pk = 0x01` and `begins_with(sk, prefix)`, from the page token | reads one item more than the page to know whether there is a next page; skips what has expired; a page token is the last key of the page |
 | `Query` by index | `Query` on the entry partition of (name, value) and `begins_with(sk, prefix)`, then `BatchGetItem` of the items they name | an entry whose item is gone, expired, or no longer declares it is skipped |
 | `Transact` | `BatchGetItem` of every key it touches, the conditions judged, then `TransactWriteItems` (or one `PutItem` or `DeleteItem`) | see below |
+| `Add` | `UpdateItem` with a condition on a live item; a guarded `PutItem` (or `TransactWriteItems`) to make one | see "Counters" |
 | `TailLog` | none | `unimplemented`; see "The change log" |
-| `Capabilities` | none | `store: dynamodb`, `tail_log: false`, `durability: strict` (record 0012: DynamoDB acknowledges a write once it is stored in several availability zones) |
+| `Capabilities` | none | `store: dynamodb`, `tail_log: false`, `durability: strict`, `counter: true` (record 0012: DynamoDB acknowledges a write once it is stored in several availability zones) |
 
 `Transact` in detail:
 
@@ -37,6 +39,18 @@ One table, on-demand billing, no secondary index, two binary key attributes.
 4. The writes are planned. A put writes version `old + 1` (1 when nothing is there; over an item past its expiry that nothing has freed, the version continues: it never goes back), with the guard "the item is still at the version that was read, or still absent". A delete of an item that is there removes it and its index entries, with the same guard. A condition on a key that no write touches is a `ConditionCheck` with the guard. The entries of a put that are new, or that change their time to live, are written; the entries of the item it replaces that the put no longer declares are deleted.
 5. One write that is a put or a delete is one conditional call; more is one `TransactWriteItems`.
 6. If a guard fails (another writer changed a key since step 2) or the transaction conflicts with another, nothing was written and the driver goes back to step 2, up to eight times with a short growing wait. A request that kept losing is `unavailable` (`engine`); one whose condition no longer holds on the new read is `aborted` (`version`). So of takers racing for one key with one condition, one wins each round and the others are refused on the state the winner left.
+
+## Counters
+
+An add to a live item is **one `UpdateItem`**: `SET c = if_not_exists(c, 0) + :delta, v = v + 1` on the condition `attribute_exists(pk) AND (attribute_not_exists(exp) OR exp > :now) AND (attribute_not_exists(c) OR c <= :most)`, where `:most` is `ceiling - delta`, and `ReturnValues` gives the counter and the version. DynamoDB applies the condition and the sum in one write, so concurrent adds never pass the ceiling and never lose a unit; there is no read before it. The item's expiry, value and index entries are not touched, which is why `Add` keeps the expiry of a live item: the entries carry the item's `ttl`, and changing it would mean rewriting them.
+
+When the condition fails, the driver looks at the item the failure returns (`ReturnValuesOnConditionCheckFailure`), or reads it strongly consistently when none is returned:
+
+- a live item above the bound is the refusal `resource_exhausted/ceiling`, and nothing was written;
+- an absent item, or one past its expiry, is made by one `PutItem` with the counter `delta` and the add's expiry, guarded on the version that was read (or on absence), as a `Transact` put is; the index entries of an expired item are deleted in the same `TransactWriteItems`;
+- a guard that fails (another writer was first) reads and decides again, up to eight times, then `unavailable/engine`.
+
+So the hot path, many adds to one counter, is one conditional write each, and only the add that makes a counter (the first of a period) costs a failed update, a read and a put.
 
 ## Reads and linearizability
 

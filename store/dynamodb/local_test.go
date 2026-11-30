@@ -61,6 +61,7 @@ type hooked struct {
 	puts        int
 	deletes     int
 	transacts   int
+	updates     int
 }
 
 func (h *hooked) fire() {
@@ -87,6 +88,14 @@ func (h *hooked) DeleteItem(ctx context.Context, in *awsdynamodb.DeleteItemInput
 	h.deletes++
 	h.mu.Unlock()
 	return h.Client.DeleteItem(ctx, in, o...)
+}
+
+func (h *hooked) UpdateItem(ctx context.Context, in *awsdynamodb.UpdateItemInput, o ...func(*awsdynamodb.Options)) (*awsdynamodb.UpdateItemOutput, error) {
+	h.fire()
+	h.mu.Lock()
+	h.updates++
+	h.mu.Unlock()
+	return h.Client.UpdateItem(ctx, in, o...)
 }
 
 func (h *hooked) TransactWriteItems(ctx context.Context, in *awsdynamodb.TransactWriteItemsInput, o ...func(*awsdynamodb.Options)) (*awsdynamodb.TransactWriteItemsOutput, error) {
@@ -229,8 +238,9 @@ func TestCapabilitiesDeclareNoChangeLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Msg.GetStore() != "dynamodb" || res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT {
-		t.Fatalf("capabilities %v: want store dynamodb, tail_log false and durability strict", res.Msg)
+	if res.Msg.GetStore() != "dynamodb" || res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT ||
+		!res.Msg.GetCounter() {
+		t.Fatalf("capabilities %v: want store dynamodb, tail_log false, durability strict and counter", res.Msg)
 	}
 	stream, err := e.client.TailLog(context.Background(), connect.NewRequest(&storev1alpha1.TailLogRequest{}))
 	if err == nil {
@@ -473,4 +483,81 @@ func (r *recorder) GetItem(ctx context.Context, in *awsdynamodb.GetItemInput, o 
 func (r *recorder) Query(ctx context.Context, in *awsdynamodb.QueryInput, o ...func(*awsdynamodb.Options)) (*awsdynamodb.QueryOutput, error) {
 	r.onRead(in.ConsistentRead)
 	return r.Client.Query(ctx, in, o...)
+}
+
+// An add to a live counter is one conditional UpdateItem and nothing else: no read, no put, no transaction. The add that makes the counter
+// is one guarded PutItem (after the update found nothing). An add over an expired item that has index entries removes them in the
+// transaction that makes it again.
+func TestAnAddToALiveCounterIsOneUpdateItem(t *testing.T) {
+	e := start(t)
+	ctx := context.Background()
+	add := func(key string, delta, ceiling int64, exp *timestamppb.Timestamp) (*storev1alpha1.AddResponse, error) {
+		res, err := e.client.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte(key), Delta: delta, Ceiling: ceiling, ExpiresAt: exp}))
+		if err != nil {
+			return nil, err
+		}
+		return res.Msg, nil
+	}
+	counts := func() (int, int, int) {
+		e.api.mu.Lock()
+		defer e.api.mu.Unlock()
+		return e.api.updates, e.api.puts, e.api.transacts
+	}
+	if _, err := add("c/1", 1, 10, nil); err != nil {
+		t.Fatal(err)
+	}
+	u0, p0, x0 := counts()
+	if p0 != 1 || x0 != 0 {
+		t.Fatalf("the first add made %d puts and %d transactions, want 1 and 0", p0, x0)
+	}
+	for i := range 5 {
+		got, err := add("c/1", 1, 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetCounter() != int64(i)+2 || got.GetVersion() != uint64(i)+2 {
+			t.Fatalf("add %d answered counter %d at version %d", i, got.GetCounter(), got.GetVersion())
+		}
+	}
+	u1, p1, x1 := counts()
+	if u1-u0 != 5 || p1 != p0 || x1 != x0 {
+		t.Fatalf("five adds to a live counter made %d updates, %d puts and %d transactions, want 5, 0 and 0", u1-u0, p1-p0, x1-x0)
+	}
+	// Past the ceiling: one failed update, nothing written.
+	_, err := add("c/1", 5, 10, nil)
+	wantRefusal(t, err, connect.CodeResourceExhausted, "ceiling")
+	// An item with index entries that expires: an add makes it again without them.
+	soon := time.Now().Add(1500 * time.Millisecond)
+	e.mustTransact(t, &storev1alpha1.TransactRequest{Puts: []*storev1alpha1.Put{{
+		Key: []byte("c/2"), Value: []byte("v"), ExpiresAt: timestamppb.New(soon),
+		Indexes: []*commonv1alpha1.IndexEntry{{Name: "owner", Value: []byte("o")}},
+	}}})
+	time.Sleep(time.Until(soon) + 250*time.Millisecond)
+	got, err := add("c/2", 3, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetCounter() != 3 || got.GetVersion() != 2 {
+		t.Fatalf("the add over the expired item answered counter %d at version %d, want 3 at 2", got.GetCounter(), got.GetVersion())
+	}
+	q, err := e.client.Query(ctx, connect.NewRequest(&storev1alpha1.QueryRequest{Prefix: []byte("c/"), Index: "owner", IndexValue: []byte("o"), Linearizable: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Msg.GetItems()) != 0 {
+		t.Fatalf("the item made again by an add still has the index entry of the expired one")
+	}
+	out, err := e.raw.GetItem(ctx, &awsdynamodb.GetItemInput{
+		TableName: aws.String(e.table), ConsistentRead: aws.Bool(true),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberB{Value: append([]byte{0x02}, append([]byte("owner\x00"), 'o')...)},
+			"sk": &types.AttributeValueMemberB{Value: []byte("c/2")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Item) != 0 {
+		t.Fatalf("the index entry of the expired item is still in the table")
+	}
 }

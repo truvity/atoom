@@ -43,6 +43,7 @@ const (
 	attrExpires = "exp" // N: the expiry in milliseconds since the epoch, set by the consumer
 	attrTTL     = "ttl" // N: the expiry in whole seconds, rounded up, which DynamoDB's time to live reads
 	attrIndexes = "ix"  // L of M{n: S, v: B}: the declared index entries of the item
+	attrCounter = "c"   // N: the counter Add keeps beside the value; absent is 0
 )
 
 // TTLAttribute is the name of the attribute that the table's time to live reads: the expiry of an item, in seconds since the epoch.
@@ -59,6 +60,7 @@ type API interface {
 	PutItem(ctx context.Context, in *awsdynamodb.PutItemInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.PutItemOutput, error)
 	DeleteItem(ctx context.Context, in *awsdynamodb.DeleteItemInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.DeleteItemOutput, error)
 	TransactWriteItems(ctx context.Context, in *awsdynamodb.TransactWriteItemsInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.TransactWriteItemsOutput, error)
+	UpdateItem(ctx context.Context, in *awsdynamodb.UpdateItemInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.UpdateItemOutput, error)
 }
 
 // TableAPI is what EnsureTable and CheckTable call.
