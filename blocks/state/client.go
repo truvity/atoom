@@ -30,7 +30,7 @@ const MaxBatch = 64
 
 // Item is an item of kind T as the block returns it.
 type Item[T proto.Message] struct {
-	Tenant, ID string // Tenant is "" for a kind that has none
+	Tenant, ID string // Tenant is "" for a kind that has none, and for an item of an either kind written with none
 	Version    uint64
 	Value      T
 	ExpiresAt  time.Time // zero when the kind has no TTL
@@ -181,8 +181,8 @@ func PageSize(n int32) ListOption { return func(o *listOpts) { o.pageSize = n } 
 // PageToken continues a listing from the token of the previous page.
 func PageToken(t string) ListOption { return func(o *listOpts) { o.pageToken = t } }
 
-// List returns one page of the items of the kind in the tenant ("" for a kind with none), and the token of the next page, empty on the
-// last. Whether the kind takes a tenant is the block's check.
+// List returns one page of the items of the kind in the tenant ("" for a kind with none, or the items of an either kind written with
+// none), and the token of the next page, empty on the last. Whether the kind takes a tenant is the block's check.
 func (c *Client[T]) List(ctx context.Context, tenant string, opts ...ListOption) ([]Item[T], string, error) {
 	wt, err := wireTenant(tenant)
 	if err != nil {

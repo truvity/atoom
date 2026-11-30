@@ -39,6 +39,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0027](0027-a-network-listener-with-tls-and-workload-identity.md) | A network listener for the socket: TLS, and a workload-identity authenticator (Kubernetes projected ServiceAccount tokens) | 2026-11-30 |
 | [0028](0028-the-state-block-and-its-registry-of-kinds.md) | The `state` block: a Rust library with a registry of kinds that each product declares, hooks for the host's rules, and counters as a later slice | 2026-11-30 |
 | [0029](0029-the-postgres-store-driver.md) | The PostgreSQL store driver: its tables, its guard, its change log and its connection | 2026-11-30 |
+| [0030](0030-a-kind-of-either-scope.md) | A kind of either scope: `SCOPE_EITHER`, for a kind of a tenant that is also written with none (partly supersedes 0028) | 2026-11-30 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
@@ -52,4 +53,4 @@ No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numb
 
 ## Archive
 
-[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020 and 0022 (its order) by 0023; each stays in place with a note in its status.
+[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020, 0022 (its order) by 0023 and 0028 (its two scopes) by 0030; each stays in place with a note in its status.

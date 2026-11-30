@@ -64,7 +64,8 @@ fn kind_decl(name: &str, segment: &str, class: Class, scope: Scope) -> KindDecla
 
 /// The kit's declaration of test kinds, as the key kit declares its own purposes: a durable kind of a tenant with an index (`note`,
 /// watchable), a durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a config kind (`plan`), a
-/// secret kind (`token`), a watchable temp kind of the scope (`signal`) and a self-scoped one (`claim`).
+/// secret kind (`token`), a watchable temp kind of the scope (`signal`), a self-scoped one (`claim`) and a watchable durable kind of
+/// either scope (`wrap`, record 0030), written in a tenant or with none.
 #[must_use]
 pub fn declaration() -> Declaration {
     let mut note = kind_decl("Note", "note", Class::CLASS_DURABLE, Scope::SCOPE_TENANT);
@@ -93,9 +94,13 @@ pub fn declaration() -> Declaration {
     claim.segment = "claim".into();
     claim.self_scoped = true;
     claim.indexes = vec!["by-holder".into()];
+    let mut wrap = kind_decl("Wrap", "wrap", Class::CLASS_DURABLE, Scope::SCOPE_EITHER);
+    wrap.watchable = true;
     Declaration {
         name: "state-kit".into(),
-        kinds: vec![note, setting, vault, ticket, plan, token, signal, claim],
+        kinds: vec![
+            note, setting, vault, ticket, plan, token, signal, claim, wrap,
+        ],
         ..Declaration::default()
     }
 }
@@ -367,6 +372,7 @@ pub async fn suite(store: Client) -> Vec<Case> {
         run_case("ttl_bounds", ttl_bounds(&store)).await,
         run_case("expired_item_is_absent", expiry(&store)).await,
         run_case("scope_and_tenant", scope_and_tenant(&store)).await,
+        run_case("either_scope", either_scope(&store)).await,
         run_case("driver_key", driver_key(&store)).await,
         run_case("scopes_are_apart", scopes_apart(&store)).await,
         run_case("batch_all_or_none", batch_all_or_none(&store)).await,
@@ -831,6 +837,141 @@ async fn scope_and_tenant(store: &Client) -> anyhow::Result<()> {
         "operations[0].address.tenant",
     )
     .context("a write's address")
+}
+
+/// A kind of either scope (record 0030, the owner's Q40 1A): an address of it names a tenant or none. With none the item is the
+/// scope's, under the key `<scope>/-/<kind>/<id>` that a kind of the scope has; with one it is the tenant's, and the two are apart. `-`
+/// and a tenant that is not a part are still refused, a kind of a tenant still refuses none, and a kind of the scope still refuses one.
+async fn either_scope(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start(store).await?;
+    let w = h.writer();
+    write(
+        &w,
+        vec![op(WireVerb::CREATE, addr("", "wrap", "k"), b"none", 0)],
+        "",
+    )
+    .await
+    .context("a write with no tenant")?;
+    write(
+        &w,
+        vec![op(WireVerb::CREATE, addr("acme", "wrap", "k"), b"acme", 0)],
+        "tenant:acme",
+    )
+    .await
+    .context("a write with a tenant")?;
+    for (tenant, value) in [("", &b"none"[..]), ("acme", &b"acme"[..])] {
+        let g = get(&w, addr(tenant, "wrap", "k"))
+            .await
+            .with_context(|| format!("the get in {tenant:?}"))?;
+        let item = g.item.as_option().context("no item")?;
+        let got = item.address.as_option().map(|a| a.tenant.as_str());
+        ensure!(
+            item.value == value && item.version == 1 && got == Some(tenant),
+            "the item in {tenant:?}: {item:?}"
+        );
+    }
+    let items = ItemServiceClient::new(h.store.transport(), h.store.config());
+    for (key, value) in [
+        (format!("{}/-/wrap/k", h.scope), &b"none"[..]),
+        (format!("{}/acme/wrap/k", h.scope), &b"acme"[..]),
+    ] {
+        let r = items
+            .get(ItemGetRequest {
+                key: key.clone().into_bytes(),
+                linearizable: true,
+                ..ItemGetRequest::default()
+            })
+            .await
+            .with_context(|| format!("the driver has no {key}"))?
+            .into_owned();
+        let item = r.item.as_option().context("no item")?;
+        ensure!(item.value == value, "the value at {key}");
+    }
+    // A delete with no tenant leaves the tenant's item.
+    write(
+        &w,
+        vec![op(WireVerb::DELETE, addr("", "wrap", "k"), b"", 0)],
+        "",
+    )
+    .await
+    .context("a delete with no tenant")?;
+    refused(
+        get(&w, addr("", "wrap", "k")).await,
+        ErrorCode::NotFound,
+        "absent",
+        "address",
+    )
+    .context("the item with no tenant after its delete")?;
+    get(&w, addr("acme", "wrap", "k"))
+        .await
+        .context("the tenant's item after the delete of the other")?;
+    for (a, path) in [
+        (addr("-", "wrap", "x"), "address.tenant"),
+        (addr("Acme", "wrap", "x"), "address.tenant"),
+        (addr("a/b", "wrap", "x"), "address.tenant"),
+        (addr("", "note", "x"), "address.tenant"),
+        (addr("acme", "setting", "x"), "address.tenant"),
+    ] {
+        refused(
+            get(&w, a.clone()).await,
+            ErrorCode::InvalidArgument,
+            "address",
+            path,
+        )
+        .with_context(|| format!("{a:?}"))?;
+    }
+    for (a, auth) in [
+        (addr("", "note", "x"), ""),
+        (addr("acme", "setting", "x"), "tenant:acme"),
+        (addr("-", "wrap", "x"), ""),
+    ] {
+        refused(
+            write(&w, vec![op(WireVerb::CREATE, a.clone(), b"v", 0)], auth).await,
+            ErrorCode::InvalidArgument,
+            "address",
+            "operations[0].address.tenant",
+        )
+        .with_context(|| format!("a write to {a:?}"))?;
+    }
+    // The typed client: the same kind with no tenant (whose item `k` is deleted above) and with a tenant of its own, each listed apart.
+    let s: State<Wrap> = State::from_client(h.writer());
+    let v = IndexEntry {
+        name: "n".into(),
+        value: b"typed".to_vec(),
+        ..IndexEntry::default()
+    };
+    for tenant in ["", "globex"] {
+        let opts = WriteOpts {
+            authorization: if tenant.is_empty() {
+                Vec::new()
+            } else {
+                format!("tenant:{tenant}").into_bytes()
+            },
+            ..WriteOpts::default()
+        };
+        let made = s
+            .create(tenant, "t", &v, &opts)
+            .await
+            .with_context(|| format!("a typed create in {tenant:?}"))?;
+        ensure!(
+            made.tenant == tenant && made.version == 1,
+            "created {made:?}"
+        );
+        let got = s.get(tenant, "t").await?;
+        ensure!(got.tenant == tenant && got.value == v, "got {got:?}");
+        let (items, _) = s.list(tenant, None).await?;
+        let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
+        ensure!(ids == ["t"], "typed listing in {tenant:?}: {ids:?}");
+    }
+    Ok(())
+}
+
+/// The kit's kind of either scope, typed.
+struct Wrap;
+
+impl client::Kind for Wrap {
+    type Value = IndexEntry;
+    const SEGMENT: &'static str = "wrap";
 }
 
 /// The key at the driver is `<scope>/<tenant | ->/<kind>/<id>`, byte for byte what sluis's store@ wrote.

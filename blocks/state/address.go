@@ -73,8 +73,9 @@ func ValidateAddress(scope, tenant, kind, id string) error {
 	return nil
 }
 
-// wireTenant checks the tenant of a call and returns it as the Address field carries it: empty for a kind that has none. Only the
-// text form of an address carries "-" there; a tenant id is never "-". Whether the kind takes a tenant is the block's check.
+// wireTenant checks the tenant of a call and returns it as the Address field carries it: empty for a kind that has none, or for an
+// item of an either kind (SCOPE_EITHER) written with none. Only the text form of an address carries "-" there; a tenant id is never
+// "-". Whether the kind takes a tenant is the block's check.
 func wireTenant(tenant string) (string, error) {
 	if tenant == "" {
 		return "", nil
