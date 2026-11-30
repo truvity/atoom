@@ -46,6 +46,7 @@ Each step is one pull request or a few. The sluis and session pull requests that
 | B10 | `store/valkey` | Valkey-backed sessions |
 | B11 | `export` block | sluis exporter@ |
 | B15 | The drivers `index/rqlite` and `index/postgres` (below; `transport/nats` moved into B9, [0023](decisions/0023-session-to-done-first.md)) | audit's search on more backends |
+| B17 | `key/openbao`: the key port over OpenBao's Transit engine (signing purposes only, as proposed). Status: open design, proposed in [0031](decisions/0031-an-openbao-transit-key-driver.md); the owner answers Q1 to Q6 (auth, the Transit calls, key versions and `key_id`, key agreement, the module, the tests), and the driver is built on the answers | hosts that keep intermediates in OpenBao (sluis v2's intermediate CAs) |
 
 Audit is not here: it is the product of `truvity/audit`, built on these ports. The steps B12 and B15 serve it, and B13 and B14 serve every consumer.
 
@@ -104,3 +105,4 @@ The design is [record 0027](decisions/0027-a-network-listener-with-tls-and-workl
 - Whether blob, transport, index and destination need a `Capabilities` call ([architecture](architecture.md#ports)): decided with the first driver that needs one.
 - Whether the conformance kits are released as binaries ([0007](decisions/0007-release-management.md)).
 - The Lambda extension zips are untested on real Lambda until B9.
+- The OpenBao Transit key driver (B17): the six questions of [record 0031](decisions/0031-an-openbao-transit-key-driver.md).
