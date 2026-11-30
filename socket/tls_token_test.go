@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"flag"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -156,6 +157,7 @@ func TestTheTLSFlagsMakeTheConfiguration(t *testing.T) {
 	parse := func(args ...string) (socket.TLSConfig, error) {
 		var f socket.TLSFlags
 		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
 		f.Register(fs)
 		if err := fs.Parse(args); err != nil {
 			return socket.TLSConfig{}, err
