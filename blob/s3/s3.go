@@ -14,7 +14,10 @@
 // The entity tag of the port is the SHA-384 of the bytes, in hex, as for the fs drivers: the driver computes it from the bytes it writes
 // or reads, and never trusts S3's own ETag for it (which is not a function of the bytes under every kind of encryption).
 //
-// The bucket, the prefix, the client and its credentials are the host's. The driver knows no region, account or installation.
+// When the host names a KMS key (Options.SSEKMSKeyID), every PutObject of Create and Put asks S3 to encrypt the object with it
+// (server-side encryption with KMS, SSE-KMS); with none, the driver sends no encryption header and the bucket's default encryption applies.
+//
+// The bucket, the prefix, the KMS key, the client and its credentials are the host's. The driver knows no region, account or installation.
 package s3
 
 import (
@@ -28,6 +31,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 
 	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,6 +80,10 @@ type Options struct {
 	Pointers []string
 	// ObjectMax bounds the bytes of one object; zero is [ObjectMax].
 	ObjectMax int
+	// SSEKMSKeyID, when not empty, is the KMS key every write encrypts its object with: each PutObject sends ServerSideEncryption
+	// aws:kms and this key (a key id, a key ARN or an alias ARN, as S3 takes it). Empty: no encryption header, and the bucket's default
+	// encryption applies. The key is the host's; the driver neither checks nor reads it.
+	SSEKMSKeyID string
 	// Logger receives every line the driver writes. nil means slog.Default(), read at each line; the host decides where the lines go,
 	// or that they go nowhere.
 	Logger *slog.Logger
@@ -100,6 +108,7 @@ type Service struct {
 	prefix   string
 	pointers []string
 	max      int
+	kmsKey   string
 	logger   *slog.Logger
 }
 
@@ -116,6 +125,8 @@ func New(opts Options) (*Service, error) {
 		return nil, errors.Join(ErrOptions, errors.New("s3: too many Options.Pointers"))
 	case opts.ObjectMax < 0:
 		return nil, errors.Join(ErrOptions, errors.New("s3: Options.ObjectMax is negative"))
+	case opts.SSEKMSKeyID != strings.TrimSpace(opts.SSEKMSKeyID) || strings.ContainsFunc(opts.SSEKMSKeyID, unicode.IsControl):
+		return nil, errors.Join(ErrOptions, errors.New("s3: Options.SSEKMSKeyID has blanks around it or a control character"))
 	}
 	pointers := slices.Clone(opts.Pointers)
 	for _, p := range pointers {
@@ -129,7 +140,8 @@ func New(opts Options) (*Service, error) {
 	if maxObj == 0 {
 		maxObj = ObjectMax
 	}
-	return &Service{api: opts.S3, bucket: opts.Bucket, prefix: opts.Prefix, pointers: pointers, max: maxObj, logger: opts.Logger}, nil
+	return &Service{api: opts.S3, bucket: opts.Bucket, prefix: opts.Prefix, pointers: pointers, max: maxObj, kmsKey: opts.SSEKMSKeyID,
+		logger: opts.Logger}, nil
 }
 
 // Pointers are the declared pointer names, sorted.
@@ -236,6 +248,10 @@ func (s *Service) put(ctx context.Context, key string, data []byte, ifNoneMatch,
 	}
 	if ifMatch != "" {
 		in.IfMatch = aws.String(ifMatch)
+	}
+	if s.kmsKey != "" {
+		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		in.SSEKMSKeyId = aws.String(s.kmsKey)
 	}
 	_, err := s.api.PutObject(ctx, in)
 	return err
