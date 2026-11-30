@@ -26,6 +26,7 @@ use (
 	./source
 	./source/appconfig
 	./source/file
+	./source/ssm
 	./store
 	./store/dynamodb
 	./store/postgres
@@ -76,6 +77,8 @@ replace github.com/truvity/atoom/source v0.12.0 => ./source
 replace github.com/truvity/atoom/source/appconfig v0.12.0 => ./source/appconfig
 
 replace github.com/truvity/atoom/source/file v0.12.0 => ./source/file
+
+replace github.com/truvity/atoom/source/ssm v0.12.0 => ./source/ssm
 
 replace github.com/truvity/atoom/store v0.12.0 => ./store
 

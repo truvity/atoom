@@ -51,7 +51,7 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | [source/credential](../credential/README.md) | systemd credentials (`$CREDENTIALS_DIRECTORY`) or a directory of them | `NONE` | a service that gets its secrets from systemd |
 | [source/file](../file/docs/go.md) (Go) | the same directory, linked into a Go process | `NOTIFY` | a Go consumer that reads its documents in-process |
 | [source/appconfig](../appconfig/README.md) (Go) | the configurations AWS AppConfig deploys to one application and environment | `POLL` | a Lambda function or a Go service that reads its signed documents from AppConfig in-process (session's site file and policy bundle), or a sidecar |
-| `source/ssm` | SSM Parameter Store | `NONE` | a secret source and small values (planned, step B9) |
+| [source/ssm](../ssm/README.md) (Go) | the parameters of AWS Systems Manager Parameter Store below one path, a SecureString decrypted; the label is the parameter's version and modification time | `NONE` | a secret source and small values (a parameter holds at most 8 KB), read in-process by a Lambda function or a Go service, or a sidecar |
 
 The Rust drivers are Linux only (they open files with `openat2`), and say so in their manifests; the macOS jobs of CI leave them out. The Go `source/file` runs on macOS too.
 

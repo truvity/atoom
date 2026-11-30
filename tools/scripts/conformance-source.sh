@@ -2,7 +2,8 @@
 # Runs the conformance kit of the source port (the binary source-conformance) against every source driver, each through the socket of
 # its own thin main: the file driver over a directory holding one signed-config document, in Rust and in Go (the same directory, the same
 # kit, two thin mains), the credential driver over a directory holding one credential (mode 0400), and the AppConfig driver over the
-# fake AppConfig data plane of its tests (source/appconfig/internal/appconfigfake), served on a loopback port. The Rust drivers are Linux only,
+# fake AppConfig data plane of its tests (source/appconfig/internal/appconfigfake), served on a loopback port, and the Parameter Store driver
+# over the fake Parameter Store of its tests (source/ssm/internal/ssmfake) holding one SecureString, the same way. The Rust drivers are Linux only,
 # so on any other system the run says so and does nothing (the Go driver's own tests run everywhere: `just go-test`).
 #
 #   tools/scripts/conformance-source.sh
@@ -79,5 +80,18 @@ pids+=($!)
 wait_for "the AppConfig driver" test -S "$tmp/appconfig.sock"
 echo "conformance-source: source-conformance against source/appconfig (cmd/appconfig, over the fake data plane)"
 "$bin/source-conformance" --socket "$tmp/appconfig.sock" --present boundary --bytes "$tmp/bytes"
+
+# The Parameter Store driver, over the fake Parameter Store of its tests on a loopback port, holding the bytes as a SecureString below a
+# path. The thin main reaches it through the SDK's endpoint variable; the credentials are placeholders that the fake does not check.
+(cd source/ssm && CGO_ENABLED=0 go build -o "$tmp/source-ssm" ./cmd/ssm && go build -o "$tmp/ssmfake" ./internal/ssmfake/cmd/ssmfake)
+"$tmp/ssmfake" --url-file "$tmp/ssm.url" --type SecureString --put "/conformance/boundary=$tmp/bytes" &
+pids+=($!)
+wait_for "the fake Parameter Store" test -s "$tmp/ssm.url"
+AWS_ENDPOINT_URL_SSM=$(cat "$tmp/ssm.url") AWS_ACCESS_KEY_ID=placeholder AWS_SECRET_ACCESS_KEY=placeholder AWS_REGION=us-east-1 \
+    "$tmp/source-ssm" serve --socket "$tmp/ssm.sock" --path /conformance &
+pids+=($!)
+wait_for "the Parameter Store driver" test -S "$tmp/ssm.sock"
+echo "conformance-source: source-conformance against source/ssm (cmd/ssm, over the fake Parameter Store)"
+"$bin/source-conformance" --socket "$tmp/ssm.sock" --present boundary --bytes "$tmp/bytes"
 
 echo "conformance-source: done"
