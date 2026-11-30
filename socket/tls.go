@@ -34,7 +34,10 @@ type TLSConfig struct {
 	// cert-manager writes. They are read at the start and again every 30 seconds and after a failed handshake; a new pair is taken only
 	// when the two match and the certificate is valid now, otherwise the old one is kept and the failure logged.
 	CertFile, KeyFile string
-	// Authenticator says who the caller of each request is, before its message is decoded. Required.
+	// Authenticator says who the caller of each request is, before its message is decoded: [TokenAuthenticator] (projected
+	// ServiceAccount tokens), [SPIFFEAuthenticator] (workload certificates), or a host's own. Required. An authenticator with a method
+	// RequestsClientCertificate() bool that answers true makes the handshake ask the client for a certificate (not require one: the
+	// authenticator refuses a call without one).
 	Authenticator Authenticator
 	// Allow decides who may call. Only [AllowCaller] serves here: the kinds that decide by uid ([AllowSameUID], the zero value,
 	// [AllowUIDs], [AllowAnyUID], [AllowFunc]) are refused at the start, so that a rule written for uids never meets a workload.
@@ -81,6 +84,11 @@ func ServeTLS(ctx context.Context, cfg TLSConfig, path string, h http.Handler) e
 		GetCertificate: certs.get,
 		NextProtos:     []string{"h2", "http/1.1"},
 	}
+	if c, ok := cfg.Authenticator.(interface{ RequestsClientCertificate() bool }); ok && c.RequestsClientCertificate() {
+		// The authenticator verifies the certificate, so that a missing or wrong one is refused in the shape of the protocol and
+		// told to the observer, as a missing token is: the handshake asks for one and does not require it.
+		tc.ClientAuth = tls.RequestClientCert
+	}
 	mux := http.NewServeMux()
 	mux.Handle(path, h)
 	var protocols http.Protocols
@@ -97,7 +105,7 @@ func ServeTLS(ctx context.Context, cfg TLSConfig, path string, h http.Handler) e
 	}
 	rctx, stopReload := context.WithCancel(ctx)
 	defer stopReload()
-	go certs.run(rctx)
+	go certs.run(rctx, reloadEvery)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ServeTLS(ln, "", "") }()
 	select {
@@ -214,9 +222,9 @@ func (c *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return c.cur, nil
 }
 
-// run reads the files every reloadEvery and after a failed handshake (at most once a second), until ctx ends.
-func (c *certReloader) run(ctx context.Context) {
-	t := time.NewTicker(reloadEvery)
+// run reads the files every interval and after a failed handshake (at most once a second), until ctx ends.
+func (c *certReloader) run(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {

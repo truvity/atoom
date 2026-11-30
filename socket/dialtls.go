@@ -30,12 +30,17 @@ type DialConfig struct {
 	CAFile string
 	// TokenFile is the file of the token sent as "Authorization: Bearer" (a projected ServiceAccount token, which the kubelet replaces
 	// atomically). It is read at each call; a file that is missing or empty fails the call on the client, before anything is sent.
+	// Required unless CertFile and KeyFile are set.
 	TokenFile string
+	// CertFile and KeyFile, when set, are the PEM files of the client's workload certificate and key (a SPIFFE certificate that
+	// csi-driver-spiffe writes), presented when the server asks for one. They are read at the start and again every 30 seconds, at the
+	// next dial; a new pair is taken only when the two match, otherwise the old one is kept and the failure logged.
+	CertFile, KeyFile string
 }
 
 // DialTLS returns an http.Client of a server on the network listener ([ServeTLS]): TLS 1.3 only, the server's certificate verified
-// against cfg.CAFile and the server name, HTTP/2 (or HTTP/1.1 when the server offers only that), and the token of cfg.TokenFile on
-// every request. Every request goes to cfg.Address whatever the host of its URL, and only an https URL is sent, so that a token never
+// against cfg.CAFile and the server name, HTTP/2 (or HTTP/1.1 when the server offers only that), the token of cfg.TokenFile on every
+// request, and the client certificate of cfg.CertFile when the server asks for one. Every request goes to cfg.Address whatever the host of its URL, and only an https URL is sent, so that a token never
 // travels in clear: a generated client takes it with a base URL such as "https://seal".
 func DialTLS(cfg DialConfig) (*http.Client, error) {
 	host, _, err := net.SplitHostPort(cfg.Address)
@@ -44,16 +49,25 @@ func DialTLS(cfg DialConfig) (*http.Client, error) {
 		return nil, fmt.Errorf("socket: DialTLS: the address %q is not host:port", cfg.Address)
 	case cfg.CAFile == "":
 		return nil, errors.New("socket: DialTLS needs a CA file")
-	case cfg.TokenFile == "":
-		return nil, errors.New("socket: DialTLS needs a token file")
+	case (cfg.CertFile == "") != (cfg.KeyFile == ""):
+		return nil, errors.New("socket: DialTLS takes a client certificate file and its key file together")
+	case cfg.TokenFile == "" && cfg.CertFile == "":
+		return nil, errors.New("socket: DialTLS needs a token file or a client certificate")
 	}
 	name := cfg.ServerName
 	if name == "" {
 		name = host
 	}
-	roots := &caReloader{file: cfg.CAFile}
+	roots := &caReloader{file: cfg.CAFile, every: reloadEvery}
 	if err := roots.load(); err != nil {
 		return nil, fmt.Errorf("socket: DialTLS: the CA file: %w", err)
+	}
+	var pair *pairReloader
+	if cfg.CertFile != "" {
+		pair = &pairReloader{certFile: cfg.CertFile, keyFile: cfg.KeyFile, every: reloadEvery}
+		if err := pair.load(); err != nil {
+			return nil, fmt.Errorf("socket: DialTLS: the client certificate: %w", err)
+		}
 	}
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
@@ -61,12 +75,17 @@ func DialTLS(cfg DialConfig) (*http.Client, error) {
 		if err != nil {
 			return nil, err
 		}
-		c := tls.Client(raw, &tls.Config{
+		tc := &tls.Config{
 			MinVersion: tls.VersionTLS13,
 			RootCAs:    roots.pool(),
 			ServerName: name,
 			NextProtos: []string{"h2", "http/1.1"},
-		})
+		}
+		if pair != nil {
+			cert := pair.get()
+			tc.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
+		}
+		c := tls.Client(raw, tc)
 		if err := c.HandshakeContext(ctx); err != nil {
 			_ = raw.Close()
 			return nil, err
@@ -81,7 +100,36 @@ func DialTLS(cfg DialConfig) (*http.Client, error) {
 		Protocols:         &protocols,
 		ForceAttemptHTTP2: true,
 	}
+	if cfg.TokenFile == "" {
+		return &http.Client{Transport: httpsOnly{next: tr}}, nil
+	}
 	return &http.Client{Transport: tokenTransport{file: cfg.TokenFile, next: tr}}, nil
+}
+
+// CloseIdleConnections closes the idle connections, so that the next call dials again (and presents the client certificate as it is
+// on disk then).
+func (t tokenTransport) CloseIdleConnections() { closeIdle(t.next) }
+
+// CloseIdleConnections closes the idle connections.
+func (t httpsOnly) CloseIdleConnections() { closeIdle(t.next) }
+
+func closeIdle(rt http.RoundTripper) {
+	if c, ok := rt.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
+// httpsOnly sends https URLs only, so that a client of DialTLS never sends a request in clear.
+type httpsOnly struct{ next http.RoundTripper }
+
+func (t httpsOnly) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme != "https" {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, fmt.Errorf("socket: a client of DialTLS sends https URLs only, not %q", r.URL.Scheme)
+	}
+	return t.next.RoundTrip(r)
 }
 
 // tokenTransport reads the token file at each request and sends it as a bearer token, over https only.
@@ -115,7 +163,8 @@ func (t tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // caReloader holds the client's CA certificates and reads their file again every reloadEvery, at the next dial.
 type caReloader struct {
-	file string
+	file  string
+	every time.Duration
 
 	mu   sync.Mutex
 	cur  *x509.CertPool
@@ -139,7 +188,7 @@ func (c *caReloader) load() error {
 
 func (c *caReloader) pool() *x509.CertPool {
 	c.mu.Lock()
-	stale := time.Since(c.read) >= reloadEvery
+	stale := time.Since(c.read) >= c.every
 	if stale {
 		c.read = time.Now() // one reader per interval
 	}
@@ -152,4 +201,42 @@ func (c *caReloader) pool() *x509.CertPool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.cur
+}
+
+// pairReloader holds the client's certificate and reads its files again every reloadEvery, at the next dial.
+type pairReloader struct {
+	certFile, keyFile string
+	every             time.Duration
+
+	mu   sync.Mutex
+	cur  *tls.Certificate
+	read time.Time
+}
+
+func (p *pairReloader) load() error {
+	pair, err := tls.LoadX509KeyPair(p.certFile, p.keyFile)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.cur, p.read = &pair, time.Now()
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *pairReloader) get() *tls.Certificate {
+	p.mu.Lock()
+	stale := time.Since(p.read) >= p.every
+	if stale {
+		p.read = time.Now()
+	}
+	p.mu.Unlock()
+	if stale {
+		if err := p.load(); err != nil {
+			slog.Warn("client certificate not reloaded; the old one is kept", "error", err)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cur
 }
