@@ -28,6 +28,7 @@ use (
 	./source/file
 	./store
 	./store/dynamodb
+	./store/postgres
 	./tools
 	./transport
 	./transport/nats
@@ -79,6 +80,8 @@ replace github.com/truvity/atoom/source/file v0.12.0 => ./source/file
 replace github.com/truvity/atoom/store v0.12.0 => ./store
 
 replace github.com/truvity/atoom/store/dynamodb v0.12.0 => ./store/dynamodb
+
+replace github.com/truvity/atoom/store/postgres v0.12.0 => ./store/postgres
 
 replace github.com/truvity/atoom/transport v0.12.0 => ./transport
 
