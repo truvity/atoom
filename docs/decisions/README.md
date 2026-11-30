@@ -36,7 +36,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0024](0024-the-rotation-ring-of-the-token-block.md) | The rotation ring of the token block: slots, states and a ring item on the store port | 2026-11-25 |
 | [0025](0025-generic-blob-transport-and-index.md) | Generic blob, transport and index contracts: the host declares its pointers, its payload and its columns | 2026-11-25 |
 | [0026](0026-one-yubikey-driver-over-direct-usb.md) | One YubiKey driver, over direct USB, with the policy declared by the host | 2026-11-26 |
-| [0029](0029-the-postgres-store-driver.md) | The PostgreSQL store driver: its tables, its guard, its change log and its connection (proposed) | 2026-11-30 |
+| [0029](0029-the-postgres-store-driver.md) | The PostgreSQL store driver: its tables, its guard, its change log and its connection | 2026-11-30 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
