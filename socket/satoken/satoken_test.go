@@ -95,7 +95,8 @@ func TestAGoodTokenOfEitherAlgorithmVerifies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", kid, err)
 		}
-		want := satoken.Identity{ //nolint:gosec // test claims, no credentialIssuer: e.iss.URL, Namespace: "ns1", ServiceAccount: "writer", ServiceAccountUID: "sa-uid-writer",
+		want := satoken.Identity{ //nolint:gosec // test claims, no credential
+			Issuer: e.iss.URL, Namespace: "ns1", ServiceAccount: "writer", ServiceAccountUID: "sa-uid-writer",
 			Pod: "writer-pod", PodUID: "pod-uid-writer", Node: "node-1", NodeUID: "node-uid-1", TokenID: "jti-ns1-writer",
 			Expiry: time.Unix(e.clock.Now().Add(time.Hour).Unix(), 0)}
 		if id != want {
