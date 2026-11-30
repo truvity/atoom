@@ -118,9 +118,10 @@ func (*CapabilitiesRequest) Descriptor() ([]byte, []int) {
 // unimplemented) is taken to offer every optional call, as the drivers did before this call existed.
 type CapabilitiesResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Store         string                 `protobuf:"bytes,1,opt,name=store,proto3" json:"store,omitempty"`                                                 // the engine behind the driver: "memory", "rqlite" or "dynamodb"
+	Store         string                 `protobuf:"bytes,1,opt,name=store,proto3" json:"store,omitempty"`                                                 // the engine behind the driver: "memory", "rqlite", "dynamodb" or "postgres"
 	TailLog       bool                   `protobuf:"varint,2,opt,name=tail_log,json=tailLog,proto3" json:"tail_log,omitempty"`                             // true when the driver keeps the change log: TailLog is served, a put or delete with log set is accepted, and a query names a log head and epoch
 	Durability    Durability             `protobuf:"varint,3,opt,name=durability,proto3,enum=atoom.store.v1alpha1.Durability" json:"durability,omitempty"` // what an acknowledged write survives (records 0012 and 0017); unset for a driver that declares none
+	Counter       bool                   `protobuf:"varint,4,opt,name=counter,proto3" json:"counter,omitempty"`                                            // true when the driver serves Add, each as one conditional write; false: Add answers unimplemented
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -176,6 +177,13 @@ func (x *CapabilitiesResponse) GetDurability() Durability {
 	return Durability_DURABILITY_UNSPECIFIED
 }
 
+func (x *CapabilitiesResponse) GetCounter() bool {
+	if x != nil {
+		return x.Counter
+	}
+	return false
+}
+
 // DriverItem is an item as a driver keeps it; the driver never knows what a kind means.
 type DriverItem struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -184,6 +192,7 @@ type DriverItem struct {
 	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`                          // the bytes the consumer gave
 	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // set by the consumer, never by the engine
 	Indexes       []*v1alpha1.IndexEntry `protobuf:"bytes,5,rep,name=indexes,proto3" json:"indexes,omitempty"`                      // the declared indexes
+	Counter       int64                  `protobuf:"varint,6,opt,name=counter,proto3" json:"counter,omitempty"`                     // the counter Add keeps beside the value; 0 for an item no Add changed since it was put
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -251,6 +260,13 @@ func (x *DriverItem) GetIndexes() []*v1alpha1.IndexEntry {
 		return x.Indexes
 	}
 	return nil
+}
+
+func (x *DriverItem) GetCounter() int64 {
+	if x != nil {
+		return x.Counter
+	}
+	return 0
 }
 
 // ItemGetRequest reads one item by key.
@@ -963,18 +979,142 @@ func (x *TailLogResponse) GetDeleted() bool {
 	return false
 }
 
+// AddRequest adds delta to the counter of a key, an integer the driver keeps beside the item's value (docs/store-port.md
+// "Counters"). The driver applies it in one conditional write: it never reads the counter and then writes it back.
+type AddRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`                              // the key
+	Delta         int64                  `protobuf:"varint,2,opt,name=delta,proto3" json:"delta,omitempty"`                         // what to add: 1 or more
+	Ceiling       int64                  `protobuf:"varint,3,opt,name=ceiling,proto3" json:"ceiling,omitempty"`                     // the most the counter may hold after the add: 0 or more
+	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // the expiry of an item the add makes (unset: none); a live item keeps its own
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddRequest) Reset() {
+	*x = AddRequest{}
+	mi := &file_atoom_store_v1alpha1_item_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddRequest) ProtoMessage() {}
+
+func (x *AddRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_store_v1alpha1_item_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddRequest.ProtoReflect.Descriptor instead.
+func (*AddRequest) Descriptor() ([]byte, []int) {
+	return file_atoom_store_v1alpha1_item_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *AddRequest) GetKey() []byte {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *AddRequest) GetDelta() int64 {
+	if x != nil {
+		return x.Delta
+	}
+	return 0
+}
+
+func (x *AddRequest) GetCeiling() int64 {
+	if x != nil {
+		return x.Ceiling
+	}
+	return 0
+}
+
+func (x *AddRequest) GetExpiresAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return nil
+}
+
+// AddResponse is the counter after the add.
+type AddResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Counter       int64                  `protobuf:"varint,1,opt,name=counter,proto3" json:"counter,omitempty"` // the counter after the add
+	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // the item's version after the add
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AddResponse) Reset() {
+	*x = AddResponse{}
+	mi := &file_atoom_store_v1alpha1_item_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AddResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AddResponse) ProtoMessage() {}
+
+func (x *AddResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_store_v1alpha1_item_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AddResponse.ProtoReflect.Descriptor instead.
+func (*AddResponse) Descriptor() ([]byte, []int) {
+	return file_atoom_store_v1alpha1_item_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *AddResponse) GetCounter() int64 {
+	if x != nil {
+		return x.Counter
+	}
+	return 0
+}
+
+func (x *AddResponse) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 var File_atoom_store_v1alpha1_item_proto protoreflect.FileDescriptor
 
 const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\n" +
 	"\x1fatoom/store/v1alpha1/item.proto\x12\x14atoom.store.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"atoom/common/v1alpha1/common.proto\"\x15\n" +
-	"\x13CapabilitiesRequest\"\x89\x01\n" +
+	"\x13CapabilitiesRequest\"\xa3\x01\n" +
 	"\x14CapabilitiesResponse\x12\x14\n" +
 	"\x05store\x18\x01 \x01(\tR\x05store\x12\x19\n" +
 	"\btail_log\x18\x02 \x01(\bR\atailLog\x12@\n" +
 	"\n" +
 	"durability\x18\x03 \x01(\x0e2 .atoom.store.v1alpha1.DurabilityR\n" +
-	"durability\"\xc6\x01\n" +
+	"durability\x12\x18\n" +
+	"\acounter\x18\x04 \x01(\bR\acounter\"\xe0\x01\n" +
 	"\n" +
 	"DriverItem\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\x18\n" +
@@ -982,7 +1122,8 @@ const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\x05value\x18\x03 \x01(\fR\x05value\x129\n" +
 	"\n" +
 	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12;\n" +
-	"\aindexes\x18\x05 \x03(\v2!.atoom.common.v1alpha1.IndexEntryR\aindexes\"F\n" +
+	"\aindexes\x18\x05 \x03(\v2!.atoom.common.v1alpha1.IndexEntryR\aindexes\x12\x18\n" +
+	"\acounter\x18\x06 \x01(\x03R\acounter\"F\n" +
 	"\x0eItemGetRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\"\n" +
 	"\flinearizable\x18\x02 \x01(\bR\flinearizable\"G\n" +
@@ -1032,18 +1173,29 @@ const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\fR\x03key\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x18\n" +
-	"\adeleted\x18\x04 \x01(\bR\adeleted*U\n" +
+	"\adeleted\x18\x04 \x01(\bR\adeleted\"\x89\x01\n" +
+	"\n" +
+	"AddRequest\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\fR\x03key\x12\x14\n" +
+	"\x05delta\x18\x02 \x01(\x03R\x05delta\x12\x18\n" +
+	"\aceiling\x18\x03 \x01(\x03R\aceiling\x129\n" +
+	"\n" +
+	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"A\n" +
+	"\vAddResponse\x12\x18\n" +
+	"\acounter\x18\x01 \x01(\x03R\acounter\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion*U\n" +
 	"\n" +
 	"Durability\x12\x1a\n" +
 	"\x16DURABILITY_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11DURABILITY_STRICT\x10\x01\x12\x14\n" +
-	"\x10DURABILITY_LOSSY\x10\x022\xcf\x03\n" +
+	"\x10DURABILITY_LOSSY\x10\x022\x9b\x04\n" +
 	"\vItemService\x12e\n" +
 	"\fCapabilities\x12).atoom.store.v1alpha1.CapabilitiesRequest\x1a*.atoom.store.v1alpha1.CapabilitiesResponse\x12R\n" +
 	"\x03Get\x12$.atoom.store.v1alpha1.ItemGetRequest\x1a%.atoom.store.v1alpha1.ItemGetResponse\x12P\n" +
 	"\x05Query\x12\".atoom.store.v1alpha1.QueryRequest\x1a#.atoom.store.v1alpha1.QueryResponse\x12Y\n" +
 	"\bTransact\x12%.atoom.store.v1alpha1.TransactRequest\x1a&.atoom.store.v1alpha1.TransactResponse\x12X\n" +
-	"\aTailLog\x12$.atoom.store.v1alpha1.TailLogRequest\x1a%.atoom.store.v1alpha1.TailLogResponse0\x01B\xde\x01\n" +
+	"\aTailLog\x12$.atoom.store.v1alpha1.TailLogRequest\x1a%.atoom.store.v1alpha1.TailLogResponse0\x01\x12J\n" +
+	"\x03Add\x12 .atoom.store.v1alpha1.AddRequest\x1a!.atoom.store.v1alpha1.AddResponseB\xde\x01\n" +
 	"\x18com.atoom.store.v1alpha1B\tItemProtoP\x01ZEgithub.com/truvity/atoom/store/gen/atoom/store/v1alpha1;storev1alpha1\xa2\x02\x03ASX\xaa\x02\x14Atoom.Store.V1alpha1\xca\x02\x14Atoom\\Store\\V1alpha1\xe2\x02 Atoom\\Store\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Store::V1alpha1b\x06proto3"
 
 var (
@@ -1059,7 +1211,7 @@ func file_atoom_store_v1alpha1_item_proto_rawDescGZIP() []byte {
 }
 
 var file_atoom_store_v1alpha1_item_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_atoom_store_v1alpha1_item_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_atoom_store_v1alpha1_item_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_atoom_store_v1alpha1_item_proto_goTypes = []any{
 	(Durability)(0),               // 0: atoom.store.v1alpha1.Durability
 	(*CapabilitiesRequest)(nil),   // 1: atoom.store.v1alpha1.CapabilitiesRequest
@@ -1076,36 +1228,41 @@ var file_atoom_store_v1alpha1_item_proto_goTypes = []any{
 	(*TransactResponse)(nil),      // 12: atoom.store.v1alpha1.TransactResponse
 	(*TailLogRequest)(nil),        // 13: atoom.store.v1alpha1.TailLogRequest
 	(*TailLogResponse)(nil),       // 14: atoom.store.v1alpha1.TailLogResponse
-	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(*v1alpha1.IndexEntry)(nil),   // 16: atoom.common.v1alpha1.IndexEntry
+	(*AddRequest)(nil),            // 15: atoom.store.v1alpha1.AddRequest
+	(*AddResponse)(nil),           // 16: atoom.store.v1alpha1.AddResponse
+	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
+	(*v1alpha1.IndexEntry)(nil),   // 18: atoom.common.v1alpha1.IndexEntry
 }
 var file_atoom_store_v1alpha1_item_proto_depIdxs = []int32{
 	0,  // 0: atoom.store.v1alpha1.CapabilitiesResponse.durability:type_name -> atoom.store.v1alpha1.Durability
-	15, // 1: atoom.store.v1alpha1.DriverItem.expires_at:type_name -> google.protobuf.Timestamp
-	16, // 2: atoom.store.v1alpha1.DriverItem.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
+	17, // 1: atoom.store.v1alpha1.DriverItem.expires_at:type_name -> google.protobuf.Timestamp
+	18, // 2: atoom.store.v1alpha1.DriverItem.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
 	3,  // 3: atoom.store.v1alpha1.ItemGetResponse.item:type_name -> atoom.store.v1alpha1.DriverItem
 	3,  // 4: atoom.store.v1alpha1.QueryResponse.items:type_name -> atoom.store.v1alpha1.DriverItem
 	9,  // 5: atoom.store.v1alpha1.TransactRequest.conditions:type_name -> atoom.store.v1alpha1.Condition
 	10, // 6: atoom.store.v1alpha1.TransactRequest.puts:type_name -> atoom.store.v1alpha1.Put
 	11, // 7: atoom.store.v1alpha1.TransactRequest.deletes:type_name -> atoom.store.v1alpha1.Delete
-	15, // 8: atoom.store.v1alpha1.Put.expires_at:type_name -> google.protobuf.Timestamp
-	16, // 9: atoom.store.v1alpha1.Put.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
+	17, // 8: atoom.store.v1alpha1.Put.expires_at:type_name -> google.protobuf.Timestamp
+	18, // 9: atoom.store.v1alpha1.Put.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
 	3,  // 10: atoom.store.v1alpha1.TransactResponse.items:type_name -> atoom.store.v1alpha1.DriverItem
-	1,  // 11: atoom.store.v1alpha1.ItemService.Capabilities:input_type -> atoom.store.v1alpha1.CapabilitiesRequest
-	4,  // 12: atoom.store.v1alpha1.ItemService.Get:input_type -> atoom.store.v1alpha1.ItemGetRequest
-	6,  // 13: atoom.store.v1alpha1.ItemService.Query:input_type -> atoom.store.v1alpha1.QueryRequest
-	8,  // 14: atoom.store.v1alpha1.ItemService.Transact:input_type -> atoom.store.v1alpha1.TransactRequest
-	13, // 15: atoom.store.v1alpha1.ItemService.TailLog:input_type -> atoom.store.v1alpha1.TailLogRequest
-	2,  // 16: atoom.store.v1alpha1.ItemService.Capabilities:output_type -> atoom.store.v1alpha1.CapabilitiesResponse
-	5,  // 17: atoom.store.v1alpha1.ItemService.Get:output_type -> atoom.store.v1alpha1.ItemGetResponse
-	7,  // 18: atoom.store.v1alpha1.ItemService.Query:output_type -> atoom.store.v1alpha1.QueryResponse
-	12, // 19: atoom.store.v1alpha1.ItemService.Transact:output_type -> atoom.store.v1alpha1.TransactResponse
-	14, // 20: atoom.store.v1alpha1.ItemService.TailLog:output_type -> atoom.store.v1alpha1.TailLogResponse
-	16, // [16:21] is the sub-list for method output_type
-	11, // [11:16] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	17, // 11: atoom.store.v1alpha1.AddRequest.expires_at:type_name -> google.protobuf.Timestamp
+	1,  // 12: atoom.store.v1alpha1.ItemService.Capabilities:input_type -> atoom.store.v1alpha1.CapabilitiesRequest
+	4,  // 13: atoom.store.v1alpha1.ItemService.Get:input_type -> atoom.store.v1alpha1.ItemGetRequest
+	6,  // 14: atoom.store.v1alpha1.ItemService.Query:input_type -> atoom.store.v1alpha1.QueryRequest
+	8,  // 15: atoom.store.v1alpha1.ItemService.Transact:input_type -> atoom.store.v1alpha1.TransactRequest
+	13, // 16: atoom.store.v1alpha1.ItemService.TailLog:input_type -> atoom.store.v1alpha1.TailLogRequest
+	15, // 17: atoom.store.v1alpha1.ItemService.Add:input_type -> atoom.store.v1alpha1.AddRequest
+	2,  // 18: atoom.store.v1alpha1.ItemService.Capabilities:output_type -> atoom.store.v1alpha1.CapabilitiesResponse
+	5,  // 19: atoom.store.v1alpha1.ItemService.Get:output_type -> atoom.store.v1alpha1.ItemGetResponse
+	7,  // 20: atoom.store.v1alpha1.ItemService.Query:output_type -> atoom.store.v1alpha1.QueryResponse
+	12, // 21: atoom.store.v1alpha1.ItemService.Transact:output_type -> atoom.store.v1alpha1.TransactResponse
+	14, // 22: atoom.store.v1alpha1.ItemService.TailLog:output_type -> atoom.store.v1alpha1.TailLogResponse
+	16, // 23: atoom.store.v1alpha1.ItemService.Add:output_type -> atoom.store.v1alpha1.AddResponse
+	18, // [18:24] is the sub-list for method output_type
+	12, // [12:18] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_atoom_store_v1alpha1_item_proto_init() }
@@ -1123,7 +1280,7 @@ func file_atoom_store_v1alpha1_item_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_store_v1alpha1_item_proto_rawDesc), len(file_atoom_store_v1alpha1_item_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -7,13 +7,14 @@ package atoom.store.v1alpha1;
 import "google/protobuf/timestamp.proto";
 import "atoom/common/v1alpha1/common.proto";
 
-// ItemService is served by the item drivers: rqlite, memory and dynamodb.
+// ItemService is served by the item drivers: rqlite, memory, dynamodb and postgres.
 service ItemService {
   rpc Capabilities(CapabilitiesRequest) returns (CapabilitiesResponse); // what the driver offers: the optional calls it declares (docs/store-port.md "Capabilities")
   rpc Get(ItemGetRequest) returns (ItemGetResponse);                // key -> item; not_found if absent or expired
   rpc Query(QueryRequest) returns (QueryResponse);                  // items by key prefix, or by index entry, paged
   rpc Transact(TransactRequest) returns (TransactResponse);         // conditions, puts and deletes, all or none
   rpc TailLog(TailLogRequest) returns (stream TailLogResponse);     // the change log from a sequence
+  rpc Add(AddRequest) returns (AddResponse);                        // optional: adds to the counter of a key in one conditional write (Capabilities.counter)
 }
 
 // CapabilitiesRequest asks what the driver offers.
@@ -23,9 +24,10 @@ message CapabilitiesRequest {}
 // here, so that a caller and the conformance kit know without trying (plan R4). A driver that does not serve Capabilities (it answers
 // unimplemented) is taken to offer every optional call, as the drivers did before this call existed.
 message CapabilitiesResponse {
-  string store = 1;     // the engine behind the driver: "memory", "rqlite" or "dynamodb"
+  string store = 1;     // the engine behind the driver: "memory", "rqlite", "dynamodb" or "postgres"
   bool tail_log = 2;    // true when the driver keeps the change log: TailLog is served, a put or delete with log set is accepted, and a query names a log head and epoch
   Durability durability = 3;  // what an acknowledged write survives (records 0012 and 0017); unset for a driver that declares none
+  bool counter = 4;     // true when the driver serves Add, each as one conditional write; false: Add answers unimplemented
 }
 
 // Durability is what an acknowledged write survives (record 0012). A consumer refuses a binding that is weaker than its data needs.
@@ -42,6 +44,7 @@ message DriverItem {
   bytes value = 3;                                        // the bytes the consumer gave
   google.protobuf.Timestamp expires_at = 4;               // set by the consumer, never by the engine
   repeated atoom.common.v1alpha1.IndexEntry indexes = 5;    // the declared indexes
+  int64 counter = 6;                                      // the counter Add keeps beside the value; 0 for an item no Add changed since it was put
 }
 
 // ItemGetRequest reads one item by key.
@@ -130,4 +133,19 @@ message TailLogResponse {
   bytes key = 2;         // the key that changed
   uint64 version = 3;    // its version after the change
   bool deleted = 4;      // true when the change was a delete
+}
+
+// AddRequest adds delta to the counter of a key, an integer the driver keeps beside the item's value (docs/store-port.md
+// "Counters"). The driver applies it in one conditional write: it never reads the counter and then writes it back.
+message AddRequest {
+  bytes key = 1;                                          // the key
+  int64 delta = 2;                                        // what to add: 1 or more
+  int64 ceiling = 3;                                      // the most the counter may hold after the add: 0 or more
+  google.protobuf.Timestamp expires_at = 4;               // the expiry of an item the add makes (unset: none); a live item keeps its own
+}
+
+// AddResponse is the counter after the add.
+message AddResponse {
+  int64 counter = 1;   // the counter after the add
+  uint64 version = 2;  // the item's version after the add
 }

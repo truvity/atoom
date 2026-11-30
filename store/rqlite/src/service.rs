@@ -12,9 +12,9 @@ use anyhow::{Context, bail};
 use atoom_common::refusal;
 use atoom_store::atoom::common::v1alpha1::IndexEntry;
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, CapabilitiesResponse, DriverItem, Durability, ItemGetRequest,
-    ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse, TailLogRequest,
-    TailLogResponse, TransactRequest, TransactResponse,
+    AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, DriverItem, Durability,
+    ItemGetRequest, ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse,
+    TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
 };
 use atoom_store_conformance::rules::{self, now_ms};
 use connectrpc::error::ErrorCode;
@@ -377,6 +377,15 @@ impl ItemService for Driver {
             items: written,
             ..TransactResponse::default()
         })
+    }
+
+    /// Not served yet (`counter: false` in `Capabilities`): a counter is never a read and then a compare-and-set.
+    async fn add(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, AddRequest>,
+    ) -> ServiceResult<AddResponse> {
+        Err(refusal::new(ErrorCode::Unimplemented, "counter", ""))
     }
 
     async fn tail_log(

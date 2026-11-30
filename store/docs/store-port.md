@@ -2,7 +2,7 @@
 
 `atoom.store.v1alpha1.ItemService`: a store of **items**. An item is a key, a version, bytes, an optional expiry and the index entries its writer computed. A driver sees items and nothing else; it never knows what the bytes mean. The contract is [item.proto](../proto/atoom/store/v1alpha1/item.proto); this page is its rules in prose, and the conformance kit ([README](../conformance/README.md), [the suite](../conformance/docs/suite.md)) holds every driver to them.
 
-The port has five calls:
+The port has six calls:
 
 | Call | What it does |
 | --- | --- |
@@ -11,6 +11,7 @@ The port has five calls:
 | `Query` | items by key prefix, or by index entry, in key order, paged |
 | `Transact` | conditions, puts and deletes, all or none |
 | `TailLog` | the change log from a sequence, as a stream; optional (see Capabilities) |
+| `Add` | adds to the counter of a key in one conditional write, up to a ceiling; optional (see Capabilities and [Counters](#counters)) |
 
 ## The contract
 
@@ -27,6 +28,7 @@ The port has five calls:
 
 - `store`: the name of the engine (`memory`, `rqlite`, `dynamodb`, `postgres`);
 - `tail_log`: whether the driver keeps the change log;
+- `counter`: whether the driver serves `Add`, each add as one conditional write ([Counters](#counters));
 - `durability` ([records 0012](../../docs/decisions/0012-store-durability.md) and [0017](../../docs/decisions/0017-the-memory-store-is-lossy.md)): what an acknowledged write survives. `DURABILITY_STRICT`: it survives a crash and a failover. `DURABILITY_LOSSY`: a failover or a restart can lose it. Unset (`DURABILITY_UNSPECIFIED`): the driver declares none, which is a driver from before the field. `store/dynamodb`, `store/postgres` and `store/rqlite` declare `strict`, `store/memory` declares `lossy`. A consumer refuses a binding that is weaker than its data needs, and one that declares nothing where its data needs a durability.
 
 The kit holds a driver to a value of the record, and the conformance run of this repository to the value in the table of drivers below; it cannot crash an engine behind a socket, so a driver's own test does (the rqlite driver kills `rqlited` and finds every acknowledged write after the restart, with the kit's `durability_before_crash` and `durability_after_restart`).
@@ -39,6 +41,8 @@ A driver with `tail_log: false`:
 - refuses a put or a delete that asks for a log row (`log: true`) with `unimplemented`, reason `log`, field `puts[i].log` or `deletes[i].log`, and writes nothing, so that no change is lost silently;
 - names no log head and no epoch in `QueryResponse` (both 0).
 
+A driver with `counter: false` answers `Add` with `unimplemented` and writes nothing. It never serves the call by a read and then a compare-and-set in its place: a caller that needs a counter refuses such a binding, it does not get a slower one.
+
 A driver that does not serve `Capabilities` (it answers `unimplemented`) is taken to offer every call. Drivers may also be stricter than the contract in the size of a `Transact` (`store/dynamodb` takes 100 writes, not 256) and say so in their documentation.
 
 ## Time to live
@@ -46,6 +50,22 @@ A driver that does not serve `Capabilities` (it answers `unimplemented`) is take
 - **An item past its `expires_at` is absent** to a read, a listing and a condition, whatever the engine still holds. A put over it, not yet freed by a sweep, continues from its version, so a version never goes back.
 - **A sweeper frees the space** of expired items (rqlite's leader runs one; DynamoDB does it with its time to live). The sweep only frees space; correctness comes from the read-time check. An item with no expiry is never swept.
 - **The consumer sets every timestamp**, never the engine. A driver's clock only compares with `expires_at` and picks what to sweep. This matters for a replicated engine: a replica that computed its own `now` would disagree with the others.
+
+## Counters
+
+`Add(key, delta, ceiling, expires_at)` serves a counter that many callers change at once, such as the counter of a limit check ([record 0028](../../docs/decisions/0028-the-state-block-and-its-registry-of-kinds.md), "Counters for the limit check"): one call per check, with the sum and the comparison made by the driver, because a read followed by a compare-and-set is too slow on a hot item (27 to 88 a second on three-node rqlite, against an aim of about 100).
+
+- **The counter is a signed 64-bit integer the driver keeps beside the item's value**, under the same key. The driver keeps a number and never knows what it counts. `DriverItem.counter` shows it on `Get` and `Query`.
+- **One conditional write.** The driver adds `delta` to the counter only if the sum is at most `ceiling`, in one write of the engine (an `UPDATE ... WHERE`, DynamoDB's `UpdateItem` with a condition), and answers the counter after the add and the item's version. A sum that would pass the ceiling is refused with `resource_exhausted` and the reason `ceiling`, and nothing is written. Concurrent adds never pass the ceiling and never lose a unit.
+- **`delta` is 1 or more and `ceiling` 0 or more**; anything else is `invalid_argument` with the reason `counter` and the field path `delta` or `ceiling`. A counter only grows: there is no refund, and a caller that needs no ceiling passes the largest value.
+- **An add to a live item changes the counter and the version**, and keeps the value, the index entries and the expiry. The version grows by one, as at any change.
+- **An absent or expired item starts from 0**: the add makes an item with an empty value, no index entry, `delta` in its counter and `expires_at` as its expiry (none when unset). Over an expired item not yet freed by a sweep the version continues, as for a put (see [Time to live](#time-to-live)).
+- **`expires_at` is read only when the add makes the item.** A later add keeps the expiry the item has, whatever it passes, so an add stays one write of the counter and the version (a driver that keeps the expiry beside each index entry, as `store/dynamodb` does, would otherwise rewrite them). A counter of a period gives every add the end of the period; a caller that must change the expiry puts the item again, which starts the counter at 0.
+- **A put replaces the item, its counter included**: after a put the counter is 0.
+- **An add writes no change-log row.** A watcher does not see a counter change; a reader reads the counter when it needs it.
+- **Durability is the driver's**: an acknowledged add survives what an acknowledged put survives (`durability`). The kit's `durability_before_crash` and `durability_after_restart` hold a driver's crash test to its counter too.
+
+The exact shape was chosen in the pull request of the port call, to be settled against sluis's first caller of the limit check (record 0028, Q7 A).
 
 ## The change log
 
@@ -69,17 +89,20 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | `aborted` | `version` | a failed condition, with `conditions[i]` |
 | `failed_precondition` | `sequence_expired` | a sequence or an epoch the log does not hold (`from_sequence`) |
 | `unimplemented` | `log` | a put or a delete asks for a log row of a driver that keeps no change log (`puts[i].log`, `deletes[i].log`) |
+| `invalid_argument` | `counter` | an `Add` with a `delta` below 1 or a `ceiling` below 0 (`delta`, `ceiling`) |
+| `resource_exhausted` | `ceiling` | an `Add` whose sum would pass its ceiling (`ceiling`); nothing is written |
+| `unimplemented` | | `Add` on a driver that declares `counter: false` |
 | `unavailable` | `engine` | the engine is down or cannot answer at the asked level; the message is the reason only, never the engine's text |
 
 ## Drivers
 
-| Driver | Engine | Durability | Where it fits |
-| --- | --- | --- | --- |
-| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | a board or a local installation, one node or a cluster |
-| [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | tests, and a consumer that needs no backend |
-| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | AWS, serverless; a Go library that links into a Lambda function; no change log |
-| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
-| `store/valkey` | Valkey | strict on one node with the append-only file synced on every write; lossy with asynchronous replication | session records and other temporary data (planned, step B10) |
+| Driver | Engine | Durability | Counter (`Add`) | Where it fits |
+| --- | --- | --- | --- | --- |
+| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | not yet | a board or a local installation, one node or a cluster |
+| [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | yes | tests, and a consumer that needs no backend |
+| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | not yet | AWS, serverless; a Go library that links into a Lambda function; no change log |
+| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | not yet | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
+| `store/valkey` | Valkey | strict on one node with the append-only file synced on every write; lossy with asynchronous replication | | session records and other temporary data (planned, step B10) |
 
 ## The call context
 

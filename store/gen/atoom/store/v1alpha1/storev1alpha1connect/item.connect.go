@@ -47,6 +47,8 @@ const (
 	ItemServiceTransactProcedure = "/atoom.store.v1alpha1.ItemService/Transact"
 	// ItemServiceTailLogProcedure is the fully-qualified name of the ItemService's TailLog RPC.
 	ItemServiceTailLogProcedure = "/atoom.store.v1alpha1.ItemService/TailLog"
+	// ItemServiceAddProcedure is the fully-qualified name of the ItemService's Add RPC.
+	ItemServiceAddProcedure = "/atoom.store.v1alpha1.ItemService/Add"
 )
 
 // ItemServiceClient is a client for the atoom.store.v1alpha1.ItemService service.
@@ -56,6 +58,7 @@ type ItemServiceClient interface {
 	Query(context.Context, *connect.Request[v1alpha1.QueryRequest]) (*connect.Response[v1alpha1.QueryResponse], error)
 	Transact(context.Context, *connect.Request[v1alpha1.TransactRequest]) (*connect.Response[v1alpha1.TransactResponse], error)
 	TailLog(context.Context, *connect.Request[v1alpha1.TailLogRequest]) (*connect.ServerStreamForClient[v1alpha1.TailLogResponse], error)
+	Add(context.Context, *connect.Request[v1alpha1.AddRequest]) (*connect.Response[v1alpha1.AddResponse], error)
 }
 
 // NewItemServiceClient constructs a client for the atoom.store.v1alpha1.ItemService service. By
@@ -99,6 +102,12 @@ func NewItemServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(itemServiceMethods.ByName("TailLog")),
 			connect.WithClientOptions(opts...),
 		),
+		add: connect.NewClient[v1alpha1.AddRequest, v1alpha1.AddResponse](
+			httpClient,
+			baseURL+ItemServiceAddProcedure,
+			connect.WithSchema(itemServiceMethods.ByName("Add")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -109,6 +118,7 @@ type itemServiceClient struct {
 	query        *connect.Client[v1alpha1.QueryRequest, v1alpha1.QueryResponse]
 	transact     *connect.Client[v1alpha1.TransactRequest, v1alpha1.TransactResponse]
 	tailLog      *connect.Client[v1alpha1.TailLogRequest, v1alpha1.TailLogResponse]
+	add          *connect.Client[v1alpha1.AddRequest, v1alpha1.AddResponse]
 }
 
 // Capabilities calls atoom.store.v1alpha1.ItemService.Capabilities.
@@ -136,6 +146,11 @@ func (c *itemServiceClient) TailLog(ctx context.Context, req *connect.Request[v1
 	return c.tailLog.CallServerStream(ctx, req)
 }
 
+// Add calls atoom.store.v1alpha1.ItemService.Add.
+func (c *itemServiceClient) Add(ctx context.Context, req *connect.Request[v1alpha1.AddRequest]) (*connect.Response[v1alpha1.AddResponse], error) {
+	return c.add.CallUnary(ctx, req)
+}
+
 // ItemServiceHandler is an implementation of the atoom.store.v1alpha1.ItemService service.
 type ItemServiceHandler interface {
 	Capabilities(context.Context, *connect.Request[v1alpha1.CapabilitiesRequest]) (*connect.Response[v1alpha1.CapabilitiesResponse], error)
@@ -143,6 +158,7 @@ type ItemServiceHandler interface {
 	Query(context.Context, *connect.Request[v1alpha1.QueryRequest]) (*connect.Response[v1alpha1.QueryResponse], error)
 	Transact(context.Context, *connect.Request[v1alpha1.TransactRequest]) (*connect.Response[v1alpha1.TransactResponse], error)
 	TailLog(context.Context, *connect.Request[v1alpha1.TailLogRequest], *connect.ServerStream[v1alpha1.TailLogResponse]) error
+	Add(context.Context, *connect.Request[v1alpha1.AddRequest]) (*connect.Response[v1alpha1.AddResponse], error)
 }
 
 // NewItemServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -182,6 +198,12 @@ func NewItemServiceHandler(svc ItemServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(itemServiceMethods.ByName("TailLog")),
 		connect.WithHandlerOptions(opts...),
 	)
+	itemServiceAddHandler := connect.NewUnaryHandler(
+		ItemServiceAddProcedure,
+		svc.Add,
+		connect.WithSchema(itemServiceMethods.ByName("Add")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/atoom.store.v1alpha1.ItemService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case ItemServiceCapabilitiesProcedure:
@@ -194,6 +216,8 @@ func NewItemServiceHandler(svc ItemServiceHandler, opts ...connect.HandlerOption
 			itemServiceTransactHandler.ServeHTTP(w, r)
 		case ItemServiceTailLogProcedure:
 			itemServiceTailLogHandler.ServeHTTP(w, r)
+		case ItemServiceAddProcedure:
+			itemServiceAddHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -221,4 +245,8 @@ func (UnimplementedItemServiceHandler) Transact(context.Context, *connect.Reques
 
 func (UnimplementedItemServiceHandler) TailLog(context.Context, *connect.Request[v1alpha1.TailLogRequest], *connect.ServerStream[v1alpha1.TailLogResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("atoom.store.v1alpha1.ItemService.TailLog is not implemented"))
+}
+
+func (UnimplementedItemServiceHandler) Add(context.Context, *connect.Request[v1alpha1.AddRequest]) (*connect.Response[v1alpha1.AddResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.store.v1alpha1.ItemService.Add is not implemented"))
 }
