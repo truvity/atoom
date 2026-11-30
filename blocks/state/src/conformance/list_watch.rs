@@ -13,9 +13,9 @@ use std::time::Duration;
 use anyhow::{Context, bail, ensure};
 use atoom_socket::{Client, Transport};
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, CapabilitiesResponse, ItemGetRequest, ItemGetResponse, ItemService,
-    ItemServiceClient, ItemServiceExt, QueryRequest, QueryResponse, TailLogRequest,
-    TailLogResponse, TransactRequest, TransactResponse,
+    AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, ItemGetRequest,
+    ItemGetResponse, ItemService, ItemServiceClient, ItemServiceExt, QueryRequest, QueryResponse,
+    TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
 };
 use connectrpc::error::ErrorCode;
 use connectrpc::{
@@ -565,6 +565,20 @@ impl ItemService for Rig {
         Response::ok(
             self.inner
                 .transact(request.to_owned_message())
+                .await?
+                .into_owned(),
+        )
+    }
+
+    async fn add(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, AddRequest>,
+    ) -> ServiceResult<AddResponse> {
+        self.down()?;
+        Response::ok(
+            self.inner
+                .add(request.to_owned_message())
                 .await?
                 .into_owned(),
         )
