@@ -1,6 +1,6 @@
 # socket
 
-Connect over a UNIX socket, behind a guard: dial a socket, and serve a router (Rust) or a handler (Go) on one so that only the allowed callers get through. The host plumbing of atoom's thin mains, of the conformance kits and of tests.
+Connect over a UNIX socket, behind a guard: dial a socket, and serve a router (Rust) or a handler (Go) on one so that only the allowed callers get through. In Go, also over the network: TCP with TLS and a workload's verified identity. The host plumbing of atoom's thin mains, of the conformance kits and of tests.
 
 | | |
 | --- | --- |
@@ -12,11 +12,14 @@ Connect over a UNIX socket, behind a guard: dial a socket, and serve a router (R
 | `socket.Serve(ctx, cfg, path, handler)` (Go) | the same for an `http.Handler`; its signature is the `Host.Serve` of the key and store drivers |
 | `socket.InProcess(path, handler)` (Go) | an `http.Client` of a handler **in the same process**, over an in-memory transport (HTTP/2), and the function that stops it: what a Go host links a driver or a block with ([in process](docs/in-process.md)) |
 | `socket.Client(path)` (Go) | an `http.Client` of a server on a UNIX socket, HTTP/2 without TLS, for a generated client |
+| `socket.ServeTLS(ctx, cfg, path, handler)` (Go) | the **network listener** ([record 0027](../docs/decisions/0027-a-network-listener-with-tls-and-workload-identity.md)): TCP with TLS 1.3, the server certificate reloaded from its files, the same handler behind the same guard, and an authenticator (`socket.Authenticator`) asked for every request before the message is decoded. The caller is a `socket.Caller` (`socket.CallerFromContext`) and the host's rule is `socket.AllowCaller`, the only `Allow` it takes ([socket guard](../docs/socket-guard.md#the-network-listener-go)) |
+| `socket.DialTLS(cfg)` (Go) | an `http.Client` of the network listener: TLS 1.3, a CA file, a server name separate from the dialled address, and a token file read at each call and sent as `Authorization: Bearer` |
 | The guard | `ServerConfig::allow` (Rust) and `Config.Allow` (Go): `SameUid` (the default), the listed uids, or any uid. A caller outside the set is `permission_denied`, reason `caller`, before its message is decoded |
 | The host's rule | `Allow::check(rule)` (Rust), `socket.AllowFunc(rule)` (Go): the host's own decision from the whole peer and the procedure, asked for every call before its message is decoded; a refusal carries the reason the rule names. `ServerConfig::with_interceptor` (Rust) runs the host's interceptors for the admitted calls, before decoding. `ServerConfig::on_refused` (Rust) and `Config.OnRefused` (Go) are told of every refused call, for a host that audits its refusals ([socket guard](../docs/socket-guard.md#a-hosts-own-rule-and-the-observer-of-refusals)) |
 | The restart back-off | `atoom_socket::restart` (Rust), `github.com/truvity/atoom/socket/restart` (Go): a program run by systemd sleeps 2, 4, 8, 16, 30 ... seconds before it exits with a failure, by the count of failures in a row kept in a file the unit names ([restart back-off](docs/restart.md)) |
 | The group and the mode | `socket_gid` and `mode` (Rust), `GID` and `Mode` (Go): set on the socket before it has its final name |
 | The peer | `atoom_socket::peer(ctx.extensions())` (Rust), `socket.PeerFromContext(ctx)` (Go): uid, gid and pid of the caller, for a handler that needs to know who called |
+| The caller (Go) | `socket.CallerFromContext(ctx)`: a `Caller` of kind `CallerUnix` (the peer) on the UNIX socket, or `CallerWorkload` (the verified workload, `sa:<namespace>/<name>`) on the network listener. `socket.AllowCaller(rule)` is one rule for both listeners |
 | The call | `atoom_socket::call` (Rust): the deadline and the correlation id of the call being served, read by `serve` and sent by every client of `dial` on the calls a handler makes; `call::scope(Call::new().with_correlation(id).with_timeout(d), fut)` states them for code that is not a handler. In Go `serve` wraps the handler with `call.Inherit` (module `common`, package `call`), and `call.ClientOptions()` puts the id on a generated client ([the call context](../docs/call-context.md)). With the feature `testing`, `atoom_socket::testing::Recorder` is a server that records what each call carried, for the test of a client |
 | Flags | with the Rust feature `cli`, `atoom_socket::cli::GuardArgs` (`--allow-uid`, `--allow-any-uid`, `--socket-gid`, `--socket-mode`) and the `version` command; in Go `socket.Flags` registers the same four on a `flag.FlagSet` |
 

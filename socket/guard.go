@@ -22,15 +22,17 @@ const (
 	listedUIDs
 	anyUID
 	hostRule
+	callerRule
 )
 
 // Allow says who may call a socket. The file mode of the socket is the first wall and this is the second: a process that can open the
 // socket is still refused (permission_denied, reason "caller") unless its uid is admitted. The zero value admits the uid this process
 // runs as, which is what the default mode 0600 allowed already, except that root is refused too.
 type Allow struct {
-	kind  allowKind
-	uids  []uint32
-	admit func(p Peer, procedure string) (refuse string)
+	kind        allowKind
+	uids        []uint32
+	admit       func(p Peer, procedure string) (refuse string)
+	admitCaller func(c Caller, procedure string) (refuse string)
 }
 
 // AllowSameUID admits the uid this process runs as, and no other.
@@ -55,7 +57,8 @@ func AllowFunc(admit func(p Peer, procedure string) (refuse string)) Allow {
 }
 
 // Admits reports whether a caller with this uid is admitted by a process that runs as own. A rule of [AllowFunc] is asked with a peer
-// that carries only the uid and an empty procedure; the server asks it with the whole peer.
+// that carries only the uid and an empty procedure, and a rule of [AllowCaller] with a Caller of kind CallerUnix around that peer; the
+// server asks them with the whole peer.
 func (a Allow) Admits(uid, own uint32) bool {
 	return a.decide(Peer{UID: uid}, own, "") == ""
 }
@@ -73,6 +76,11 @@ func (a Allow) decide(p Peer, own uint32, procedure string) string {
 			return reason
 		}
 		ok = true
+	case callerRule:
+		if reason := a.admitCaller(Caller{Kind: CallerUnix, Peer: p}, procedure); reason != "" {
+			return reason
+		}
+		ok = true
 	default:
 		ok = p.UID == own
 	}
@@ -82,14 +90,22 @@ func (a Allow) decide(p Peer, own uint32, procedure string) string {
 	return ReasonCaller
 }
 
-// Refused is a call the guard refused, as Config.OnRefused is told of it: the reason, the peer the kernel reported (Known is false
-// when the credentials could not be read) and the procedure, which is whatever the caller sent and not a name the host can trust.
-// Never a byte of the message.
+// Refused is a call the guard refused, as Config.OnRefused (or TLSConfig.OnRefused) is told of it: the reason, the peer the kernel
+// reported (Known is false when the credentials could not be read; on the network listener Known says whether the authenticator
+// verified the caller) and the procedure, which is whatever the caller sent and not a name the host can trust. Never a byte of the
+// message.
+//
+// Caller is the caller in the shape of [CallerFromContext]: on the UNIX socket of kind CallerUnix with the peer; on the network listener
+// of kind CallerWorkload with the remote address, and with the workload only when the authenticator verified one (a refusal by the
+// host's rule), so that a claim that did not verify is never handed on as an identity. Detail is the authenticator's fixed word when it
+// refused ("missing", "signature", "expired", "keys", ...), and empty otherwise; the client is told only the reason.
 type Refused struct {
 	Reason    string
 	Peer      Peer
 	Known     bool
 	Procedure string
+	Caller    Caller
+	Detail    string
 }
 
 // guard is the check of one server: who is the caller, and is it admitted.
@@ -116,7 +132,7 @@ func (g guard) check(ctx context.Context, procedure string) *connect.Error {
 	// The path is what the caller sent, so it is not logged.
 	slog.Info("call refused", "reason", reason, "known", ok, "uid", p.UID, "pid", p.PID)
 	if g.onRefused != nil {
-		g.onRefused(Refused{Reason: reason, Peer: p, Known: ok, Procedure: procedure})
+		g.onRefused(Refused{Reason: reason, Peer: p, Known: ok, Procedure: procedure, Caller: Caller{Kind: CallerUnix, Peer: p}})
 	}
 	return refusal.New(connect.CodePermissionDenied, reason, "")
 }
