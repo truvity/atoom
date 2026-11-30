@@ -173,3 +173,38 @@ async fn a_second_run_of_the_suite_finds_the_engine_clean() {
     let _ = stop.send(());
     server.await.unwrap().unwrap();
 }
+
+/// The two functions a driver's crash test runs around a crash, here with no crash between them (the memory driver is lossy
+/// and has none): what the first wrote and added, the second finds, the counter included, and removes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_crash_functions_find_the_items_and_the_counter_they_wrote() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("durable.sock");
+    let engine = MemoryEngine::new();
+    let (path, served) = (socket.clone(), engine.clone());
+    tokio::spawn(async move { served.serve(&path, std::future::pending()).await });
+    for _ in 0..100 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let survivors = atoom_store_conformance::durability_before_crash(atoom_socket::dial(&socket))
+        .await
+        .unwrap();
+    let counters: Vec<i64> = engine
+        .lock()
+        .items
+        .values()
+        .map(|r| r.counter)
+        .filter(|c| *c != 0)
+        .collect();
+    assert_eq!(counters, [15], "the adds before the crash made one counter");
+    atoom_store_conformance::durability_after_restart(atoom_socket::dial(&socket), &survivors)
+        .await
+        .unwrap();
+    assert!(
+        engine.lock().items.is_empty(),
+        "the functions left items behind"
+    );
+}
