@@ -8,6 +8,7 @@ members = [
   "blob/fs",
   "blob/fsdir",
   "blob/fsreadonly",
+  "blocks/state",
   "blocks/token",
   "common",
   "destination",

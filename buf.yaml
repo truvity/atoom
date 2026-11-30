@@ -4,6 +4,7 @@ version: v2
 modules:
   - path: blob/proto
   - path: blocks/seal/proto
+  - path: blocks/state/proto
   - path: blocks/token/proto
   - path: common/proto
   - path: destination/proto
@@ -32,6 +33,9 @@ lint:
     # every consumer's code for no change on the wire.
     ENUM_VALUE_PREFIX:
       - source/proto/atoom/source/v1alpha1/source.proto
+      # The state block's Consistency, Layer and Verb keep the values of sluis's store contract (LINEARIZABLE, BUILT_IN, CREATE), from
+      # which they moved (record 0028); its new enums carry the prefix.
+      - blocks/state/proto/atoom/state/v1alpha1/state.proto
 # `just proto-breaking` compares with the last release; while the contracts are v1alpha1 they may break, and the PR carries the
 # `breaking:<library>` label (docs/archive/extraction-plan.md, section 8).
 breaking:
