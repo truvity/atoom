@@ -766,36 +766,45 @@ impl Suite {
     /// A version never goes back while the engine still holds the item: not across an expiry and
     /// a create over it, however often. (A delete, or a sweep that freed the row, starts the key
     /// again; the suite cannot make an engine sweep.) `attempt` is 0, or 1 on the one retry on DynamoDB Local
-    /// ([`retried_once_on_dynamodb_local`]); each attempt has a key of its own.
+    /// ([`retried_once_on_dynamodb_local`]); each attempt has keys of its own.
+    ///
+    /// No step writes an item that is already past its expiry: an expiring step gives an expiry a little ahead and the case
+    /// waits it out ([`soon`], [`wait_past`]), so an engine that sweeps in the background (DynamoDB Local, issue #14) has had
+    /// no time to free the row before the create over it. A sweep in that short window can still make such a create start
+    /// at 1 again, and nothing else can, so a run whose only fall is to 1 at a create over an expired item is run again under
+    /// a key of its own, [`SWEPT_RUNS`] runs at most ([`versions_grow`]). A driver that reuses versions without a sweep falls
+    /// on every run and fails; any other fall fails at once.
     async fn version_never_decreases(&self, attempt: u32) -> anyhow::Result<()> {
-        let k = self.key("aba", &format!("a{attempt}"));
-        let past = ms_to_ts(now_ms() - 10_000);
+        versions_grow(|run| self.versions_across_expiry(attempt, run)).await
+    }
+
+    /// One run of [`Self::version_never_decreases`]: created to expire, created over once expired, given an expiry by an
+    /// update, created over again once expired. The versions the four writes returned.
+    async fn versions_across_expiry(&self, attempt: u32, run: u32) -> anyhow::Result<Vec<u64>> {
+        let k = self.key("aba", &format!("a{attempt}-r{run}"));
         let future = ms_to_ts((now_ms() / 1000 + 3600) * 1000);
         let expiring = |t: &buffa_types::google::protobuf::Timestamp| Put {
             expires_at: t.clone().into(),
             ..put(&k, b"v")
         };
-        let mut seen = Vec::new();
-        // Created already expired, created over, expired by an update, created over again.
-        let steps = [
-            (vec![absent(&k)], expiring(&past)),
-            (vec![absent(&k)], expiring(&future)),
-            (vec![], expiring(&past)),
-            (vec![absent(&k)], expiring(&future)),
-        ];
-        for (conditions, p) in steps {
+        let write = |conditions: Vec<Condition>, p: Put| async move {
             let wrote = self.transact(conditions, vec![p], vec![]).await?;
-            seen.push(wrote.first().map_or(0, |i| i.version));
-        }
-        ensure!(
-            seen.windows(2).all(|w| w[0] < w[1]),
-            "the versions across expiry and create are {seen:?}, want them to grow"
-        );
+            anyhow::Ok(wrote.first().map_or(0, |i| i.version))
+        };
+        let mut seen = Vec::with_capacity(4);
+        let first = soon();
+        seen.push(write(vec![absent(&k)], expiring(&ms_to_ts(first))).await?);
+        wait_past(first).await;
+        seen.push(write(vec![absent(&k)], expiring(&future)).await?);
+        let second = soon();
+        seen.push(write(vec![], expiring(&ms_to_ts(second))).await?);
+        wait_past(second).await;
+        seen.push(write(vec![absent(&k)], expiring(&future)).await?);
         ensure!(
             self.get(&k, true).await?.version == seen[3],
             "the item does not hold the version its last write returned"
         );
-        Ok(())
+        Ok(seen)
     }
 
     async fn prefix_paging(&self) -> anyhow::Result<()> {
@@ -1598,6 +1607,89 @@ where
     }
 }
 
+/// How far past an expiry [`wait_past`] waits, for a driver whose clock is a little behind the kit's.
+const EXPIRY_MARGIN_MS: i64 = 250;
+
+/// An expiry a little ahead, in milliseconds since the epoch: one millisecond past the next whole second, so 1 to 2 seconds
+/// from now. An engine that frees space by whole seconds rounded up (DynamoDB's time to live) frees such an item only from the
+/// second after, so a write just after the expiry finds the row still held.
+fn soon() -> i64 {
+    (now_ms() / 1000 + 1) * 1000 + 1
+}
+
+/// Sleeps until `expiry_ms` (and [`EXPIRY_MARGIN_MS`]) has passed on the kit's clock.
+async fn wait_past(expiry_ms: i64) {
+    let left = expiry_ms + EXPIRY_MARGIN_MS - now_ms();
+    if let Ok(ms) = u64::try_from(left) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+}
+
+/// How many runs `version_never_decreases` makes when each one may have met a sweep.
+const SWEPT_RUNS: u32 = 3;
+
+/// The steps of a run of `version_never_decreases` that create over an item past its expiry: the only ones a sweep can
+/// start at 1 again.
+const OVER_EXPIRED: [usize; 2] = [1, 3];
+
+/// What one run of `version_never_decreases` shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Versions {
+    /// Every write gave a greater version than the one before.
+    Grow,
+    /// The only falls are to 1, at a create over an expired item: a sweep may have freed the row, or the driver reuses
+    /// versions. Another run tells them apart.
+    MaybeSwept,
+    /// A fall no sweep explains.
+    Fall,
+}
+
+fn judge_versions(seen: &[u64]) -> Versions {
+    if seen.first() != Some(&1) {
+        return Versions::Fall;
+    }
+    let mut swept = false;
+    for (i, w) in seen.windows(2).enumerate() {
+        if w[0] < w[1] {
+            continue;
+        }
+        if w[1] == 1 && OVER_EXPIRED.contains(&(i + 1)) {
+            swept = true;
+        } else {
+            return Versions::Fall;
+        }
+    }
+    if swept {
+        Versions::MaybeSwept
+    } else {
+        Versions::Grow
+    }
+}
+
+/// Runs `run` until one run shows the versions grow, [`SWEPT_RUNS`] times at most while each run may have met a sweep, and
+/// fails at once on a fall no sweep explains.
+async fn versions_grow<F, Fut>(run: F) -> anyhow::Result<()>
+where
+    F: Fn(u32) -> Fut,
+    Fut: Future<Output = anyhow::Result<Vec<u64>>>,
+{
+    let mut runs = Vec::new();
+    for n in 0..SWEPT_RUNS {
+        let seen = run(n).await?;
+        match judge_versions(&seen) {
+            Versions::Grow => return Ok(()),
+            Versions::Fall => {
+                bail!("the versions across expiry and create are {seen:?}, want them to grow")
+            }
+            Versions::MaybeSwept => runs.push(seen),
+        }
+    }
+    bail!(
+        "a create over an expired item started again at version 1 on each of {SWEPT_RUNS} runs ({runs:?}): the driver \
+         reuses the versions of an item it still holds"
+    )
+}
+
 /// Awaits a case under the suite's bound.
 pub(crate) async fn bounded(fut: impl Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
     tokio::time::timeout(Duration::from_secs(180), fut)
@@ -1609,7 +1701,60 @@ pub(crate) async fn bounded(fut: impl Future<Output = anyhow::Result<()>>) -> an
 mod tests {
     use std::cell::Cell;
 
-    use super::{retried_once, retries_on_dynamodb_local};
+    use super::{
+        SWEPT_RUNS, Versions, judge_versions, retried_once, retries_on_dynamodb_local,
+        versions_grow,
+    };
+
+    #[test]
+    fn a_fall_is_judged_by_where_it_happens() {
+        assert_eq!(judge_versions(&[1, 2, 3, 4]), Versions::Grow);
+        // A sweep before the second or the fourth write: the create over the expired item starts at 1.
+        assert_eq!(judge_versions(&[1, 1, 2, 3]), Versions::MaybeSwept);
+        assert_eq!(judge_versions(&[1, 2, 3, 1]), Versions::MaybeSwept);
+        // A driver that reuses versions shows the same on every run.
+        assert_eq!(judge_versions(&[1, 1, 2, 1]), Versions::MaybeSwept);
+        // The update of a live item, a fall to anything but 1, a repeat, a first write that is not 1: no sweep explains them.
+        assert_eq!(judge_versions(&[1, 2, 1, 2]), Versions::Fall);
+        assert_eq!(judge_versions(&[1, 2, 3, 2]), Versions::Fall);
+        assert_eq!(judge_versions(&[1, 2, 3, 3]), Versions::Fall);
+        assert_eq!(judge_versions(&[2, 3, 4, 5]), Versions::Fall);
+        assert_eq!(judge_versions(&[]), Versions::Fall);
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_reuses_versions_fails_and_a_sweep_once_does_not() {
+        let calls = Cell::new(0);
+        let r = versions_grow(|_| {
+            calls.set(calls.get() + 1);
+            async { Ok(vec![1, 1, 2, 1]) }
+        })
+        .await;
+        assert!(r.is_err(), "a driver that reuses versions passed");
+        assert_eq!(calls.get(), SWEPT_RUNS);
+        let calls = Cell::new(0);
+        let r = versions_grow(|n| {
+            calls.set(calls.get() + 1);
+            async move {
+                Ok(if n == 0 {
+                    vec![1, 2, 3, 1]
+                } else {
+                    vec![1, 2, 3, 4]
+                })
+            }
+        })
+        .await;
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(calls.get(), 2);
+        let calls = Cell::new(0);
+        let r = versions_grow(|_| {
+            calls.set(calls.get() + 1);
+            async { Ok(vec![1, 2, 1, 2]) }
+        })
+        .await;
+        assert!(r.is_err(), "a fall at an update passed");
+        assert_eq!(calls.get(), 1, "a fall no sweep explains is not run again");
+    }
 
     #[test]
     fn only_the_two_cases_on_dynamodb_local_are_retried() {

@@ -42,6 +42,10 @@ Libraries that changed since v0.11.0:
 - **`key/usbccid`**: `Claim` of an interface that the same `Device` holds already returns the new `ErrAlreadyClaimed` without asking the kernel, and the claim stays. A second `ccid.Open` on a Port that a Reader holds is refused with it and leaves the Port alone.
 - The devbox Go is 1.27.4 (was 1.27.3), the release of the `toolchain` line of `go.work` and every `go.mod`, which already named go1.27.4; it fixes GO-2026-6859 in the standard library (`net/http`), which `govulncheck` reported against the devbox Go whenever the go command did not switch toolchains (`GOTOOLCHAIN=local`, or no download). The release build took go1.27.4 from go.dev already; no module changes.
 
+### Fixed
+
+- **The store kit's `version_never_decreases` no longer flakes on an engine that sweeps in the background** (issue [#14](https://github.com/truvity/atoom/issues/14), DynamoDB Local on arm64). No step writes an item already past its expiry: an expiring step gives an expiry 1 to 2 seconds ahead and the case waits it out, so the row is still held when the create over it runs. A run whose only fall is to version 1 at a create over an expired item may still have met a sweep and is made again under a key of its own, three runs at most; a driver that reuses versions without a sweep starts at 1 on every run and fails, and any other fall fails at once. A run of the case now waits 3 to 5 seconds for the two expiries. The one retry on DynamoDB Local (D9 C) stays.
+
 ## 0.11.0 - 2026-11-26
 
 One version for the whole repository: every library is tagged 0.11.0, changed or not.
