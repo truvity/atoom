@@ -10,7 +10,7 @@ use connectrpc::ConnectError;
 use connectrpc::error::ErrorCode;
 // The generated oneof of `Condition.expect` lives in the package's `__buffa::oneof` module.
 use atoom_store::atoom::store::v1alpha1::__buffa::oneof::condition::Expect;
-use atoom_store::atoom::store::v1alpha1::TransactRequest;
+use atoom_store::atoom::store::v1alpha1::{AddRequest, TransactRequest};
 
 /// The most items one page of `Query` holds (docs/store-port.md).
 pub const MAX_PAGE: usize = 500;
@@ -186,6 +186,35 @@ pub fn check_transact(req: &TransactRequest) -> Result<Vec<Expected>, ConnectErr
     Ok(expected)
 }
 
+/// Checks an `Add` request as an engine would before it touches the data, and returns the most the counter may hold before
+/// the add: `ceiling - delta`. A counter above it is refused with [`ceiling_refusal`]; below 0, every add is. With `delta` at
+/// least 1 and `ceiling` at least 0 the subtraction cannot overflow, and a counter at most that bound plus `delta` cannot either.
+///
+/// # Errors
+///
+/// `invalid_argument` with `address` for a bad key, and with `counter` for a `delta` below 1 or a `ceiling` below 0 (the field
+/// path names which).
+pub fn check_add(req: &AddRequest) -> Result<i64, ConnectError> {
+    check_key(&req.key, "key")?;
+    if req.delta < 1 {
+        return Err(refusal::new(ErrorCode::InvalidArgument, "counter", "delta"));
+    }
+    if req.ceiling < 0 {
+        return Err(refusal::new(
+            ErrorCode::InvalidArgument,
+            "counter",
+            "ceiling",
+        ));
+    }
+    Ok(req.ceiling - req.delta)
+}
+
+/// The refusal of an `Add` whose sum would pass its ceiling: `resource_exhausted` with the reason `ceiling`. Nothing is written.
+#[must_use]
+pub fn ceiling_refusal() -> ConnectError {
+    refusal::new(ErrorCode::ResourceExhausted, "ceiling", "ceiling")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +238,31 @@ mod tests {
     fn timestamps_round_trip_at_a_millisecond() {
         for ms in [0, 1, 999, 1000, 1_700_000_123_456, -1_500] {
             assert_eq!(ts_to_ms(&ms_to_ts(ms)), ms);
+        }
+    }
+
+    #[test]
+    fn an_add_is_bounded_before_the_data_is_touched() {
+        let add = |key: &[u8], delta, ceiling| AddRequest {
+            key: key.to_vec(),
+            delta,
+            ceiling,
+            ..AddRequest::default()
+        };
+        assert_eq!(check_add(&add(b"k", 1, 10)).unwrap(), 9);
+        assert_eq!(check_add(&add(b"k", 3, 0)).unwrap(), -3);
+        assert_eq!(check_add(&add(b"k", i64::MAX, 0)).unwrap(), -i64::MAX);
+        assert_eq!(check_add(&add(b"k", 1, i64::MAX)).unwrap(), i64::MAX - 1);
+        for (req, path) in [
+            (add(b"a b", 1, 1), "key"),
+            (add(b"k", 0, 1), "delta"),
+            (add(b"k", -1, 1), "delta"),
+            (add(b"k", 1, -1), "ceiling"),
+        ] {
+            let e = check_add(&req).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidArgument);
+            let r = refusal::detail(&e).unwrap();
+            assert_eq!(r.field_path, path);
         }
     }
 

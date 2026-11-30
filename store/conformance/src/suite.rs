@@ -14,14 +14,14 @@ use atoom_socket::{Client, Transport};
 use atoom_store::atoom::common::v1alpha1::IndexEntry;
 use atoom_store::atoom::store::v1alpha1::__buffa::oneof::condition::Expect;
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, CapabilitiesResponse, Condition, Delete, DriverItem, Durability,
-    ItemGetRequest, ItemServiceClient, Put, QueryRequest, TailLogRequest, TailLogResponse,
-    TransactRequest,
+    AddRequest, CapabilitiesRequest, CapabilitiesResponse, Condition, Delete, DriverItem,
+    Durability, ItemGetRequest, ItemServiceClient, Put, QueryRequest, TailLogRequest,
+    TailLogResponse, TransactRequest,
 };
 use connectrpc::ConnectError;
 use connectrpc::error::ErrorCode;
 
-use crate::rules::{MAX_PAGE, ms_to_ts, now_ms};
+use crate::rules::{self, MAX_PAGE, ms_to_ts, now_ms};
 use crate::{Case, run_case, skip_case};
 
 type Rpc = ItemServiceClient<Transport>;
@@ -122,6 +122,22 @@ pub async fn item_suite_expecting(client: Client, expect: Claims) -> Vec<Case> {
         )
         .await,
     );
+    if caps.as_ref().is_none_or(|c| c.counter) {
+        cases.push(run_case("counter_add_and_ceiling", s.counter_add_and_ceiling()).await);
+        cases.push(run_case("counter_concurrent_adds", s.counter_concurrent_adds()).await);
+        cases.push(run_case("counter_expiry", s.counter_expiry()).await);
+    } else {
+        let no_counter = "the driver does not declare the counter (capabilities.counter is false)";
+        for name in [
+            "counter_add_and_ceiling",
+            "counter_concurrent_adds",
+            "counter_expiry",
+        ] {
+            cases.push(skip_case(name, no_counter));
+        }
+        // What a driver without the counter owes instead: it says no, and never adds by a read and a compare-and-set.
+        cases.push(run_case("no_counter_is_refused", s.no_counter_is_refused()).await);
+    }
     // What the cases wrote is removed; a failure to do so is a failed case of its own, so a driver
     // that cannot delete does not pass.
     cases.push(run_case("cleanup", s.cleanup()).await);
@@ -178,7 +194,14 @@ async fn durability_case(caps: Option<&CapabilitiesResponse>, expect: Option<Dur
 pub struct Survivors {
     base: String,
     items: Vec<DriverItem>,
+    /// The counter the adds before the crash left, as the last add answered it (key, counter, version); `None` for a driver
+    /// that does not serve `Add`.
+    counter: Option<(Vec<u8>, i64, u64)>,
 }
+
+/// How many adds [`durability_before_crash`] makes to its counter, and how much each adds.
+const SURVIVING_ADDS: i64 = 5;
+const SURVIVING_DELTA: i64 = 3;
 
 /// How many items [`durability_before_crash`] writes.
 const SURVIVORS: usize = 20;
@@ -210,9 +233,33 @@ pub async fn durability_before_crash(client: Client) -> anyhow::Result<Survivors
             ..DriverItem::default()
         });
     }
+    // The counter: a driver that serves `Add` keeps every acknowledged add across the crash.
+    let counter = if s.capabilities().await?.is_none_or(|c| c.counter) {
+        let k = s.key("durability", "counter");
+        let mut last = (0, 0);
+        for _ in 0..SURVIVING_ADDS {
+            last = s
+                .add(&k, SURVIVING_DELTA, i64::MAX, None)
+                .await
+                .context("an add before the crash")?;
+        }
+        ensure!(
+            last == (
+                SURVIVING_ADDS * SURVIVING_DELTA,
+                SURVIVING_ADDS.unsigned_abs()
+            ),
+            "the adds before the crash were acknowledged as counter {} at version {}",
+            last.0,
+            last.1
+        );
+        Some((k, last.0, last.1))
+    } else {
+        None
+    };
     Ok(Survivors {
         base: s.base,
         items,
+        counter,
     })
 }
 
@@ -239,7 +286,20 @@ pub async fn durability_after_restart(client: Client, survivors: &Survivors) -> 
             got.version
         );
     }
-    let deletes = survivors.items.iter().map(|i| del(&i.key)).collect();
+    let mut deletes: Vec<Delete> = survivors.items.iter().map(|i| del(&i.key)).collect();
+    if let Some((key, counter, version)) = &survivors.counter {
+        let got = s
+            .get(key, true)
+            .await
+            .context("the counter, added to before the crash, after the restart")?;
+        ensure!(
+            got.counter == *counter && got.version == *version,
+            "the counter came back as {} at version {} after the restart, want {counter} at version {version}",
+            got.counter,
+            got.version
+        );
+        deletes.push(del(key));
+    }
     s.transact(vec![], vec![], deletes)
         .await
         .context("removing what durability_before_crash wrote")?;
@@ -302,6 +362,28 @@ impl Suite {
             .await?
             .into_owned();
         Ok(r.items)
+    }
+
+    /// `Add`: the counter and the version it answers.
+    async fn add(
+        &self,
+        key: &[u8],
+        delta: i64,
+        ceiling: i64,
+        expires_ms: Option<i64>,
+    ) -> Result<(i64, u64), ConnectError> {
+        let r = self
+            .rpc()
+            .add(AddRequest {
+                key: key.to_vec(),
+                delta,
+                ceiling,
+                expires_at: expires_ms.map(ms_to_ts).into(),
+                ..AddRequest::default()
+            })
+            .await?
+            .into_owned();
+        Ok((r.counter, r.version))
     }
 
     async fn query(
@@ -1239,6 +1321,266 @@ impl Suite {
         ensure!(
             matches!(tail.tick(&mine, SILENT).await, Tick::Silent),
             "a transaction left a row nobody asked for"
+        );
+        Ok(())
+    }
+
+    /// `Add` adds to the counter of a key and answers it with the version; a sum that would pass the ceiling is refused
+    /// (`resource_exhausted/ceiling`) and writes nothing; a bad request is refused before anything is read. The counter sits
+    /// beside the value: an add keeps the value and the indexes of an item, a put starts the counter again at 0, and a read
+    /// and a listing show it.
+    async fn counter_add_and_ceiling(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-add", "c");
+        ensure!(
+            self.add(&k, 3, 10, None).await? == (3, 1),
+            "the first add of 3 to an absent key does not answer counter 3 at version 1"
+        );
+        ensure!(
+            self.add(&k, 7, 10, None).await? == (10, 2),
+            "an add up to the ceiling does not answer counter 10 at version 2"
+        );
+        let over = self.add(&k, 1, 10, None).await;
+        expect_refusal(
+            over,
+            ErrorCode::ResourceExhausted,
+            "ceiling",
+            Some("ceiling"),
+        )?;
+        let got = self.get(&k, true).await?;
+        ensure!(
+            got.counter == 10 && got.version == 2 && got.value.is_empty(),
+            "a refused add changed the counter (counter {} at version {})",
+            got.counter,
+            got.version
+        );
+        ensure!(
+            self.add(&k, 1, 11, None).await? == (11, 3),
+            "an add under a higher ceiling does not answer counter 11 at version 3"
+        );
+        // A first add that passes the ceiling makes nothing.
+        let none = self.key("counter-add", "over");
+        expect_refusal(
+            self.add(&none, 5, 4, None).await,
+            ErrorCode::ResourceExhausted,
+            "ceiling",
+            Some("ceiling"),
+        )?;
+        ensure!(
+            is_absent(self.get(&none, true).await),
+            "a refused first add made the item"
+        );
+        // A bad request.
+        for (delta, ceiling, path) in [(0, 10, "delta"), (-1, 10, "delta"), (1, -1, "ceiling")] {
+            expect_refusal(
+                self.add(&k, delta, ceiling, None).await,
+                ErrorCode::InvalidArgument,
+                "counter",
+                Some(path),
+            )?;
+        }
+        expect_refusal(
+            self.add(b"a b", 1, 10, None).await,
+            ErrorCode::InvalidArgument,
+            "address",
+            Some("key"),
+        )?;
+        ensure!(
+            self.get(&k, true).await?.version == 3,
+            "a refused request changed the counter"
+        );
+        // Beside a value.
+        let item = self.key("counter-add", "item");
+        self.transact(
+            vec![absent(&item)],
+            vec![Put {
+                indexes: vec![index("owner", b"o")],
+                ..put(&item, b"value")
+            }],
+            vec![],
+        )
+        .await?;
+        ensure!(
+            self.add(&item, 2, 5, None).await? == (2, 2),
+            "an add to an item that a put made does not answer counter 2 at version 2"
+        );
+        let got = self.get(&item, true).await?;
+        ensure!(
+            got.value == b"value" && got.counter == 2 && got.indexes.len() == 1,
+            "an add did not keep the value and the indexes of the item"
+        );
+        let (by_index, _) = self
+            .query(
+                &self.key("counter-add", ""),
+                Some(("owner", b"o")),
+                0,
+                Vec::new(),
+            )
+            .await?;
+        ensure!(
+            by_index.len() == 1 && by_index[0].key == item && by_index[0].counter == 2,
+            "a listing by index does not show the item with its counter"
+        );
+        let listed = self.query_all(&self.key("counter-add", ""), 0).await?;
+        let counters: Vec<_> = listed.iter().map(|i| i.counter).collect();
+        ensure!(
+            counters == vec![11, 2],
+            "a listing shows the counters {counters:?}, want [11, 2]"
+        );
+        let put_over = self
+            .transact(
+                vec![at_version(&item, 2)],
+                vec![put(&item, b"again")],
+                vec![],
+            )
+            .await?;
+        ensure!(
+            put_over.first().map(|i| (i.version, i.counter)) == Some((3, 0)),
+            "a put over a counter does not start it again at 0 at the next version"
+        );
+        ensure!(
+            self.get(&item, true).await?.counter == 0,
+            "the counter is not 0 after a put"
+        );
+        Ok(())
+    }
+
+    /// Many callers add at once to one counter, more than its ceiling admits: every unit up to the ceiling is answered to
+    /// exactly one add (none is lost, none is counted twice), every add past it is refused with `ceiling`, the counter ends at
+    /// the ceiling and never passes it, and each admitted add has a version of its own.
+    async fn counter_concurrent_adds(&self) -> anyhow::Result<()> {
+        const WRITERS: i64 = 8;
+        const EACH: i64 = 10;
+        const CEILING: i64 = 50;
+        let key = self.key("counter-race", "c");
+        let k = key.as_slice();
+        let runs = futures::future::join_all((0..WRITERS).map(|_| async move {
+            let mut admitted = Vec::new();
+            let mut refused = 0i64;
+            for _ in 0..EACH {
+                match self.add(k, 1, CEILING, None).await {
+                    Ok(answer) => admitted.push(answer),
+                    Err(e) => {
+                        expect_refusal(
+                            Err::<(), _>(e),
+                            ErrorCode::ResourceExhausted,
+                            "ceiling",
+                            Some("ceiling"),
+                        )?;
+                        refused += 1;
+                    }
+                }
+            }
+            anyhow::Ok((admitted, refused))
+        }))
+        .await;
+        let (mut counters, mut versions, mut refused) = (Vec::new(), Vec::new(), 0);
+        for run in runs {
+            let (admitted, r) = run?;
+            refused += r;
+            for (c, v) in admitted {
+                counters.push(c);
+                versions.push(v);
+            }
+        }
+        counters.sort_unstable();
+        versions.sort_unstable();
+        ensure!(
+            counters == (1..=CEILING).collect::<Vec<_>>(),
+            "the admitted adds answered {} counters, not each of 1 to {CEILING} once: {counters:?}",
+            counters.len()
+        );
+        ensure!(
+            versions == (1..=CEILING.unsigned_abs()).collect::<Vec<_>>(),
+            "the admitted adds did not each get a version of their own: {versions:?}"
+        );
+        ensure!(
+            refused == WRITERS * EACH - CEILING,
+            "{refused} adds were refused, want {}",
+            WRITERS * EACH - CEILING
+        );
+        let got = self.get(k, true).await?;
+        ensure!(
+            got.counter == CEILING && got.version == CEILING.unsigned_abs(),
+            "the counter ended at {} (version {}), want {CEILING}",
+            got.counter,
+            got.version
+        );
+        Ok(())
+    }
+
+    /// A counter past its expiry is absent: a read does not find it, and the next add starts it again from 0, whatever it
+    /// held, under its own ceiling. The add that makes a counter gives it its expiry; a later add keeps it, whatever it
+    /// passes.
+    async fn counter_expiry(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-ttl", "c");
+        let expires = soon();
+        ensure!(
+            self.add(&k, 4, 10, Some(expires)).await? == (4, 1),
+            "the first add does not answer counter 4 at version 1"
+        );
+        let got = self.get(&k, true).await?;
+        ensure!(
+            got.expires_at.as_option().map(rules::ts_to_ms) == Some(expires),
+            "the counter does not hold the expiry its add gave"
+        );
+        wait_past(expires).await;
+        ensure!(
+            is_absent(self.get(&k, true).await),
+            "a counter past its expiry is readable"
+        );
+        // 4 + 2 would pass a ceiling of 2; from 0 it does not. The version continues over the expired item, or starts at 1
+        // where the engine has swept it.
+        let later = (now_ms() / 1000 + 3600) * 1000;
+        let (counter, version) = self.add(&k, 2, 2, Some(later)).await?;
+        ensure!(
+            counter == 2 && (version == 2 || version == 1),
+            "an add over an expired counter answered counter {counter} at version {version}, want 2 at version 2 (or 1 after a sweep)"
+        );
+        let got = self.get(&k, true).await?;
+        ensure!(
+            got.counter == 2 && got.expires_at.as_option().map(rules::ts_to_ms) == Some(later),
+            "the counter made again does not hold its add's counter and expiry"
+        );
+        // A later add keeps the expiry, with another one or with none.
+        for expiry in [Some(later + 60_000), None] {
+            self.add(&k, 1, 10, expiry).await?;
+            ensure!(
+                self.get(&k, true)
+                    .await?
+                    .expires_at
+                    .as_option()
+                    .map(rules::ts_to_ms)
+                    == Some(later),
+                "an add to a live counter changed its expiry"
+            );
+        }
+        // One made with no expiry has none, and a later add with one does not give it one.
+        let plain = self.key("counter-ttl", "plain");
+        self.add(&plain, 1, 10, None).await?;
+        self.add(&plain, 1, 10, Some(later)).await?;
+        let got = self.get(&plain, true).await?;
+        ensure!(
+            got.counter == 2 && got.expires_at.as_option().is_none(),
+            "an add to a counter with no expiry gave it one"
+        );
+        Ok(())
+    }
+
+    /// A driver that does not serve `Add` answers `unimplemented` and writes nothing: it does not count by a read and a
+    /// compare-and-set in its place.
+    async fn no_counter_is_refused(&self) -> anyhow::Result<()> {
+        let k = self.key("nocounter", "c");
+        match self.add(&k, 1, 10, None).await {
+            Err(e) => ensure!(
+                e.code == ErrorCode::Unimplemented,
+                "Add answered {:?}, want unimplemented",
+                e.code
+            ),
+            Ok(_) => bail!("Add was served by a driver that declares no counter"),
+        }
+        ensure!(
+            is_absent(self.get(&k, true).await),
+            "a refused add made the item"
         );
         Ok(())
     }

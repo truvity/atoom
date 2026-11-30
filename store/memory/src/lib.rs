@@ -18,9 +18,9 @@ use atoom_common::refusal;
 use atoom_socket::ServerConfig;
 use atoom_store::atoom::common::v1alpha1::IndexEntry;
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, CapabilitiesResponse, DriverItem, Durability, ItemGetRequest,
-    ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse, TailLogRequest,
-    TailLogResponse, TransactRequest, TransactResponse,
+    AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, DriverItem, Durability,
+    ItemGetRequest, ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse,
+    TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
 };
 use atoom_store_conformance::rules::{self, Expected, now_ms};
 use connectrpc::error::ErrorCode;
@@ -40,6 +40,8 @@ struct Row {
     logged: bool,
     /// Sorted by name and value, without repeats.
     indexes: Vec<(String, Vec<u8>)>,
+    /// The counter `Add` keeps beside the value: 0 when the item is put.
+    counter: i64,
 }
 
 impl Row {
@@ -62,6 +64,7 @@ impl Row {
                     ..IndexEntry::default()
                 })
                 .collect(),
+            counter: self.counter,
             ..DriverItem::default()
         }
     }
@@ -214,6 +217,8 @@ impl ItemService for MemoryEngine {
             tail_log: true,
             // Lossy (record 0017): a restart loses every write, so a consumer that requires strict refuses it.
             durability: Durability::DURABILITY_LOSSY.into(),
+            // Every add is one step under the one lock.
+            counter: true,
             ..CapabilitiesResponse::default()
         })
     }
@@ -337,6 +342,7 @@ impl ItemService for MemoryEngine {
                 expires_ms: p.expires_at.as_option().map(rules::ts_to_ms),
                 logged: p.log,
                 indexes,
+                counter: 0,
             };
             written.push(row.item(&p.key));
             st.items.insert(p.key.clone(), row);
@@ -347,6 +353,54 @@ impl ItemService for MemoryEngine {
         Response::ok(TransactResponse {
             items: written,
             ..TransactResponse::default()
+        })
+    }
+
+    async fn add(
+        &self,
+        _ctx: RequestContext,
+        request: ServiceRequest<'_, AddRequest>,
+    ) -> ServiceResult<AddResponse> {
+        let req = request.to_owned_message();
+        let most = rules::check_add(&req)?;
+        let expires_ms = req.expires_at.as_option().map(rules::ts_to_ms);
+        let now = now_ms();
+        let mut st = self.lock();
+        let (counter, version) = match st.items.get_mut(&req.key) {
+            // A live item keeps its value, its indexes, its expiry and whether it is logged; the counter and the version change.
+            Some(row) if row.live(now) => {
+                if row.counter > most {
+                    return Err(rules::ceiling_refusal());
+                }
+                row.counter += req.delta;
+                row.version += 1;
+                (row.counter, row.version)
+            }
+            // An absent or expired item: the counter starts from 0 on an empty item with the add's expiry, and over an expired
+            // one the version continues, as for a put.
+            held => {
+                if most < 0 {
+                    return Err(rules::ceiling_refusal());
+                }
+                let version = held.map_or(1, |r| r.version + 1);
+                st.items.insert(
+                    req.key.clone(),
+                    Row {
+                        version,
+                        value: Vec::new(),
+                        expires_ms,
+                        logged: false,
+                        indexes: Vec::new(),
+                        counter: req.delta,
+                    },
+                );
+                (req.delta, version)
+            }
+        };
+        Response::ok(AddResponse {
+            counter,
+            version,
+            ..AddResponse::default()
         })
     }
 

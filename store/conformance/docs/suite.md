@@ -6,7 +6,7 @@ The cases of `item_suite`, in the order they run. Each one speaks the contract a
 | --- | --- |
 | `capabilities` | the driver names its engine; one that does not serve the call is taken to offer every call |
 | `durability` | the driver declares a durability of [record 0012](../../../docs/decisions/0012-store-durability.md), `strict` or `lossy`, and the one the run expects (`--durability`); a driver that declares none (one from before the field) is skipped unless the run expects none, and a value the record does not name fails |
-| `durability_survives_restart` | always skipped here, with the reason: the kit cannot crash an engine behind a socket. A driver's own test runs `durability_before_crash`, crashes and restarts its engine, and runs `durability_after_restart`, which finds every acknowledged write at its version (the rqlite driver's test does) |
+| `durability_survives_restart` | always skipped here, with the reason: the kit cannot crash an engine behind a socket. A driver's own test runs `durability_before_crash`, crashes and restarts its engine, and runs `durability_after_restart`, which finds every acknowledged write at its version and, for a driver that serves `Add`, the counter that five acknowledged adds left, at its version (the rqlite driver's test does) |
 | `item_round_trip` | a put is read back with its bytes, version 1 and its index entries |
 | `create_if_absent_twice` | a conditional create succeeds once; the second is `aborted/version` |
 | `update_at_version_and_stale` | an update at the current version succeeds and raises the version; a stale one is refused |
@@ -26,9 +26,13 @@ The cases of `item_suite`, in the order they run. Each one speaks the contract a
 | `transact_logs_atomically` | the row of a change is written in the transaction of the change: a refused transaction leaves no row, one that holds leaves one row for each put and delete with `log` and nothing else |
 | `concurrent_takers_one_winner` | takers racing for one key with the same condition: one wins and the others are refused, at the creation and at each takeover, and the winner's version is the next one |
 | `no_log_is_refused` | for a driver that declares no change log: `TailLog` is unimplemented, a put or delete with a log row is `unimplemented/log` and writes nothing |
+| `counter_add_and_ceiling` | `Add` answers the counter and the version; a sum past the ceiling is `resource_exhausted/ceiling` and writes nothing, a first add included; a `delta` below 1 or a `ceiling` below 0 is `invalid_argument/counter`; an add keeps the value and the indexes of an item, a read and a listing show the counter, and a put over it starts it again at 0 |
+| `counter_concurrent_adds` | eight callers make ten adds of 1 each, at once, to one counter with a ceiling of 50: each of 1 to 50 is answered to exactly one add (no unit is lost or counted twice), with a version of its own, the other 30 are refused with `ceiling`, and the counter ends at 50 |
+| `counter_expiry` | a counter past its expiry is absent, and the next add starts it again from 0 under its own ceiling (the version continues, or starts at 1 where the engine swept the row); the add that makes a counter gives it its expiry, and a later add keeps it, whatever it passes |
+| `no_counter_is_refused` | for a driver that declares no counter: `Add` is `unimplemented` and writes nothing |
 | `cleanup` | what the suite wrote is removed, so a driver that cannot delete does not pass |
 
-A case that needs the change log (`log_order_and_from_sequence`, `sequence_expired`, `query_log_head`, `log_epoch`, `expired_delete_is_logged`, `transact_logs_atomically`) is **skipped** when `Capabilities` says `tail_log: false`, and the report says `SKIP` with the reason: the kit does not fail a driver for a call it did not declare and does not pass it for the call either. A run in which every case was skipped fails.
+A case that needs the change log (`log_order_and_from_sequence`, `sequence_expired`, `query_log_head`, `log_epoch`, `expired_delete_is_logged`, `transact_logs_atomically`) is **skipped** when `Capabilities` says `tail_log: false`, and a counter case (`counter_add_and_ceiling`, `counter_concurrent_adds`, `counter_expiry`) when it says `counter: false`, and the report says `SKIP` with the reason: the kit does not fail a driver for a call it did not declare and does not pass it for the call either. A run in which every case was skipped fails.
 
 ## What the suite fixes beyond the proto comments
 
@@ -39,6 +43,7 @@ These are the choices the contract left open. Every engine makes them, and a con
 - `Transact` applies conditions, then deletes, then puts. A key may be written or deleted once per request.
 - `TailLog` from 0 starts after the newest row at the time of the call; a sequence beyond the newest or below the oldest kept is `sequence_expired`.
 - A log has an epoch that a log made again does not keep.
+- `Add` adds to a counter kept beside the value, in one conditional write: a `delta` of 1 or more, a `ceiling` of 0 or more, `resource_exhausted/ceiling` past it; an absent or expired item starts from 0 with the call's expiry, and a live one keeps its own.
 
 ## What the suite cannot test
 
