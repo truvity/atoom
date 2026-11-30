@@ -13,6 +13,10 @@
 //     One stream at a time.
 //   - Ack acknowledges the messages to JetStream and waits for its answer. An id the driver does not hold is ignored.
 //
+// The host states the driver's role ([Options.Role]). The default, [RoleBoth], serves the three calls. A host that only consumes (a
+// writer) states [RoleReceive]: it names no subject to publish to and no emitter, and its Emit is refused with unimplemented and the
+// reason unsupported, as the port refuses a call that a server does not serve.
+//
 // JetStream delivers at least once: a message that is not acknowledged within the consumer's ack wait is delivered again. It is the
 // consumer that makes one of it, by the message's id (its dedup, docs/nats.md).
 //
@@ -61,23 +65,63 @@ const (
 	DefaultDuplicates = 2 * time.Minute
 )
 
+// Role is what the host uses the driver for: which calls it serves, and so which options it needs.
+type Role int
+
+const (
+	// RoleBoth serves Emit, Receive and Ack: the default (the zero value), for a host that emits, consumes or does both.
+	RoleBoth Role = iota
+	// RoleReceive serves Receive and Ack only, for a host that only consumes (a writer). It needs no subject and no emitter, and refuses
+	// Emit with unimplemented and the reason unsupported.
+	RoleReceive
+)
+
+// String is the name of the role, as the thin main's --role takes it.
+func (r Role) String() string {
+	switch r {
+	case RoleBoth:
+		return "both"
+	case RoleReceive:
+		return "receive"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseRole reads a role by its name (both or receive).
+func ParseRole(name string) (Role, error) {
+	switch name {
+	case "both":
+		return RoleBoth, nil
+	case "receive":
+		return RoleReceive, nil
+	default:
+		return 0, errors.Join(ErrOptions, errors.New("nats: the role is both or receive"))
+	}
+}
+
 // Options are what the driver needs.
 type Options struct {
 	// JetStream is the JetStream context over the host's connection. Required.
 	JetStream jetstream.JetStream
+	// Role is which calls the driver serves; the zero value is [RoleBoth].
+	Role Role
 	// Stream is the name of the stream of the log. Required.
 	Stream string
-	// Subject is the subject an emit publishes to; the stream must capture it. Required.
+	// Subject is the subject an emit publishes to; the stream must capture it. Required with [RoleBoth]. With [RoleReceive] the driver
+	// publishes nothing and the subject only says what a stream it makes captures: needed with Create, and otherwise not used.
 	Subject string
 	// Consumer is the name of the durable consumer that Receive pulls from. Required.
 	Consumer string
 	// Create makes the stream (file storage, the one subject, a duplicate window of [DefaultDuplicates]) and the durable consumer (explicit
 	// acknowledgement, from the first message, an ack wait of AckWait) when they are not there. Off, a missing stream or consumer is a
-	// failure of the backend: a deployment that makes them itself gives the driver no right to.
+	// failure of the backend: a deployment that makes them itself gives the driver no right to. With [RoleReceive] and no Subject, it
+	// makes the consumer only, and a missing stream is a failure of the backend.
 	Create bool
 	// AckWait is the ack wait of a consumer the driver makes; zero is [DefaultAckWait].
 	AckWait time.Duration
-	// Emitter is the emitter of every emit when Identify is nil: the host's name for itself. One of the two is required.
+	// Emitter is the emitter of every emit when Identify is nil: the host's name for itself. With [RoleBoth] one of the two is required;
+	// with [RoleReceive] neither may be set, since nothing is emitted.
 	Emitter string
 	// Identify names the caller of an emit from the context of the call; false refuses the emit with the reason caller. It overrides
 	// Emitter.
@@ -113,6 +157,7 @@ type held struct {
 type Service struct {
 	transportv1alpha1connect.UnimplementedTransportServiceHandler
 	js       jetstream.JetStream
+	role     Role
 	stream   string
 	subject  string
 	consumer string
@@ -135,12 +180,25 @@ var _ transportv1alpha1connect.TransportServiceHandler = (*Service)(nil)
 
 // New makes the service of the stream in opts. It makes no call: the stream is first reached by an emit or a receive.
 func New(opts Options) (*Service, error) {
-	switch {
-	case opts.JetStream == nil, opts.Stream == "", opts.Subject == "", opts.Consumer == "":
-		return nil, errors.Join(ErrOptions, errors.New("nats: Options.JetStream, Stream, Subject and Consumer are required"))
-	case opts.Identify == nil && (opts.Emitter == "" || len(opts.Emitter) > EmitterMax):
-		return nil, errors.Join(ErrOptions, errors.New("nats: Options.Emitter (1 to 255 bytes) or Options.Identify is required"))
-	case opts.MessageMax < 0, opts.WaitTime < 0, opts.AckWait < 0:
+	switch opts.Role {
+	case RoleBoth:
+		switch {
+		case opts.JetStream == nil, opts.Stream == "", opts.Subject == "", opts.Consumer == "":
+			return nil, errors.Join(ErrOptions, errors.New("nats: Options.JetStream, Stream, Subject and Consumer are required"))
+		case opts.Identify == nil && (opts.Emitter == "" || len(opts.Emitter) > EmitterMax):
+			return nil, errors.Join(ErrOptions, errors.New("nats: Options.Emitter (1 to 255 bytes) or Options.Identify is required"))
+		}
+	case RoleReceive:
+		switch {
+		case opts.JetStream == nil, opts.Stream == "", opts.Consumer == "":
+			return nil, errors.Join(ErrOptions, errors.New("nats: Options.JetStream, Stream and Consumer are required"))
+		case opts.Emitter != "" || opts.Identify != nil:
+			return nil, errors.Join(ErrOptions, errors.New("nats: a receive-only driver emits nothing: Options.Emitter and Identify must be unset"))
+		}
+	default:
+		return nil, errors.Join(ErrOptions, errors.New("nats: Options.Role is RoleBoth or RoleReceive"))
+	}
+	if opts.MessageMax < 0 || opts.WaitTime < 0 || opts.AckWait < 0 {
 		return nil, errors.Join(ErrOptions, errors.New("nats: a bound or a time is negative"))
 	}
 	identify := opts.Identify
@@ -160,7 +218,7 @@ func New(opts Options) (*Service, error) {
 	if ackWait == 0 {
 		ackWait = DefaultAckWait
 	}
-	return &Service{js: opts.JetStream, stream: opts.Stream, subject: opts.Subject, consumer: opts.Consumer, create: opts.Create,
+	return &Service{js: opts.JetStream, role: opts.Role, stream: opts.Stream, subject: opts.Subject, consumer: opts.Consumer, create: opts.Create,
 		ackWait: ackWait, identify: identify, max: maxMsg, wait: wait, logger: opts.Logger, byID: map[uint64]*held{}}, nil
 }
 
@@ -212,9 +270,10 @@ func (s *Service) engine(what string, err error) error {
 	return refusal.New(connect.CodeUnavailable, "engine", "")
 }
 
-// prepareStream makes the stream when the host asked for it and it is not there, once.
+// prepareStream makes the stream when the host asked for it and it is not there, once. A receive-only driver with no subject makes no
+// stream: it would not know what the stream captures.
 func (s *Service) prepareStream(ctx context.Context) error {
-	if !s.create || s.ready.Load() {
+	if !s.create || s.subject == "" || s.ready.Load() {
 		return nil
 	}
 	_, err := s.js.Stream(ctx, s.stream)
@@ -247,6 +306,9 @@ func (s *Service) pullConsumer(ctx context.Context) (jetstream.Consumer, error) 
 
 // Emit publishes one message and waits for JetStream to store it.
 func (s *Service) Emit(ctx context.Context, req *connect.Request[transportv1alpha1.EmitRequest]) (*connect.Response[transportv1alpha1.EmitResponse], error) {
+	if s.role == RoleReceive {
+		return nil, refusal.New(connect.CodeUnimplemented, "unsupported", "")
+	}
 	m := req.Msg.GetMessage()
 	switch {
 	case m == nil:

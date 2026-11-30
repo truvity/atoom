@@ -27,11 +27,23 @@ func TestUsage(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"nope"}, {"serve"}, {"serve", "--socket", "/x"}, base[:9], with("extra"), with("--socket-mode", "zz"),
 		with("--creds", "/a", "--token-file", "/b"), with("--emitter", strings.Repeat("e", 256)),
+		with("--role", "emit"), with("--role", "receive", "--emitter", "placeholder"),
+		{"serve", "--role", "receive", "--socket", "/x", "--url", "nats://127.0.0.1:1", "--stream", "S"},
 	} {
 		var out, errb bytes.Buffer
 		if code := run(args, &out, &errb); code != 2 {
 			t.Errorf("run(%v) = %d, want 2 (%s)", args, code, errb.String())
 		}
+	}
+}
+
+// A receive-only main needs no --subject and no --emitter: its options pass, and it goes on to the connection.
+func TestAReceiveOnlyMainNeedsNoSubjectOrEmitter(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "s")
+	var errb bytes.Buffer
+	args := []string{"serve", "--role", "receive", "--socket", socket, "--url", "nats://127.0.0.1:1", "--stream", "S", "--consumer", "c", "--create"}
+	if code := run(args, &bytes.Buffer{}, &errb); code != 1 {
+		t.Fatalf("serve = %d, want 1 (the connection) (%s)", code, errb.String())
 	}
 }
 
@@ -136,6 +148,21 @@ func TestTheMainServesThroughItsSocket(t *testing.T) {
 	}
 	if err != nil || got == nil || got.GetEmitter() != "local" {
 		t.Fatalf("through the socket: %v %v", got, err)
+	}
+}
+
+// A receive-only main refuses an emit through its socket with unimplemented and the reason unsupported.
+func TestAReceiveOnlyMainRefusesToEmit(t *testing.T) {
+	socket, stop := serveWith(t, "--role", "receive")
+	err := emitOne(socket)
+	if code := stop(); code != 0 {
+		t.Errorf("serve ended with %d", code)
+	}
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Fatalf("code %v (%v); want unimplemented", connect.CodeOf(err), err)
+	}
+	if reason, _ := refusal.Reason(err); reason != "unsupported" {
+		t.Fatalf("reason %q; want unsupported", reason)
 	}
 }
 
