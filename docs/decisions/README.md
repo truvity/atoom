@@ -40,6 +40,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0028](0028-the-state-block-and-its-registry-of-kinds.md) | The `state` block: a Rust library with a registry of kinds that each product declares, hooks for the host's rules, and counters as a later slice | 2026-11-30 |
 | [0029](0029-the-postgres-store-driver.md) | The PostgreSQL store driver: its tables, its guard, its change log and its connection | 2026-11-30 |
 | [0030](0030-a-kind-of-either-scope.md) | A kind of either scope: `SCOPE_EITHER`, for a kind of a tenant that is also written with none (partly supersedes 0028) | 2026-11-30 |
+| [0031](0031-an-openbao-transit-key-driver.md) | An OpenBao Transit key driver (proposed: six open questions) | 2026-11-30 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
