@@ -245,21 +245,21 @@ func TestTheDefaultDeadlineOnAHandlerCoversACallThatHasNone(t *testing.T) {
 	}
 }
 
-// Step B14: for one release a server also reads the name the header had before 0.7.0, after the new one; a client sends the new
-// name only.
-func TestTheServerReadsTheLegacyHeaderForOneReleaseAndTheNewNameFirst(t *testing.T) {
+// Step B14: a server reads the header Atoom-Correlation-Id only. The name the header had before 0.7.0 was read for the 0.7.x releases
+// and is not read any more; a client sends the new name only.
+func TestTheServerReadsTheNewHeaderOnly(t *testing.T) {
 	srv := serve(t, "")
 	c := connect.NewClient[commonv1alpha1.Refusal, commonv1alpha1.Refusal](srv.Client(), srv.URL+see)
 	for name, tc := range map[string]struct{ newID, oldID, want string }{
-		"legacy only":       {"", "old-name", "old-name"},
+		"the old name only": {"", "old-name", "none"},
 		"both":              {"new-name", "old-name", "new-name"},
-		"an invalid new id": {"not an id", "old-name", "old-name"},
+		"an invalid new id": {"not an id", "old-name", "none"},
 	} {
 		req := connect.NewRequest(&commonv1alpha1.Refusal{})
 		if tc.newID != "" {
 			req.Header().Set(call.HeaderCorrelation, tc.newID)
 		}
-		req.Header().Set(call.HeaderCorrelationLegacy, tc.oldID)
+		req.Header().Set("Sluis-Correlation-Id", tc.oldID)
 		res, err := c.CallUnary(context.Background(), req)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
