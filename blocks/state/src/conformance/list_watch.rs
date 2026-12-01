@@ -22,7 +22,9 @@ use connectrpc::{
     ConnectError, RequestContext, Response, Router, ServiceRequest, ServiceResult, ServiceStream,
 };
 
-use super::cases::{ALICE, BOB, Host, READER, Setup, WATCHER, addr, get, op, refused, write};
+use super::cases::{
+    ALICE, BOB, Host, READER, Setup, TUNER, WATCHER, addr, get, op, refused, write,
+};
 use super::{Case, run_case};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
@@ -46,6 +48,11 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         run_case("list_pages_are_bound", Box::pin(list_pages(store))).await,
         run_case("list_by_declared_index", Box::pin(list_by_index(store))).await,
         run_case("self_scoped_listing", Box::pin(self_scoped(store))).await,
+        run_case(
+            "own_ids_by_the_rules",
+            Box::pin(own_ids_by_the_rules(store)),
+        )
+        .await,
         run_case(
             "either_scope_listed_and_watched",
             Box::pin(either_scope(store)),
@@ -908,6 +915,120 @@ async fn self_scoped(store: &Client) -> anyhow::Result<()> {
         }
     }
     ensure!(w.quiet(SHORT).await, "more after alice's change");
+    Ok(())
+}
+
+/// The rules hook allows a caller its own ids only on a kind that is not self-scoped (record 0031; sluis's rule of a caller, a kind and
+/// a verb bound to the caller's own ids, `store_self_scoped_for`): the block refuses a get and a write of another id at the id, lists
+/// and watches the caller's own ids only, and refuses a listing by an index; another caller of the same kind sees every id.
+async fn own_ids_by_the_rules(store: &Client) -> anyhow::Result<()> {
+    const T: &str = "t1";
+    const AUTH: &str = "tenant:t1";
+    let h = Host::start(store).await?;
+    let tuner = h.rpc(Some(TUNER));
+    let w = h.writer();
+    write(
+        &tuner,
+        vec![op(WireVerb::CREATE, addr(T, "note", "tuner/a"), b"v", 0)],
+        AUTH,
+    )
+    .await
+    .context("the tuner writes its own id")?;
+    write(
+        &w,
+        vec![
+            op(WireVerb::CREATE, addr(T, "note", "writer/x"), b"v", 0),
+            op(WireVerb::CREATE, addr(T, "note", "tuner/b"), b"v", 0),
+        ],
+        AUTH,
+    )
+    .await
+    .context("the writer writes any id")?;
+    refused(
+        write(
+            &tuner,
+            vec![
+                op(WireVerb::APPLY, addr(T, "note", "tuner/c"), b"v", 0),
+                op(WireVerb::APPLY, addr(T, "note", "writer/y"), b"v", 0),
+            ],
+            AUTH,
+        )
+        .await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "operations[1].address.id",
+    )
+    .context("a write of another id")?;
+    ensure!(
+        get(&w, addr(T, "note", "tuner/c")).await.is_err(),
+        "the refused batch wrote its first operation"
+    );
+    refused(
+        write(
+            &tuner,
+            vec![op(WireVerb::CREATE, addr(T, "note", "tuner"), b"v", 0)],
+            AUTH,
+        )
+        .await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "operations[0].address.id",
+    )
+    .context("an id of the caller's name alone is not under it")?;
+    get(&tuner, addr(T, "note", "tuner/b"))
+        .await
+        .context("the tuner reads its own id")?;
+    refused(
+        get(&tuner, addr(T, "note", "writer/x")).await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "address.id",
+    )
+    .context("a get of another id")?;
+    let ids: Vec<_> = list(&tuner, listing("note", T))
+        .await?
+        .items
+        .iter()
+        .map(id_of_item)
+        .collect();
+    ensure!(ids == ["tuner/a", "tuner/b"], "the tuner lists {ids:?}");
+    let all: Vec<_> = list(&w, listing("note", T))
+        .await?
+        .items
+        .iter()
+        .map(id_of_item)
+        .collect();
+    ensure!(
+        all == ["tuner/a", "tuner/b", "writer/x"],
+        "the writer lists {all:?}"
+    );
+    let mut by = listing("note", T);
+    by.index = "by-owner".into();
+    refused(
+        list(&tuner, by).await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "index",
+    )
+    .context("an index cannot be narrowed to the caller's ids")?;
+    let mut wt = watch_in(&tuner, "note", T, 0, 0).await?;
+    write(
+        &w,
+        vec![
+            op(WireVerb::CREATE, addr(T, "note", "writer/z"), b"v", 0),
+            op(WireVerb::CREATE, addr(T, "note", "tuner/z"), b"v", 0),
+        ],
+        AUTH,
+    )
+    .await?;
+    loop {
+        let m = wt.msg().await?;
+        if kind_of(&m) == ChangeType::CHANGE_TYPE_PUT {
+            ensure!(id_of(&m) == "tuner/z", "the tuner watched {}", id_of(&m));
+            break;
+        }
+    }
+    ensure!(wt.quiet(SHORT).await, "more after the tuner's change");
     Ok(())
 }
 

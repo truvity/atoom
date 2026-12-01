@@ -20,7 +20,7 @@ use crate::atoom::state::v1alpha1::{
     Verb as WireVerb, WatchRequest, WriteRequest, WriteResponse,
 };
 use crate::client::{self, State, WriteOpts};
-use crate::hooks::{Call, Event, Events, Refusal, Rules, Values, Verb};
+use crate::hooks::{Allow, Call, Event, Events, Refusal, Rules, Values, Verb};
 use crate::registry::Kind;
 use crate::{Binding, Options, StartError, start};
 
@@ -35,6 +35,9 @@ pub(super) const WATCHER: &str = "watcher";
 /// Two callers that the kit's rules allow every verb on the self-scoped kind (`claim`) only, each under its own ids.
 pub(super) const ALICE: &str = "alice";
 pub(super) const BOB: &str = "bob";
+/// The caller that the kit's rules allow every verb but `Describe` on the kind `note`, narrowed to its own ids by the allow itself
+/// (record 0031), though the kind is not self-scoped.
+pub(super) const TUNER: &str = "tuner";
 /// The value that the kit's values hook refuses.
 const REFUSED_VALUE: &[u8] = b"refused-by-the-values-hook";
 /// The TTLs of the kit's temp kind.
@@ -107,19 +110,22 @@ pub fn declaration() -> Declaration {
 
 /// The kit's rules: deny by default. The writer may do everything to every kind but `Describe`; the reader may `Get` and `Describe`; the
 /// watcher may `Get`, `List` and `Watch`; alice and bob may do everything to the self-scoped kind, and write only ids under their own
-/// name (the rules hook checks whose, as record 0028 says). A write to an address of a tenant needs the authorization `tenant:<tenant>`,
-/// which the block hands over unread.
+/// name (the rules hook checks whose, as record 0028 says); the tuner may do everything to the kind `note`, and the rules allow it its
+/// own ids only (record 0031). A write to an address of a tenant needs the authorization `tenant:<tenant>`, which the block hands over
+/// unread.
 pub(super) struct KitRules;
 
 impl Rules for KitRules {
-    fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<(), Refusal>> {
+    fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<Allow, Refusal>> {
         Box::pin(async move {
             let claim = call.kind.is_some_and(|k| k.segment == "claim");
+            let note = call.kind.is_some_and(|k| k.segment == "note");
             let allowed = match call.caller {
                 WRITER => call.verb != Verb::Describe,
                 READER => matches!(call.verb, Verb::Get | Verb::Describe),
                 WATCHER => matches!(call.verb, Verb::Get | Verb::List | Verb::Watch),
                 ALICE | BOB => claim && call.verb != Verb::Describe,
+                TUNER => note && call.verb != Verb::Describe,
                 _ => false,
             };
             if !allowed {
@@ -140,7 +146,11 @@ impl Rules for KitRules {
             {
                 return Err(Refusal::denied("kit-authorization"));
             }
-            Ok(())
+            Ok(if call.caller == TUNER {
+                Allow::OwnIds
+            } else {
+                Allow::Any
+            })
         })
     }
 }
