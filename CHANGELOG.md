@@ -5,6 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Removed
+
+- **`common/call` and `socket`: a server reads the correlation id from `Atoom-Correlation-Id` only** (step B14 done, [record 0021](docs/decisions/0021-drivers-know-no-deployment-shapes.md); [call context](docs/call-context.md)). The fallback to the old name `Sluis-Correlation-Id`, read after the new one since 0.7.0, is gone, and with it the deprecated constants `call.HeaderCorrelationLegacy` (Go) and `call::HEADER_CORRELATION_LEGACY` (Rust). Clients of atoom have sent the new name only since 0.7.0.
+
+### Upgrade (breaking)
+
+- **A caller that still sends only `Sluis-Correlation-Id` reaches the handler with no correlation id.** Send `Atoom-Correlation-Id` (a client of `dial` or `call.ClientOptions()` already does). Code that names `call.HeaderCorrelationLegacy` or `call::HEADER_CORRELATION_LEGACY` no longer builds; a host that reads the header itself reads `call.HeaderCorrelation` / `call::HEADER_CORRELATION`.
+
 ## 0.13.0 - 2026-11-30
 
 One version for the whole repository: every library is tagged 0.13.0, changed or not.

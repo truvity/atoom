@@ -20,12 +20,6 @@ import (
 // name only.
 const HeaderCorrelation = "Atoom-Correlation-Id"
 
-// HeaderCorrelationLegacy is the name the header had before 0.7.0. A server still reads it, after HeaderCorrelation, for one release
-// (step B14, record 0009); a client never sends it. It is removed in the release after 0.7.0.
-//
-// Deprecated: send HeaderCorrelation.
-const HeaderCorrelationLegacy = "Sluis-Correlation-Id"
-
 // idMax is the longest correlation id.
 const idMax = 64
 
@@ -75,13 +69,10 @@ func Inherit(next http.Handler) http.Handler {
 	})
 }
 
-// correlationOf returns the valid correlation id of the headers: the new name first, then, for one release, the legacy name; "" when
-// neither holds a valid id.
+// correlationOf returns the valid correlation id of the headers, or "" when HeaderCorrelation holds none. The name the header had
+// before 0.7.0 is not read (step B14).
 func correlationOf(h http.Header) string {
 	if id := h.Get(HeaderCorrelation); ValidCorrelationID(id) {
-		return id
-	}
-	if id := h.Get(HeaderCorrelationLegacy); ValidCorrelationID(id) {
 		return id
 	}
 	return ""
