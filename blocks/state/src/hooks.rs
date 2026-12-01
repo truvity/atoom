@@ -1,7 +1,8 @@
 //! The host's hooks (record 0028, "Hooks"): the host plugs its rules into the block as Rust traits, the way the seal and token blocks
 //! take a rules hook (record 0008).
 //!
-//! - [`Rules`] is required: the block asks it before any data is touched, on every call, and there is no default allow.
+//! - [`Rules`] is required: the block asks it before any data is touched, on every call, and there is no default allow. An allow
+//!   may narrow the call to the caller's own ids ([`Allow::OwnIds`], record 0031).
 //! - [`Values`] (optional) checks a durable or temp value for what the declaration cannot say.
 //! - [`ConfigSet`] (optional) checks a whole config snapshot before it swaps. The block loads config in a later slice; the hook is
 //!   declared now so that a host is written once.
@@ -125,11 +126,25 @@ impl Refusal {
     }
 }
 
+/// What the rules hook allows (record 0031): the call as it was asked, or the call narrowed to the caller's own ids, decided per caller,
+/// kind and verb. An id is the caller's own when its first part is the caller's name (`<caller>/...`), as for a self-scoped kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Allow {
+    /// The call as it was asked.
+    #[default]
+    Any,
+    /// The caller's own ids only. The block applies it: a `Get` or a write of an id that is not the caller's own is `permission_denied`
+    /// with the reason `rule` at the id; a `List` or a `Watch` sees the caller's own ids only, and a listing by an index is
+    /// `permission_denied`/`rule` at `index`, as for a self-scoped kind. `Describe` names no id, and it means nothing there.
+    OwnIds,
+}
+
 /// The host's rules: asked before any data is touched, on every call and on every operation of a batch. There is no default allow: a
 /// host cannot start the block without one.
 pub trait Rules: Send + Sync + 'static {
-    /// Allows the call, or refuses it with the name of the rule.
-    fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<(), Refusal>>;
+    /// Allows the call, as asked ([`Allow::Any`]) or to the caller's own ids only ([`Allow::OwnIds`]), or refuses it with the name of the
+    /// rule.
+    fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<Allow, Refusal>>;
 }
 
 /// The host's check of a durable or temp value, for what the declaration cannot say (a field within a bound of the host's). It is

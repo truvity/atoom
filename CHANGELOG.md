@@ -7,6 +7,10 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 ## Unreleased
 
+### Changed
+
+- **`blocks/state`: the rules hook can allow a caller its own ids only** (the owner's Q43 A of 2026-12-01, [record 0031](docs/decisions/0031-an-allow-to-the-callers-own-ids.md), which partly supersedes 0028's hooks). `hooks::Rules::check` answers `Result<Allow, Refusal>`: `Allow::Any` is the call as asked, and `Allow::OwnIds` narrows it to the ids under `<caller>/`, decided by the host per caller, kind and verb (sluis's readers of `Tunables` and `LogSettings`). The block refuses a `Get` or a write operation of another id with `permission_denied`/`rule` at its `id`, lists and watches the caller's own ids only, and refuses a listing by an index at `index`. The kind's `self_scoped` flag works as before. Breaking for a Rust host: its rules hook answers `Ok(Allow::Any)` where it answered `Ok(())`; the contract, the declaration and the clients do not change. The kit gains the case `own_ids_by_the_rules`.
+
 ### Removed
 
 - **`common/call` and `socket`: a server reads the correlation id from `Atoom-Correlation-Id` only** (step B14 done, [record 0021](docs/decisions/0021-drivers-know-no-deployment-shapes.md); [call context](docs/call-context.md)). The fallback to the old name `Sluis-Correlation-Id`, read after the new one since 0.7.0, is gone, and with it the deprecated constants `call.HeaderCorrelationLegacy` (Go) and `call::HEADER_CORRELATION_LEGACY` (Rust). Clients of atoom have sent the new name only since 0.7.0.
@@ -14,6 +18,7 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 ### Upgrade (breaking)
 
 - **A caller that still sends only `Sluis-Correlation-Id` reaches the handler with no correlation id.** Send `Atoom-Correlation-Id` (a client of `dial` or `call.ClientOptions()` already does). Code that names `call.HeaderCorrelationLegacy` or `call::HEADER_CORRELATION_LEGACY` no longer builds; a host that reads the header itself reads `call.HeaderCorrelation` / `call::HEADER_CORRELATION`.
+- **A Rust host of `blocks/state` answers `Ok(hooks::Allow::Any)` from its rules hook where it answered `Ok(())`** ([record 0031](docs/decisions/0031-an-allow-to-the-callers-own-ids.md)); `Ok(hooks::Allow::OwnIds)` narrows the call to the caller's own ids.
 
 ## 0.13.0 - 2026-11-30
 

@@ -30,7 +30,7 @@ use crate::atoom::state::v1alpha1::{
     Scope, StateService, StateServiceExt, Treatment, Verb as WireVerb, WatchRequest, WatchResponse,
     WriteRequest, WriteResponse,
 };
-use crate::hooks::{Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
+use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
 use crate::store::{Binding, Store, StoreError};
 use crate::watch::{self, LogWatch, Slots};
@@ -560,8 +560,8 @@ impl StateBlock {
         })
     }
 
-    /// The host's rules on one call or operation.
-    async fn authorise(&self, call: Call<'_>) -> Res<()> {
+    /// The host's rules on one call or operation: what they allow, the call as asked or the caller's own ids only (record 0031).
+    async fn authorise(&self, call: Call<'_>) -> Res<Allow> {
         self.rules.check(call).await.map_err(|h| {
             let mut r = Refuse::from(h);
             r.kind = call.kind.map(|k| k.name.clone());
@@ -585,13 +585,27 @@ impl StateBlock {
         watch::address_of(&self.scope, key).ok_or_else(engine_down)
     }
 
-    /// The prefix of ids a call of a self-scoped kind is narrowed to: the caller's own, `<caller>/`. Empty for any other kind.
-    fn own_ids(kind: &Kind, caller: &str) -> String {
-        if kind.self_scoped {
+    /// The prefix of ids a listing or a watch is narrowed to: the caller's own, `<caller>/`, for a self-scoped kind and for a call the
+    /// rules allowed to the caller's own ids only (record 0031). Empty otherwise.
+    fn own_ids(kind: &Kind, caller: &str, allow: Allow) -> String {
+        if kind.self_scoped || allow == Allow::OwnIds {
             format!("{caller}/")
         } else {
             String::new()
         }
+    }
+
+    /// Whether `id` is the caller's own: its first part is the caller's name.
+    fn is_own(id: &str, caller: &str) -> bool {
+        id.strip_prefix(caller).is_some_and(|r| r.starts_with('/'))
+    }
+
+    /// A call the rules allowed to the caller's own ids only names an id that is not one: `permission_denied`/`rule` at the id.
+    fn own_id_check(allow: Allow, id: &str, caller: &str, path: String) -> Res<()> {
+        if allow == Allow::OwnIds && !Self::is_own(id, caller) {
+            return Err(refuse(ErrorCode::PermissionDenied, "rule", path));
+        }
+        Ok(())
     }
 
     // ---- Get ----
@@ -599,20 +613,22 @@ impl StateBlock {
     async fn get_inner(&self, caller: &str, req: GetRequest) -> Res<GetResponse> {
         let addr = req.address.as_option().cloned().unwrap_or_default();
         let t = self.target("address", &addr)?;
-        self.authorise(Call {
-            caller,
-            verb: Verb::Get,
-            kind: Some(t.kind),
-            tenant: &t.tenant,
-            id: Some(&t.id),
-            authorization: &[],
-        })
-        .await?;
+        let allow = self
+            .authorise(Call {
+                caller,
+                verb: Verb::Get,
+                kind: Some(t.kind),
+                tenant: &t.tenant,
+                id: Some(&t.id),
+                authorization: &[],
+            })
+            .await?;
         let blame = |mut r: Refuse| {
             r.kind = Some(t.kind.name.clone());
             r.verb = Some(Verb::Get);
             r
         };
+        Self::own_id_check(allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
         let item = match t.kind.class {
             Class::CLASS_DURABLE | Class::CLASS_TEMP => {
                 let key = address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id);
@@ -680,15 +696,18 @@ impl StateBlock {
                     Some(verb),
                 ));
             }
-            self.authorise(Call {
-                caller,
-                verb,
-                kind: Some(t.kind),
-                tenant: &t.tenant,
-                id: Some(&t.id),
-                authorization: &req.authorization,
-            })
-            .await?;
+            let allow = self
+                .authorise(Call {
+                    caller,
+                    verb,
+                    kind: Some(t.kind),
+                    tenant: &t.tenant,
+                    id: Some(&t.id),
+                    authorization: &req.authorization,
+                })
+                .await?;
+            Self::own_id_check(allow, &t.id, caller, format!("{field}.id"))
+                .map_err(|r| blame(r, Some(verb)))?;
             let key = address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id);
             if !keys.insert(key.clone()) {
                 return Err(blame(
@@ -931,15 +950,16 @@ impl StateBlock {
             r.verb = Some(Verb::List);
             r
         };
-        self.authorise(Call {
-            caller,
-            verb: Verb::List,
-            kind: Some(kind),
-            tenant: &req.tenant,
-            id: None,
-            authorization: &[],
-        })
-        .await?;
+        let allow = self
+            .authorise(Call {
+                caller,
+                verb: Verb::List,
+                kind: Some(kind),
+                tenant: &req.tenant,
+                id: None,
+                authorization: &[],
+            })
+            .await?;
         if req.page_size < 0 {
             return Err(blame(refuse(
                 ErrorCode::InvalidArgument,
@@ -968,8 +988,8 @@ impl StateBlock {
         if !req.index.is_empty() && !kind.indexes.contains(&req.index) {
             return Err(blame(refuse(ErrorCode::InvalidArgument, "index", "index")));
         }
-        // A self-scoped kind lists the caller's own ids only.
-        let id_prefix = Self::own_ids(kind, caller);
+        // A self-scoped kind, and a listing the rules allowed to the caller's own ids only, list those ids only.
+        let id_prefix = Self::own_ids(kind, caller, allow);
         if !id_prefix.is_empty() && !req.index.is_empty() {
             // An index cannot be narrowed to a prefix of ids.
             return Err(blame(refuse(ErrorCode::PermissionDenied, "rule", "index")));
@@ -1068,21 +1088,22 @@ impl StateBlock {
         if matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) && !kind.watchable {
             return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
         }
-        self.authorise(Call {
-            caller,
-            verb: Verb::Watch,
-            kind: Some(kind),
-            tenant: &req.tenant,
-            id: None,
-            authorization: &[],
-        })
-        .await?;
+        let allow = self
+            .authorise(Call {
+                caller,
+                verb: Verb::Watch,
+                kind: Some(kind),
+                tenant: &req.tenant,
+                id: None,
+                authorization: &[],
+            })
+            .await?;
         if !matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) {
             // A config kind has no change log; its stream comes with the config slice of the block. A secret kind is not watched.
             return Err(blame(unserved()));
         }
-        // A self-scoped kind watches the caller's own ids only, as a listing does.
-        let id_prefix = Self::own_ids(kind, caller);
+        // A self-scoped kind, and a watch the rules allowed to the caller's own ids only, watch those ids only, as a listing does.
+        let id_prefix = Self::own_ids(kind, caller, allow);
         let slot = self
             .watches
             .take(caller)
@@ -1160,6 +1181,7 @@ impl StateBlock {
     // ---- Describe ----
 
     async fn describe_inner(&self, caller: &str) -> Res<DescribeResponse> {
+        // `Describe` names no id: an allow to the caller's own ids only means nothing here.
         self.authorise(Call {
             caller,
             verb: Verb::Describe,
