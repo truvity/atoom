@@ -425,6 +425,7 @@ async fn rigged(store: &Client, every: Duration) -> anyhow::Result<(Host, Arc<Ri
         Setup {
             bookmark_every: every,
             binding: Some(binding),
+            ..Setup::default()
         },
     )
     .await?;

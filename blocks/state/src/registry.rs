@@ -3,14 +3,18 @@
 //! registry is fixed for the life of the instance.
 //!
 //! What the registry holds is what the block itself needs: the kind's name and segment, its storage class, its scope, its treatment, its
-//! TTL, its index names, whether it may be watched or is self-scoped, and for a config kind the form and schema of its payload. Who may
-//! read or write a kind is each host's rules hook ([`crate::hooks::Rules`]), not the registry.
+//! TTL, its index names, whether it may be watched or is self-scoped, and for a config kind the form of its payload and, optionally, the
+//! Protobuf message of its items with the message's protovalidate rules (record 0032). Who may read or write a kind is each host's rules
+//! hook ([`crate::hooks::Rules`]), not the registry.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use buffa_types::google::protobuf::Duration as PbDuration;
+use prost_protovalidate::Validator;
+use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 
 use crate::address::valid_part;
 use crate::atoom::state::v1alpha1::{
@@ -43,8 +47,8 @@ pub struct Kind {
     pub self_scoped: bool,
     /// A config kind: the form of its payload.
     pub payload: PayloadForm,
-    /// A config kind: the JSON Schema of each item of its payload.
-    pub schema: String,
+    /// An items config kind that declares the Protobuf message of its items (record 0032): the message and its rules.
+    pub(crate) typed: Option<Typed>,
     /// The name of the declaration that declared it.
     pub declared_by: String,
     /// The kind as it was declared, for `Describe`.
@@ -57,6 +61,57 @@ impl Kind {
     pub fn declaration(&self) -> &KindDeclaration {
         &self.declared
     }
+
+    /// The full name of the Protobuf message of a config kind's items, when it declares one (record 0032).
+    #[must_use]
+    pub fn message(&self) -> Option<&str> {
+        self.typed.as_ref().map(|t| t.descriptor.full_name())
+    }
+}
+
+/// The message of a typed config kind, from its declared descriptor set, and the validator of the message's protovalidate rules.
+#[derive(Clone)]
+pub(crate) struct Typed {
+    pub(crate) descriptor: MessageDescriptor,
+    pub(crate) validator: Arc<Validator>,
+}
+
+impl fmt::Debug for Typed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Typed")
+            .field("message", &self.descriptor.full_name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Typed {
+    fn eq(&self, other: &Self) -> bool {
+        self.descriptor == other.descriptor
+    }
+}
+
+/// The message of a typed config kind: the descriptor set decodes, holds the message, and the message's rules compile.
+fn typed_of(k: &KindDeclaration) -> Result<Typed, &'static str> {
+    let pool = DescriptorPool::decode(k.message_descriptors.as_slice()).map_err(
+        |_| "message_descriptors is not a FileDescriptorSet that holds every file it imports",
+    )?;
+    let descriptor = pool
+        .get_message_by_name(&k.message)
+        .ok_or("message names no message of message_descriptors")?;
+    // One validator per kind: its cache is keyed by the message's name, and two declarations may use one name in two pools.
+    let validator = Validator::new();
+    // The rules are compiled when a message is first validated: an empty message compiles them all, and a rule that cannot be compiled
+    // (or a CEL expression that does not parse) refuses the declaration here rather than every document later. A violation of a rule
+    // by the empty message is not a fault of the declaration.
+    if let Err(prost_protovalidate::Error::Compilation(_)) =
+        validator.validate(&DynamicMessage::new(descriptor.clone()))
+    {
+        return Err("a protovalidate rule of the message does not compile");
+    }
+    Ok(Typed {
+        descriptor,
+        validator: Arc::new(validator),
+    })
 }
 
 /// Why a declaration, or the merge of several, is refused. It names the declaration, the kind when there is one, and the rule.
@@ -177,9 +232,35 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
         (_, Some(PayloadForm::PAYLOAD_FORM_UNSPECIFIED)) => PayloadForm::PAYLOAD_FORM_UNSPECIFIED,
         _ => return Err(bad("only a config kind declares a payload form")),
     };
-    if class != Class::CLASS_CONFIG && !k.schema.is_empty() {
-        return Err(bad("only a config kind declares a schema"));
+    #[allow(deprecated)] // the retired field is read only to refuse it
+    let schema = &k.schema;
+    if !schema.is_empty() {
+        return Err(bad(
+            "schema is retired: a config kind declares its message (record 0032)",
+        ));
     }
+    let read_only = matches!(class, Class::CLASS_CONFIG | Class::CLASS_SECRET);
+    if read_only && scope != Scope::SCOPE_SCOPE {
+        return Err(bad("a config or secret kind has the scope scope"));
+    }
+    if read_only && !k.indexes.is_empty() {
+        return Err(bad("only a durable or temp kind declares indexes"));
+    }
+    if class == Class::CLASS_SECRET && (k.watchable || k.self_scoped) {
+        return Err(bad("a secret kind is neither watchable nor self-scoped"));
+    }
+    let typed = match (k.message.is_empty(), k.message_descriptors.is_empty()) {
+        (true, true) => None,
+        (false, false) if payload == PayloadForm::PAYLOAD_FORM_ITEMS => {
+            Some(typed_of(k).map_err(bad)?)
+        }
+        (false, false) => return Err(bad("only an items config kind declares a message")),
+        _ => {
+            return Err(bad(
+                "message and message_descriptors are declared together, or neither",
+            ));
+        }
+    };
     Ok(Kind {
         name: k.name.clone(),
         segment: k.segment.clone(),
@@ -192,7 +273,7 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
         watchable: k.watchable,
         self_scoped: k.self_scoped,
         payload,
-        schema: k.schema.clone(),
+        typed,
         declared_by: declared_by.to_owned(),
         declared: k.clone(),
     })
@@ -301,6 +382,9 @@ mod tests {
         }
         if class == Class::CLASS_CONFIG {
             k.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
+        }
+        if matches!(class, Class::CLASS_CONFIG | Class::CLASS_SECRET) {
+            k.scope = Scope::SCOPE_SCOPE.into();
         }
         k
     }
@@ -444,7 +528,15 @@ mod tests {
             ),
             (
                 "schema on a durable kind",
+                #[allow(deprecated)]
                 Box::new(|k| k.schema = "{}".into()),
+            ),
+            (
+                "a message on a durable kind",
+                Box::new(|k| {
+                    k.message = "x.Y".into();
+                    k.message_descriptors = vec![0];
+                }),
             ),
             (
                 "negative ttl",
@@ -503,5 +595,107 @@ mod tests {
             "a config kind with a TTL"
         );
         assert!(Registry::merge(&[decl("one", vec![base])]).is_ok());
+    }
+
+    /// The descriptor set of the kit's typed config kind (`blocks/state/testdata/kit`).
+    const KIT_SET: &[u8] = include_bytes!("../testdata/kit/kit.binpb");
+
+    #[test]
+    fn a_config_or_secret_kind_that_is_not_well_formed_is_refused() {
+        let config = kind("Plan", "plan", Class::CLASS_CONFIG);
+        let secret = kind("Token", "token", Class::CLASS_SECRET);
+        let cases: Vec<(&str, &KindDeclaration, Change)> = vec![
+            (
+                "a config kind of a tenant",
+                &config,
+                Box::new(|k| k.scope = Scope::SCOPE_TENANT.into()),
+            ),
+            (
+                "a secret kind of either scope",
+                &secret,
+                Box::new(|k| k.scope = Scope::SCOPE_EITHER.into()),
+            ),
+            (
+                "a config kind with an index",
+                &config,
+                Box::new(|k| k.indexes = vec!["by-owner".into()]),
+            ),
+            (
+                "a watchable secret",
+                &secret,
+                Box::new(|k| k.watchable = true),
+            ),
+            (
+                "a self-scoped secret",
+                &secret,
+                Box::new(|k| k.self_scoped = true),
+            ),
+            (
+                "a JSON Schema",
+                &config,
+                #[allow(deprecated)]
+                Box::new(|k| k.schema = "{}".into()),
+            ),
+            (
+                "a message with no descriptors",
+                &config,
+                Box::new(|k| k.message = "atoom.statekit.v1.Rate".into()),
+            ),
+            (
+                "descriptors with no message",
+                &config,
+                Box::new(|k| k.message_descriptors = KIT_SET.to_vec()),
+            ),
+            (
+                "descriptors that are not a set",
+                &config,
+                Box::new(|k| {
+                    k.message = "atoom.statekit.v1.Rate".into();
+                    k.message_descriptors = b"not a set".to_vec();
+                }),
+            ),
+            (
+                "a message the set does not hold",
+                &config,
+                Box::new(|k| {
+                    k.message = "atoom.statekit.v1.Nothing".into();
+                    k.message_descriptors = KIT_SET.to_vec();
+                }),
+            ),
+            (
+                "a message on an opaque kind",
+                &config,
+                Box::new(|k| {
+                    k.payload = PayloadForm::PAYLOAD_FORM_OPAQUE.into();
+                    k.message = "atoom.statekit.v1.Rate".into();
+                    k.message_descriptors = KIT_SET.to_vec();
+                }),
+            ),
+            (
+                "a rule that does not compile",
+                &config,
+                Box::new(|k| {
+                    k.message = "atoom.statekit.v1.Broken".into();
+                    k.message_descriptors = KIT_SET.to_vec();
+                }),
+            ),
+        ];
+        for (what, base, change) in cases {
+            let mut k = base.clone();
+            change(&mut k);
+            assert!(
+                Registry::merge(&[decl("one", vec![k])]).is_err(),
+                "{what} was accepted"
+            );
+        }
+        let mut typed = config.clone();
+        typed.message = "atoom.statekit.v1.Rate".into();
+        typed.message_descriptors = KIT_SET.to_vec();
+        let r = Registry::merge(&[decl("one", vec![typed, secret.clone()])]).expect("merge");
+        assert_eq!(
+            r.by_segment("plan").and_then(Kind::message),
+            Some("atoom.statekit.v1.Rate")
+        );
+        assert_eq!(r.by_segment("token").and_then(Kind::message), None);
     }
 }

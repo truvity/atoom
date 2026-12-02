@@ -208,6 +208,12 @@ conformance-token: rust-toolchain
 conformance-state: rust-toolchain
     tools/scripts/conformance-state.sh
 
+# Build the descriptor set of the state kit's typed config kinds (blocks/state/testdata/kit/kit.binpb, record 0032) from its proto, which
+# imports protovalidate from the Buf Schema Registry (pinned in its buf.lock). Needs the network; run it after changing kit.proto and
+# commit the result. The kit and the block's tests read the committed file.
+state-kit-descriptors:
+    cd blocks/state/testdata/kit && buf build --exclude-source-info -o kit.binpb
+
 # The transport-port kit against the spool driver, the NATS JetStream driver (over an embedded NATS server run as a process) and the SQS
 # driver (against ElasticMQ in a container; Linux, where there is a runtime), each through the socket of its thin main
 # (tools/scripts/conformance-transport.sh).

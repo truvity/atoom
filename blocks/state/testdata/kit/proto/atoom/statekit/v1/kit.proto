@@ -1,0 +1,32 @@
+// The messages of the state kit's typed config kinds (blocks/state/src/conformance; record 0032). A document of such a kind holds each
+// item as JSON in the standard Protobuf mapping; the block parses it into the message, validates it with the rules below and serves its
+// binary encoding.
+syntax = "proto3";
+
+package atoom.statekit.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+
+// Rate is the item of the kit's typed config kind `rate`: a standard rule on each field and a CEL rule across two.
+message Rate {
+  option (buf.validate.message).cel = {
+    id: "burst_within_limit"
+    message: "burst is at most limit"
+    expression: "this.burst <= this.limit"
+  };
+  string name = 1 [(buf.validate.field).string.min_len = 1];       // not empty
+  uint32 limit = 2 [(buf.validate.field).uint32.gt = 0];           // above 0
+  uint32 burst = 3;                                                // at most limit
+  google.protobuf.Duration window = 4 [(buf.validate.field).duration.gt = {seconds: 0}];  // longer than 0s, spelled "3600s"
+}
+
+// Broken carries a CEL rule that does not compile: a declaration that names it is refused.
+message Broken {
+  option (buf.validate.message).cel = {
+    id: "broken"
+    message: "never"
+    expression: "this.nothing +"
+  };
+  string name = 1;  // any
+}

@@ -12,17 +12,18 @@ use connectrpc::error::ErrorCode;
 use connectrpc::{ConnectError, RequestContext};
 use futures::future::BoxFuture;
 
+use super::config_secrets::{self, KitConfig, KitConfigSet};
 use super::{Case, run_case};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
-    Address, Class, Declaration, DescribeRequest, GetRequest, GetSignedConfigRequest,
-    KindDeclaration, ListRequest, Operation, PayloadForm, Scope, StateServiceClient, Treatment,
-    Verb as WireVerb, WatchRequest, WriteRequest, WriteResponse,
+    Address, Class, Declaration, DescribeRequest, GetRequest, KindDeclaration, Operation,
+    PayloadForm, Scope, StateServiceClient, Treatment, Verb as WireVerb, WriteRequest,
+    WriteResponse,
 };
 use crate::client::{self, State, WriteOpts};
 use crate::hooks::{Allow, Call, Event, Events, Refusal, Rules, Values, Verb};
 use crate::registry::Kind;
-use crate::{Binding, Options, StartError, start};
+use crate::{Binding, Options, Reloader, StartError, start};
 
 /// The header that names the caller of a call to the kit's host: the kit's own transport rule, since a call in process has no peer.
 const CALLER: &str = "x-state-kit-caller";
@@ -35,8 +36,8 @@ pub(super) const WATCHER: &str = "watcher";
 /// Two callers that the kit's rules allow every verb on the self-scoped kind (`claim`) only, each under its own ids.
 pub(super) const ALICE: &str = "alice";
 pub(super) const BOB: &str = "bob";
-/// The caller that the kit's rules allow every verb but `Describe` on the kind `note`, narrowed to its own ids by the allow itself
-/// (record 0031), though the kind is not self-scoped.
+/// The caller that the kit's rules allow every verb but `Describe` on the kind `note`, and `Get`, `List` and `Watch` of the config
+/// kind `plan`, narrowed to its own ids by the allow itself (record 0031), though neither kind is self-scoped.
 pub(super) const TUNER: &str = "tuner";
 /// The value that the kit's values hook refuses.
 const REFUSED_VALUE: &[u8] = b"refused-by-the-values-hook";
@@ -65,10 +66,14 @@ fn kind_decl(name: &str, segment: &str, class: Class, scope: Scope) -> KindDecla
     }
 }
 
+/// The descriptor set of the kit's typed config kind (`blocks/state/testdata/kit`, built by `just state-kit-descriptors`).
+pub(super) const KIT_DESCRIPTORS: &[u8] = include_bytes!("../../testdata/kit/kit.binpb");
+
 /// The kit's declaration of test kinds, as the key kit declares its own purposes: a durable kind of a tenant with an index (`note`,
-/// watchable), a durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a config kind (`plan`), a
-/// secret kind (`token`), a watchable temp kind of the scope (`signal`), a self-scoped one (`claim`) and a watchable durable kind of
-/// either scope (`wrap`, record 0030), written in a tenant or with none.
+/// watchable), a durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a watchable config kind
+/// with no message (`plan`), a config kind typed by the message `atoom.statekit.v1.Rate` (`rate`, record 0032), an opaque config kind
+/// (`notice`), a secret kind (`token`), a watchable temp kind of the scope (`signal`), a self-scoped one (`claim`) and a watchable
+/// durable kind of either scope (`wrap`, record 0030), written in a tenant or with none.
 #[must_use]
 pub fn declaration() -> Declaration {
     let mut note = kind_decl("Note", "note", Class::CLASS_DURABLE, Scope::SCOPE_TENANT);
@@ -87,6 +92,13 @@ pub fn declaration() -> Declaration {
     ticket.ttl_max = pb(TICKET_MAX).into();
     let mut plan = kind_decl("Plan", "plan", Class::CLASS_CONFIG, Scope::SCOPE_SCOPE);
     plan.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
+    plan.watchable = true;
+    let mut rate = kind_decl("Rate", "rate", Class::CLASS_CONFIG, Scope::SCOPE_SCOPE);
+    rate.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
+    rate.message = "atoom.statekit.v1.Rate".into();
+    rate.message_descriptors = KIT_DESCRIPTORS.to_vec();
+    let mut notice = kind_decl("Notice", "notice", Class::CLASS_CONFIG, Scope::SCOPE_SCOPE);
+    notice.payload = PayloadForm::PAYLOAD_FORM_OPAQUE.into();
     let token = kind_decl("Token", "token", Class::CLASS_SECRET, Scope::SCOPE_SCOPE);
     let mut signal = kind_decl("Signal", "signal", Class::CLASS_TEMP, Scope::SCOPE_SCOPE);
     signal.ttl_default = pb(SIGNAL_DEFAULT).into();
@@ -102,7 +114,7 @@ pub fn declaration() -> Declaration {
     Declaration {
         name: "state-kit".into(),
         kinds: vec![
-            note, setting, vault, ticket, plan, token, signal, claim, wrap,
+            note, setting, vault, ticket, plan, rate, notice, token, signal, claim, wrap,
         ],
         ..Declaration::default()
     }
@@ -113,19 +125,23 @@ pub fn declaration() -> Declaration {
 /// name (the rules hook checks whose, as record 0028 says); the tuner may do everything to the kind `note`, and the rules allow it its
 /// own ids only (record 0031). A write to an address of a tenant needs the authorization `tenant:<tenant>`, which the block hands over
 /// unread.
-pub(super) struct KitRules;
+pub(crate) struct KitRules;
 
 impl Rules for KitRules {
     fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<Allow, Refusal>> {
         Box::pin(async move {
             let claim = call.kind.is_some_and(|k| k.segment == "claim");
             let note = call.kind.is_some_and(|k| k.segment == "note");
+            let plan = call.kind.is_some_and(|k| k.segment == "plan");
             let allowed = match call.caller {
                 WRITER => call.verb != Verb::Describe,
                 READER => matches!(call.verb, Verb::Get | Verb::Describe),
                 WATCHER => matches!(call.verb, Verb::Get | Verb::List | Verb::Watch),
                 ALICE | BOB => claim && call.verb != Verb::Describe,
-                TUNER => note && call.verb != Verb::Describe,
+                TUNER => {
+                    (note && call.verb != Verb::Describe)
+                        || (plan && matches!(call.verb, Verb::Get | Verb::List | Verb::Watch))
+                }
                 _ => false,
             };
             if !allowed {
@@ -211,6 +227,9 @@ pub(super) struct Host {
     block: Client,
     pub(super) store: Client,
     pub(super) heard: Heard,
+    /// The host's config source and the key that signs its documents.
+    pub(super) config: KitConfig,
+    reloader: Option<Reloader>,
     /// Seconds added to the real clock.
     later: Arc<AtomicU64>,
 }
@@ -219,6 +238,8 @@ pub(super) struct Host {
 pub(super) struct Setup {
     pub(super) bookmark_every: Duration,
     pub(super) binding: Option<Client>,
+    /// The config source and its documents; None for the kit's default, every document at seq 1.
+    pub(super) config: Option<KitConfig>,
 }
 
 impl Default for Setup {
@@ -226,6 +247,7 @@ impl Default for Setup {
         Self {
             bookmark_every: crate::BOOKMARK_EVERY,
             binding: None,
+            config: None,
         }
     }
 }
@@ -241,7 +263,7 @@ impl Host {
             store,
             Setup {
                 bookmark_every: every,
-                binding: None,
+                ..Setup::default()
             },
         )
         .await
@@ -253,20 +275,31 @@ impl Host {
         let heard = Heard::default();
         let later = Arc::new(AtomicU64::new(0));
         let l = later.clone();
+        let config = match setup.config {
+            Some(c) => c,
+            None => KitConfig::new()?,
+        };
         let opts = Options::new(scope.clone(), KitRules, identify)
             .declare(declaration())
             // The kit binds store/memory, which is lossy, to the durable class on purpose (record 0017).
             .durable(Binding::new(bound.clone()).allow_lossy_for_durable())
             .temp(Binding::new(bound))
             .values(KitValues)
+            .config(config.binding()?)
+            .secrets(config.source.client())
+            .config_set(KitConfigSet)
             .events(heard.clone())
             .bookmark_every(setup.bookmark_every)
             .clock(move || SystemTime::now() + Duration::from_secs(l.load(Ordering::Relaxed)));
-        let block = start(opts)
+        // On the heap: the start reads every config document, and a case that starts a host would carry all of it on its stack.
+        let block = Box::pin(start(opts))
             .await
             .map_err(|e| anyhow::anyhow!("the block did not start: {e}"))?;
+        let reloader = block.config();
         Ok(Self {
             scope,
+            config,
+            reloader,
             // A watch outlives the default deadline of an in-process call (30 seconds): the kit gives its calls ten minutes.
             block: atoom_socket::in_process_with(
                 block.router(),
@@ -290,6 +323,11 @@ impl Host {
 
     pub(super) fn writer(&self) -> StateServiceClient<Transport> {
         self.rpc(Some(WRITER))
+    }
+
+    /// The handle that reloads the host's config.
+    pub(super) fn reloader(&self) -> anyhow::Result<Reloader> {
+        self.reloader.clone().context("the block has no config")
     }
 
     pub(super) fn advance(&self, by: Duration) {
@@ -392,10 +430,10 @@ pub async fn suite(store: Client) -> Vec<Case> {
         run_case("values_hook", values(&store)).await,
         run_case("read_only_classes", read_only(&store)).await,
         run_case("describe", describe(&store)).await,
-        run_case("later_slices_unimplemented", unimplemented(&store)).await,
         run_case("typed_client", typed(&store)).await,
     ];
     cases.extend(Box::pin(super::list_watch::suite(&store)).await);
+    cases.extend(Box::pin(config_secrets::suite(&store)).await);
     cases
 }
 
@@ -432,11 +470,14 @@ async fn collide(store: &Client) -> anyhow::Result<()> {
 /// The durable class refuses a lossy store unless the binding says so on purpose (records 0012, 0017). The kit's store must be lossy
 /// for this case: the kit is run over store/memory.
 async fn lossy_refused(store: &Client) -> anyhow::Result<()> {
+    let config = KitConfig::new()?;
     let r = start(
         Options::new(new_scope(), KitRules, identify)
             .declare(declaration())
             .durable(Binding::new(store.clone()))
-            .temp(Binding::new(store.clone())),
+            .temp(Binding::new(store.clone()))
+            .config(config.binding()?)
+            .secrets(config.source.client()),
     )
     .await;
     match r {
@@ -473,7 +514,7 @@ async fn unbound(store: &Client) -> anyhow::Result<()> {
     }
 }
 
-/// The events hook hears the start, with the scope and the declarations.
+/// The events hook hears the start, with the scope and the declarations, then the config loaded, with each document's kind and seq.
 async fn started(store: &Client) -> anyhow::Result<()> {
     let h = Host::start(store).await?;
     let events = h.heard.take();
@@ -485,7 +526,16 @@ async fn started(store: &Client) -> anyhow::Result<()> {
                 durable,
                 temp,
             },
+            Event::Loaded { documents },
         ] => {
+            let loaded: Vec<_> = documents
+                .iter()
+                .map(|d| (d.kind.as_str(), d.seq, d.sha384.len()))
+                .collect();
+            ensure!(
+                loaded == [("Plan", 1, 96), ("Rate", 1, 96), ("Notice", 1, 96)],
+                "loaded {loaded:?}"
+            );
             ensure!(scope == &h.scope, "the scope is {scope}");
             ensure!(
                 declarations == &["state-kit".to_owned()],
@@ -1347,67 +1397,6 @@ async fn describe(store: &Client) -> anyhow::Result<()> {
         .collect();
     ensure!(got == want, "described {got:?}");
     Ok(())
-}
-
-/// What the later slices of the block serve answers `unimplemented`, never a wrong answer.
-async fn unimplemented(store: &Client) -> anyhow::Result<()> {
-    let h = Host::start(store).await?;
-    let w = h.writer();
-    let code = |r: Result<(), ConnectError>, what: &str| -> anyhow::Result<()> {
-        match r {
-            Err(e) if e.code == ErrorCode::Unimplemented => Ok(()),
-            Err(e) => bail!("{what}: {}", e.code.as_str()),
-            Ok(()) => bail!("{what}: answered"),
-        }
-    };
-    code(
-        get(&w, addr("", "plan", "x")).await.map(|_| ()),
-        "a get of a config kind",
-    )?;
-    code(
-        get(&w, addr("", "token", "x")).await.map(|_| ()),
-        "a get of a secret kind",
-    )?;
-    code(
-        w.list(ListRequest {
-            kind: "plan".into(),
-            ..ListRequest::default()
-        })
-        .await
-        .map(|_| ()),
-        "a list of a config kind",
-    )?;
-    code(
-        w.list(ListRequest {
-            kind: "token".into(),
-            ..ListRequest::default()
-        })
-        .await
-        .map(|_| ()),
-        "a list of a secret kind",
-    )?;
-    code(
-        match w
-            .watch(WatchRequest {
-                kind: "plan".into(),
-                ..WatchRequest::default()
-            })
-            .await
-        {
-            Ok(mut s) => s.message().await.map(|_| ()),
-            Err(e) => Err(e),
-        },
-        "a watch of a config kind",
-    )?;
-    code(
-        w.get_signed_config(GetSignedConfigRequest {
-            kind: "plan".into(),
-            ..GetSignedConfigRequest::default()
-        })
-        .await
-        .map(|_| ()),
-        "GetSignedConfig",
-    )
 }
 
 /// A Protobuf message for the typed client: the kit's values are `IndexEntry` messages, which every crate has.

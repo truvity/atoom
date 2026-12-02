@@ -1,6 +1,6 @@
 [package]
 name = "atoom-blocks-state"
-description = "The state block (record 0028): items of declared kinds kept in the store port per storage class, the registry of kinds each consumer declares and the host merges, the generic checks of every call, the host's hooks (rules, values, config set, events), the typed client State<K> and the conformance kit. Its contract is atoom.state.v1alpha1.StateService."
+description = "The state block (record 0028): items of declared kinds kept in the store port per storage class, the registry of kinds each consumer declares and the host merges, the generic checks of every call, the host's hooks (rules, values, config set, events), signed config typed by each kind's Protobuf message and secrets read by derived names (record 0032), the typed client State<K> and the conformance kit. Its contract is atoom.state.v1alpha1.StateService."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,7 +18,9 @@ doctest = false
 [dependencies]
 anyhow = "1"
 atoom-common = { path = "../../common" }
+atoom-signed = { path = "../../signed" }
 atoom-socket = { path = "../../socket" }
+atoom-source = { path = "../../source" }
 atoom-store = { path = "../../store" }
 # The digest that binds a page token of a listing to its query and its caller (SHA-384), as in the other crates.
 aws-lc-rs = "1"
@@ -29,8 +31,15 @@ buffa-types = { version = "=0.9.2", features = ["json"] }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
 futures = "0.3"
 http = "1"
+# A config kind's item is parsed into its declared message and served as its bytes (record 0032): a dynamic message, which buffa has
+# not, so prost and prost-reflect besides buffa.
+prost = "0.14"
+prost-reflect = { version = "0.16", default-features = false, features = ["serde"] }
+# The protovalidate rules of a declared message, standard and CEL, compiled from the descriptor at run time (record 0032).
+prost-protovalidate = { version = "0.6.1", default-features = false, features = ["cel"] }
 # The generated messages derive serde for the JSON form (the buffa `json` feature).
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 tracing = "0.1"
 

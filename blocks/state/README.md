@@ -2,12 +2,12 @@
 
 The `state` block ([record 0008](../../docs/decisions/0008-blocks.md), [record 0028](../../docs/decisions/0028-the-state-block-and-its-registry-of-kinds.md)): items of declared kinds, addressed by tenant, kind and id, kept in the [store port](../../store/docs/store-port.md) per storage class; the registry of kinds that each consumer declares as data and the host merges; the checks of every call that need no product knowledge; and the host's hooks for the rest. Moved from sluis's store@, which becomes its host. The page is [docs/state-block.md](docs/state-block.md).
 
-Two slices of the block are built (record 0028, "The order of the pull requests"): `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port. The signed config and the secrets, the thin main and the counters follow.
+Three slices of the block are built (record 0028, "The order of the pull requests"): `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port; then the signed config and the secrets over the source port ([record 0032](../../docs/decisions/0032-signed-config-and-secrets-in-the-state-block.md)): each config kind's document verified with [`signed`](../../signed/README.md), its JSON items parsed into the kind's declared Protobuf message and validated with its protovalidate rules, served as the message's bytes, the snapshot all or nothing with its reload, `GetSignedConfig`, the offline check, and each secret read by the name derived from its kind and id, `<segment>--<id>`. The thin main and the counters follow.
 
 | | |
 | --- | --- |
 | Contract | `atoom.state.v1alpha1.StateService` ([state.proto](proto/atoom/state/v1alpha1/state.proto)): `Get`, `List`, `Write`, `Watch`, `GetSignedConfig`, `Describe`; the declaration (`Declaration`, `KindDeclaration`); Go stubs in `gen/`, Rust stubs in the crate (made by `build.rs`) |
-| Library | Rust crate `atoom-blocks-state`: `start(Options::new(scope, rules, identify).declare(..).durable(Binding::new(..)).temp(..))` returns the `StateBlock`; `StateBlock::router()` is the ConnectRPC handler, to call in process (`atoom_socket::in_process`) or serve on a socket. The hooks are `hooks::Rules` (required; it answers `hooks::Allow::Any`, or `Allow::OwnIds` to narrow a call to the caller's own ids, [record 0031](../../docs/decisions/0031-an-allow-to-the-callers-own-ids.md)), `Values`, `ConfigSet` and `Events`; `registry::Registry` merges the declarations; `client::State<K>` is the typed client, and `client::Watch<K>` its list-watch loop |
+| Library | Rust crate `atoom-blocks-state`: `start(Options::new(scope, rules, identify).declare(..).durable(Binding::new(..)).temp(..).config(ConfigBinding::new(source, publishers)).secrets(source))` returns the `StateBlock`; `StateBlock::router()` is the ConnectRPC handler, `StateBlock::config()` the `Reloader` (`reload`, `run`), to call in process (`atoom_socket::in_process`) or serve on a socket. The hooks are `hooks::Rules` (required; it answers `hooks::Allow::Any`, or `Allow::OwnIds` to narrow a call to the caller's own ids, [record 0031](../../docs/decisions/0031-an-allow-to-the-callers-own-ids.md)), `Values`, `ConfigSet` and `Events`; `registry::Registry` merges the declarations; `client::State<K>` is the typed client, and `client::Watch<K>` its list-watch loop |
 | Go | module `github.com/truvity/atoom/blocks/state`: the stubs, and the typed client `state.Client[T]` (`state.New(rpc, segment, newT)`: get, list and the writes; no watch loop), for a Go consumer that reaches the block over a socket |
 | Kit | module `atoom_blocks_state::conformance` (`suite(store)`, `declaration()`, `report`), run by `just conformance-state` over `store/memory` on a socket (`tools/scripts/conformance-state.sh`) |
 
@@ -16,10 +16,13 @@ let block = atoom_blocks_state::start(
     Options::new("prod", MyRules, |ctx| my_caller(ctx))     // the scope is the instance's; the rules hook is required
         .declare(my_declaration())                         // each consumer's kinds, merged; a name or segment twice refuses the start
         .durable(Binding::new(atoom_socket::dial(durable)))  // must declare strict durability
-        .temp(Binding::new(atoom_socket::dial(temp))),
+        .temp(Binding::new(atoom_socket::dial(temp)))
+        .config(ConfigBinding::new(atoom_socket::dial(config), publishers))  // each config kind's document, named by its segment
+        .secrets(atoom_socket::dial(secrets)),             // each secret by its derived name, <segment>--<id>
 )
 .await?;
+let reloader = block.config();                             // Some when a config kind is declared: tokio::spawn its run()
 let client = atoom_socket::in_process(block.router());
 ```
 
-Dependencies: the `store` port (the bindings), `common` (the refusal detail and the index entries), `socket` (the clients of the drivers and the in-memory transport), and the ConnectRPC and Protobuf runtimes.
+Dependencies: the `store` and `source` ports (the bindings), `signed` (the signed document's verifier, with no engine; record 0032), `common` (the refusal detail and the index entries), `socket` (the clients of the drivers and the in-memory transport), the ConnectRPC and Protobuf runtimes, and, for the config items, `prost-reflect` (dynamic messages and the Protobuf JSON mapping) and `prost-protovalidate` (the protovalidate rules, with CEL). The kit's typed config kind is built from [testdata/kit](testdata/kit) by `just state-kit-descriptors`.

@@ -1,0 +1,8 @@
+# The messages of the state kit's typed config kinds (record 0032). Not a module of the root buf.yaml: it imports protovalidate from the
+# Buf Schema Registry, which no contract of the repository does. `just state-kit-descriptors` builds kit.binpb from it; the kit and the
+# block's tests read that file, so a run needs no network.
+version: v2
+modules:
+  - path: proto
+deps:
+  - buf.build/bufbuild/protovalidate
