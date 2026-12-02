@@ -9,7 +9,13 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
 
 fn read(file: &str) -> Value {
-    let path = format!("{}/testdata/{file}", env!("CARGO_MANIFEST_DIR"));
+    // The signed document's vectors are the signed crate's (record 0032), run here again through the names this crate re-exports.
+    let dir = if file == "signed-document.json" {
+        "../signed/testdata"
+    } else {
+        "testdata"
+    };
+    let path = format!("{}/{dir}/{file}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_slice(&std::fs::read(&path).expect("read the vectors"))
         .expect("parse the vectors")
 }

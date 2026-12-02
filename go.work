@@ -23,6 +23,7 @@ use (
 	./key/usbccid
 	./key/yubikeypiv
 	./policy
+	./signed
 	./socket
 	./source
 	./source/appconfig
@@ -72,6 +73,8 @@ replace github.com/truvity/atoom/key/usbccid v0.13.0 => ./key/usbccid
 replace github.com/truvity/atoom/key/yubikeypiv v0.13.0 => ./key/yubikeypiv
 
 replace github.com/truvity/atoom/policy v0.13.0 => ./policy
+
+replace github.com/truvity/atoom/signed v0.13.0 => ./signed
 
 replace github.com/truvity/atoom/socket v0.13.0 => ./socket
 

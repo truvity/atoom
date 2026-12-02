@@ -18,6 +18,7 @@ members = [
   "index/conformance",
   "index/sqlite",
   "policy",
+  "signed",
   "socket",
   "source",
   "source/conformance",

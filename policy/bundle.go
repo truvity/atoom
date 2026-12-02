@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+
+	"github.com/truvity/atoom/signed"
 )
 
 // The classes of a Fault: what part of a bundle failed. The decision test set compares the class and the id, never the text of the
@@ -85,31 +87,31 @@ func validID(s string) bool {
 // ParseBundle reads the payload of a verified document (record 0019, "The payload"). It checks the shape and the ids and parses no
 // Cedar: that is Compile's.
 func ParseBundle(payload []byte) (*Bundle, error) {
-	top, ok := parseObject(payload)
+	top, ok := signed.ParseObject(payload)
 	if !ok {
 		return nil, fault(ClassPayload, "", "not a JSON object")
 	}
-	if !top.only("schema", "policies", "templates", "links") {
+	if !top.Only("schema", "policies", "templates", "links") {
 		return nil, fault(ClassPayload, "", "a member that is not schema, policies, templates or links")
 	}
 	b := &Bundle{Policies: map[string]string{}, Templates: map[string]string{}}
-	schema, ok := top.str("schema")
+	schema, ok := top.Str("schema")
 	if !ok {
 		return nil, fault(ClassPayload, "schema", "needs the schema, a string")
 	}
 	b.Schema = schema
-	if _, present := top.get("policies"); !present {
+	if _, present := top.Get("policies"); !present {
 		return nil, fault(ClassPayload, "policies", "needs the policies, an object")
 	}
 	if err := texts(top, "policies", b.Policies); err != nil {
 		return nil, err
 	}
-	if _, present := top.get("templates"); present {
+	if _, present := top.Get("templates"); present {
 		if err := texts(top, "templates", b.Templates); err != nil {
 			return nil, err
 		}
 	}
-	if v, present := top.get("links"); present {
+	if v, present := top.Get("links"); present {
 		arr, isArr := v.([]any)
 		if !isArr {
 			return nil, fault(ClassPayload, "links", "links is a list")
@@ -138,14 +140,14 @@ func ParseBundle(payload []byte) (*Bundle, error) {
 	return b, nil
 }
 
-func texts(top *object, member string, into map[string]string) error {
-	v, _ := top.get(member)
-	o, ok := v.(*object)
+func texts(top *signed.Object, member string, into map[string]string) error {
+	v, _ := top.Get(member)
+	o, ok := v.(*signed.Object)
 	if !ok {
 		return fault(ClassPayload, member, member+" is an object of id to text")
 	}
-	for i, id := range o.keys {
-		text, isStr := o.vals[i].(string)
+	for i, id := range o.Keys {
+		text, isStr := o.Values[i].(string)
 		if !validID(id) || !isStr {
 			return fault(ClassPayload, member, member+" is an object of id to text, each id of the form of record 0019")
 		}
@@ -155,25 +157,25 @@ func texts(top *object, member string, into map[string]string) error {
 }
 
 func readLink(x any) (Link, error) {
-	o, ok := x.(*object)
-	if !ok || !o.exactly("id", "template", "values") {
+	o, ok := x.(*signed.Object)
+	if !ok || !o.Exactly("id", "template", "values") {
 		return Link{}, fault(ClassPayload, "links", "a link has id, template and values, and no other member")
 	}
-	id, ok1 := o.str("id")
-	tpl, ok2 := o.str("template")
-	vals, _ := o.get("values")
-	vo, ok3 := vals.(*object)
+	id, ok1 := o.Str("id")
+	tpl, ok2 := o.Str("template")
+	vals, _ := o.Get("values")
+	vo, ok3 := vals.(*signed.Object)
 	if !ok1 || !ok2 || !ok3 || !validID(id) || !validID(tpl) {
 		return Link{}, fault(ClassPayload, "links", "a link has id, template and values, and no other member")
 	}
 	l := Link{ID: id, Template: tpl, Values: map[string]EntityRef{}}
-	for i, slot := range vo.keys {
-		e, isObj := vo.vals[i].(*object)
-		if (slot != "?principal" && slot != "?resource") || !isObj || !e.exactly("type", "id") {
+	for i, slot := range vo.Keys {
+		e, isObj := vo.Values[i].(*signed.Object)
+		if (slot != "?principal" && slot != "?resource") || !isObj || !e.Exactly("type", "id") {
 			return Link{}, fault(ClassPayload, "links", "the values of a link map ?principal and ?resource to an entity of type and id")
 		}
-		t, okT := e.str("type")
-		eid, okI := e.str("id")
+		t, okT := e.Str("type")
+		eid, okI := e.Str("id")
 		if !okT || !okI {
 			return Link{}, fault(ClassPayload, "links", "the values of a link map ?principal and ?resource to an entity of type and id")
 		}

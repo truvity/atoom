@@ -1,0 +1,21 @@
+[package]
+name = "atoom-signed"
+description = "The signed document (records 0019 and 0032): a JWS in the general JSON serialisation, ES384, with kid, seq and kind in its protected header, verified under the keys a host pins, and the strict JSON reader of its profile. It links no engine: the policy loader re-exports it, and the state block reads signed config with it. The Go twin is the module github.com/truvity/atoom/signed, and both run the vectors in testdata/."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "atoom_signed"
+
+[dependencies]
+aws-lc-rs = "1"
+base64 = "0.22"
+serde = "1"
+serde_json = "1"

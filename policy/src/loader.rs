@@ -12,8 +12,8 @@ use atoom_source::atoom::source::v1alpha1::{
 use connectrpc::ConnectError;
 
 use crate::bundle::Fault;
-use crate::document::{Publisher, Refused, Sequence, sequence, verify};
 use crate::set::Set;
+use atoom_signed::{Publisher, Refused, Sequence, sequence, verify};
 
 /// The name the bundle is read by through the source port (the file driver serves it from `policy-bundle.jws`).
 pub const DEFAULT_NAME: &str = "policy-bundle";

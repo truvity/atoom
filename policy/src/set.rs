@@ -12,7 +12,7 @@ use cedar_policy::{
 };
 
 use crate::bundle::{Bundle, Class, Fault, fault};
-use crate::document::Verified;
+use atoom_signed::Verified;
 
 /// A compiled policy set. It never changes; a reload builds a new one.
 pub struct Set {
