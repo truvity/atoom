@@ -1,6 +1,6 @@
 # 0028. The `state` block: a Rust library with a registry of kinds that each product declares, hooks for the host's rules, and counters as a later slice
 
-Status: accepted, 2026-11-30 (the owner's answers: Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 A, Q9 A; step B7 of the [plan](../plan.md); the owner asked on 2026-11-30 to move it forward); partly superseded by [0030](0030-a-kind-of-either-scope.md), a third scope, and by [0031](0031-an-allow-to-the-callers-own-ids.md), an allow to the caller's own ids
+Status: accepted, 2026-11-30 (the owner's answers: Q1 A, Q2 A, Q3 A, Q4 A, Q5 A, Q6 A, Q7 A, Q8 A, Q9 A; step B7 of the [plan](../plan.md); the owner asked on 2026-11-30 to move it forward); partly superseded by [0030](0030-a-kind-of-either-scope.md), a third scope, and by [0031](0031-an-allow-to-the-callers-own-ids.md), an allow to the caller's own ids, and by [0032](0032-signed-config-and-secrets-in-the-state-block.md), config items typed by a Protobuf message instead of a JSON Schema (Q4 A) and the verifier in the shared library `signed` instead of `policy`
 
 ## Context
 

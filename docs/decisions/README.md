@@ -41,6 +41,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0029](0029-the-postgres-store-driver.md) | The PostgreSQL store driver: its tables, its guard, its change log and its connection | 2026-11-30 |
 | [0030](0030-a-kind-of-either-scope.md) | A kind of either scope: `SCOPE_EITHER`, for a kind of a tenant that is also written with none (partly supersedes 0028) | 2026-11-30 |
 | [0031](0031-an-allow-to-the-callers-own-ids.md) | An allow to the caller's own ids: the rules hook of the state block narrows a call per caller, kind and verb (partly supersedes 0028) | 2026-12-01 |
+| [0032](0032-signed-config-and-secrets-in-the-state-block.md) | Signed config and secrets in the state block: the shared verifier `signed`, config items as JSON typed and validated by a Protobuf message, secret names derived from the kind and the id (partly supersedes 0028) | 2026-12-02 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
@@ -54,4 +55,4 @@ No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numb
 
 ## Archive
 
-[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030 and 0028 (the rules hook's answer) by 0031; each stays in place with a note in its status.
+[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031 and 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032; each stays in place with a note in its status.
