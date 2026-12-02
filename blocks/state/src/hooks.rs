@@ -4,9 +4,9 @@
 //! - [`Rules`] is required: the block asks it before any data is touched, on every call, and there is no default allow. An allow
 //!   may narrow the call to the caller's own ids ([`Allow::OwnIds`], record 0031).
 //! - [`Values`] (optional) checks a durable or temp value for what the declaration cannot say.
-//! - [`ConfigSet`] (optional) checks a whole config snapshot before it swaps. The block loads config in a later slice; the hook is
-//!   declared now so that a host is written once.
-//! - [`Events`] (optional) hears the start and every refusal, and turns them into the host's own facts. Its failure never fails a call.
+//! - [`ConfigSet`] (optional) checks a whole config snapshot before it is first served and before every swap (record 0032).
+//! - [`Events`] (optional) hears the start, each load and reload of the config, and every refusal, and turns them into the host's own
+//!   facts. Its failure never fails a call.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -154,7 +154,8 @@ pub trait Values: Send + Sync + 'static {
     fn check(&self, kind: &Kind, tenant: &str, id: &str, value: &[u8]) -> bool;
 }
 
-/// A config snapshot as the [`ConfigSet`] hook sees it: the items of each config kind, by segment and id.
+/// A config snapshot as the [`ConfigSet`] hook sees it: the items of each config kind, by segment and id, as the block serves them (a
+/// typed kind's message bytes, an untyped kind's canonical JSON, an opaque kind's payload; record 0032).
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub(crate) kinds: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
@@ -173,7 +174,8 @@ impl Snapshot {
     }
 }
 
-/// The host's check of a whole config snapshot before it swaps, for rules that span kinds. A refusal keeps the snapshot in force.
+/// The host's check of a whole config snapshot before it is served, for rules that span kinds. A refusal at the start refuses the start;
+/// a refusal of a reload keeps the snapshot in force.
 pub trait ConfigSet: Send + Sync + 'static {
     /// Accepts the snapshot, or refuses it with the name of the rule it breaks.
     ///
@@ -213,6 +215,29 @@ pub enum Event {
         /// watch stream that ends in an error is heard too, after its call returned.
         reason: String,
     },
+    /// The config was loaded at the start, or a reload swapped a new snapshot in: every document in force (record 0032).
+    Loaded {
+        /// Each document of the snapshot, in the order of the registry.
+        documents: Vec<Loaded>,
+    },
+    /// A reload of the config was refused, and the snapshot in force stays.
+    ConfigRefused {
+        /// The name of the kind whose document failed; None for the source or the set as a whole.
+        kind: Option<String>,
+        /// The rule that was broken, never a value.
+        reason: String,
+    },
+}
+
+/// A document of a config kind as the block reports it: what an audit fact names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Loaded {
+    /// The kind's name.
+    pub kind: String,
+    /// The document's `seq`.
+    pub seq: u64,
+    /// The SHA-384 of the payload in lower-case hex: `sha384sum` of the reviewed file.
+    pub sha384: String,
 }
 
 /// The host's hearing of what the block does. The block waits for it, so a host that writes facts bounds its own time; a failure of

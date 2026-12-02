@@ -2,7 +2,7 @@
 //! (`service.rs`): what was sluis's (the rule matrix, the grant, the kinds' own exceptions, the audit facts) is the host's hooks here.
 //! The caller is the one the host names from the transport; no request field says who it is, and a request names no scope.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,13 +25,15 @@ use connectrpc::{
 use crate::address::{self, valid_part};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
-    Address, Class, Consistency, Declaration, DescribeRequest, DescribeResponse, GetRequest,
-    GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item, ListRequest, ListResponse,
-    Scope, StateService, StateServiceExt, Treatment, Verb as WireVerb, WatchRequest, WatchResponse,
-    WriteRequest, WriteResponse,
+    Address, ChangeType, Class, Consistency, Declaration, DescribeRequest, DescribeResponse,
+    GetRequest, GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item, ListRequest,
+    ListResponse, Scope, StateService, StateServiceExt, Treatment, Verb as WireVerb, WatchRequest,
+    WatchResponse, WriteRequest, WriteResponse,
 };
+use crate::config::{Config, ConfigBinding, ConfigError, Reloader, Snap};
 use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
+use crate::secret::{SecretError, Secrets, secret_name};
 use crate::store::{Binding, Store, StoreError};
 use crate::watch::{self, LogWatch, Slots};
 
@@ -42,6 +44,9 @@ pub const BATCH_MAX: usize = 64;
 /// (blocks/seal, docs/seal-block.md "The envelope").
 const ENVELOPE_VERSION: u8 = 0x01;
 const ENVELOPE_MIN: usize = 34;
+
+/// The version of a secret item: a secret does not change under a running instance (record 0032).
+const SECRET_VERSION: u64 = 1;
 
 /// The default and the largest page of a `List` (the driver's page is at most 500).
 const PAGE_DEFAULT: i32 = 100;
@@ -64,6 +69,8 @@ pub struct Options {
     events: Option<Arc<dyn Events>>,
     durable: Option<Binding>,
     temp: Option<Binding>,
+    config: Option<ConfigBinding>,
+    secrets: Option<atoom_socket::Client>,
     clock: Clock,
     bookmark_every: Duration,
 }
@@ -86,6 +93,8 @@ impl Options {
             events: None,
             durable: None,
             temp: None,
+            config: None,
+            secrets: None,
             clock: Arc::new(SystemTime::now),
             bookmark_every: watch::BOOKMARK_EVERY,
         }
@@ -113,6 +122,21 @@ impl Options {
         self
     }
 
+    /// Binds the config class: a source driver that serves each config kind's signed document by the kind's segment, and the keys the
+    /// host pins (record 0032). Every config kind is loaded at the start.
+    #[must_use]
+    pub fn config(mut self, binding: ConfigBinding) -> Self {
+        self.config = Some(binding);
+        self
+    }
+
+    /// Binds the secret class: a source driver that serves each secret by its derived name, `<segment>--<id>` (record 0032).
+    #[must_use]
+    pub fn secrets(mut self, source: atoom_socket::Client) -> Self {
+        self.secrets = Some(source);
+        self
+    }
+
     /// The host's check of durable and temp values.
     #[must_use]
     pub fn values(mut self, values: impl Values) -> Self {
@@ -120,7 +144,7 @@ impl Options {
         self
     }
 
-    /// The host's check of a whole config snapshot. Kept for the config slice of the block, which asks it before a snapshot swaps.
+    /// The host's check of a whole config snapshot, asked before the first snapshot is served and before every swap.
     #[must_use]
     pub fn config_set(mut self, check: impl ConfigSet) -> Self {
         self.config_set = Some(Arc::new(check));
@@ -157,9 +181,9 @@ pub enum StartError {
     Scope,
     /// A declaration, or the merge of the declarations, is refused.
     Declaration(DeclarationError),
-    /// A declared durable or temp kind has no binding for its class.
+    /// A declared kind has no binding for its class.
     Unbound {
-        /// The class: `durable` or `temp`.
+        /// The class: `durable`, `temp`, `config` or `secret`.
         class: &'static str,
         /// The first kind of that class.
         kind: String,
@@ -176,6 +200,9 @@ pub enum StartError {
         /// The class of its binding.
         class: &'static str,
     },
+    /// The config could not be loaded: a document is absent or refused, an item breaks its kind's rules, or the host's config set
+    /// check refused the snapshot (record 0032).
+    Config(ConfigError),
 }
 
 impl fmt::Display for StartError {
@@ -193,6 +220,7 @@ impl fmt::Display for StartError {
             StartError::Store { class } => {
                 write!(f, "the store of the {class} class did not answer")
             }
+            StartError::Config(e) => write!(f, "{e}"),
         }
     }
 }
@@ -206,11 +234,11 @@ pub struct StateBlock {
     rules: Arc<dyn Rules>,
     identify: Identify,
     values: Option<Arc<dyn Values>>,
-    #[allow(dead_code)] // the config slice asks it before a snapshot swaps
-    config_set: Option<Arc<dyn ConfigSet>>,
     events: Option<Arc<dyn Events>>,
     durable: Option<Store>,
     temp: Option<Store>,
+    config: Option<Arc<Config>>,
+    secrets: Option<Secrets>,
     clock: Clock,
     /// The watches that are open, by caller (at most [`watch::MAX_WATCHES_PER_CALLER`] each).
     watches: Slots,
@@ -221,8 +249,8 @@ pub struct StateBlock {
 ///
 /// # Errors
 ///
-/// A [`StartError`]: a scope that is not a part, a declaration that is refused, a durable or temp kind with no binding, a durable
-/// binding that is not `strict`, or a driver that does not answer.
+/// A [`StartError`]: a scope that is not a part, a declaration that is refused, a kind with no binding for its class, a durable
+/// binding that is not `strict`, a driver that does not answer, or config that does not load.
 pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     if !valid_part(&o.scope) {
         return Err(StartError::Scope);
@@ -231,6 +259,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     for (class, name, bound) in [
         (Class::CLASS_DURABLE, "durable", o.durable.is_some()),
         (Class::CLASS_TEMP, "temp", o.temp.is_some()),
+        (Class::CLASS_CONFIG, "config", o.config.is_some()),
+        (Class::CLASS_SECRET, "secret", o.secrets.is_some()),
     ] {
         if let Some(k) = registry.kinds().iter().find(|k| k.class == class)
             && !bound
@@ -281,16 +311,39 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
         }
         None => None,
     };
+    // Every config kind is loaded now: the block never serves a config kind without its document.
+    let config = match &o.config {
+        Some(b)
+            if registry
+                .kinds()
+                .iter()
+                .any(|k| k.class == Class::CLASS_CONFIG) =>
+        {
+            Some(Arc::new(
+                Box::pin(Config::start(
+                    &o.scope,
+                    &registry,
+                    b,
+                    o.config_set.clone(),
+                    o.events.clone(),
+                ))
+                .await
+                .map_err(StartError::Config)?,
+            ))
+        }
+        _ => None,
+    };
     let block = StateBlock {
         scope: o.scope,
         registry,
         rules: o.rules,
         identify: o.identify,
         values: o.values,
-        config_set: o.config_set,
         events: o.events,
         durable,
         temp,
+        config,
+        secrets: o.secrets.as_ref().map(Secrets::new),
         clock: o.clock,
         watches: Slots::default(),
         bookmark_every: o.bookmark_every,
@@ -303,6 +356,13 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
             temp: names.1,
         })
         .await;
+    if let Some(c) = &block.config {
+        block
+            .emit(Event::Loaded {
+                documents: c.summary(),
+            })
+            .await;
+    }
     Ok(block)
 }
 
@@ -317,8 +377,6 @@ struct Refuse {
     verb: Option<Verb>,
     /// The operation of a batch a transaction refusal is about.
     op: Option<usize>,
-    /// The method exists and the feature is not served yet: the wire error carries no reason.
-    unserved: bool,
 }
 
 fn refuse(code: ErrorCode, reason: &str, path: impl Into<String>) -> Refuse {
@@ -329,18 +387,11 @@ fn refuse(code: ErrorCode, reason: &str, path: impl Into<String>) -> Refuse {
         kind: None,
         verb: None,
         op: None,
-        unserved: false,
     }
 }
 
 fn engine_down() -> Refuse {
     refuse(ErrorCode::Unavailable, "engine", "")
-}
-
-fn unserved() -> Refuse {
-    let mut r = refuse(ErrorCode::Unimplemented, "unimplemented", "");
-    r.unserved = true;
-    r
 }
 
 impl From<StoreError> for Refuse {
@@ -365,7 +416,6 @@ impl From<Refusal> for Refuse {
             kind: None,
             verb: None,
             op: None,
-            unserved: false,
         }
     }
 }
@@ -484,6 +534,20 @@ impl StateBlock {
     #[must_use]
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// The handle that reloads the config (record 0032): None when the registry declares no config kind.
+    #[must_use]
+    pub fn config(&self) -> Option<Reloader> {
+        self.config.as_ref().map(|c| Reloader(Arc::clone(c)))
+    }
+
+    /// The config snapshot in force; `start` refuses a config kind without its binding and documents.
+    fn snapshot(&self) -> Res<Arc<Snap>> {
+        self.config
+            .as_ref()
+            .map(|c| c.snapshot())
+            .ok_or_else(engine_down)
     }
 
     async fn emit(&self, event: Event) {
@@ -644,8 +708,41 @@ impl StateBlock {
                     _ => return Err(blame(refuse(ErrorCode::NotFound, "absent", "address"))),
                 }
             }
-            // The config and secret classes are served from the source port: a later slice of the block.
-            _ => return Err(blame(unserved())),
+            Class::CLASS_CONFIG => {
+                let snap = self.snapshot().map_err(blame)?;
+                let doc = snap
+                    .docs
+                    .get(&t.kind.segment)
+                    .ok_or_else(|| blame(engine_down()))?;
+                let served = doc
+                    .items
+                    .get(&t.id)
+                    .ok_or_else(|| blame(refuse(ErrorCode::NotFound, "absent", "address")))?;
+                DriverItem {
+                    version: doc.seq,
+                    value: served.bytes.clone(),
+                    ..DriverItem::default()
+                }
+            }
+            _ => {
+                // A secret, by the name derived from its kind and id (record 0032).
+                let name = secret_name(&t.kind.segment, &t.id).ok_or_else(|| {
+                    blame(refuse(ErrorCode::InvalidArgument, "address", "address.id"))
+                })?;
+                let secrets = self.secrets.as_ref().ok_or_else(|| blame(engine_down()))?;
+                let value = match secrets.read(&name).await {
+                    Ok(v) => v,
+                    Err(SecretError::Absent) => {
+                        return Err(blame(refuse(ErrorCode::NotFound, "absent", "address")));
+                    }
+                    Err(SecretError::Down) => return Err(blame(engine_down())),
+                };
+                DriverItem {
+                    version: SECRET_VERSION,
+                    value: value.as_ref().clone(),
+                    ..DriverItem::default()
+                }
+            }
         };
         if req.if_none_match != 0 && item.version == req.if_none_match {
             return Ok(GetResponse {
@@ -950,6 +1047,10 @@ impl StateBlock {
             r.verb = Some(Verb::List);
             r
         };
+        // A secret source cannot be enumerated: a fact of the kind, judged before the rules.
+        if kind.class == Class::CLASS_SECRET {
+            return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
+        }
         let allow = self
             .authorise(Call {
                 caller,
@@ -1063,8 +1164,61 @@ impl StateBlock {
                     ..ListResponse::default()
                 })
             }
-            // The config and secret classes are served from the source port: a later slice of the block.
-            _ => Err(blame(unserved())),
+            _ => {
+                // A config kind: one document's items, by id, with the page token bound to its seq (record 0032).
+                let snap = self.snapshot().map_err(blame)?;
+                let doc = snap
+                    .docs
+                    .get(&kind.segment)
+                    .ok_or_else(|| blame(engine_down()))?;
+                let bad = || blame(refuse(ErrorCode::InvalidArgument, "schema", "page_token"));
+                let after = if inner.is_empty() {
+                    None
+                } else {
+                    let (seq, last) = inner.split_at_checked(8).ok_or_else(bad)?;
+                    let seq = u64::from_be_bytes(seq.try_into().map_err(|_| bad())?);
+                    if seq != doc.seq {
+                        // Another document is in force: the caller lists again.
+                        return Err(bad());
+                    }
+                    Some(String::from_utf8(last.to_vec()).map_err(|_| bad())?)
+                };
+                let page = usize::try_from(page_size).unwrap_or(usize::MAX);
+                let mut rest = doc
+                    .items
+                    .iter()
+                    .filter(|(id, _)| after.as_ref().is_none_or(|a| id.as_str() > a.as_str()))
+                    .filter(|(id, _)| id.starts_with(&id_prefix));
+                let items: Vec<Item> = rest
+                    .by_ref()
+                    .take(page)
+                    .map(|(id, served)| Item {
+                        address: Address {
+                            kind: kind.segment.clone(),
+                            id: id.clone(),
+                            ..Address::default()
+                        }
+                        .into(),
+                        version: doc.seq,
+                        value: served.bytes.clone(),
+                        ..Item::default()
+                    })
+                    .collect();
+                let next = match (rest.next(), items.last()) {
+                    (Some(_), Some(last)) => {
+                        let mut inner = doc.seq.to_be_bytes().to_vec();
+                        let id = last.address.as_option().map_or("", |a| a.id.as_str());
+                        inner.extend_from_slice(id.as_bytes());
+                        self.seal_token(binding, &inner)
+                    }
+                    _ => String::new(),
+                };
+                Ok(ListResponse {
+                    items,
+                    next_page_token: next,
+                    ..ListResponse::default()
+                })
+            }
         }
     }
 
@@ -1085,7 +1239,8 @@ impl StateBlock {
         // A write logs only for a watchable kind, so any other kind of a store has no log to follow: a stream over it would say it
         // is caught up at once and then deliver nothing, whatever a rule allows. Like the address, this is a fact of the kind and is
         // judged before the rules.
-        if matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) && !kind.watchable {
+        // A secret kind is never watchable (the registry says so), and a config kind is watched when it declares it.
+        if !kind.watchable {
             return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
         }
         let allow = self
@@ -1098,12 +1253,21 @@ impl StateBlock {
                 authorization: &[],
             })
             .await?;
-        if !matches!(kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) {
-            // A config kind has no change log; its stream comes with the config slice of the block. A secret kind is not watched.
-            return Err(blame(unserved()));
-        }
         // A self-scoped kind, and a watch the rules allowed to the caller's own ids only, watch those ids only, as a listing does.
         let id_prefix = Self::own_ids(kind, caller, allow);
+        if kind.class == Class::CLASS_CONFIG {
+            let config = self.config.as_ref().ok_or_else(|| blame(engine_down()))?;
+            let slot = self
+                .watches
+                .take(caller)
+                .ok_or_else(|| blame(refuse(ErrorCode::ResourceExhausted, "watch_limit", "")))?;
+            return Ok(config_watch(
+                config.subscribe(),
+                kind.segment.clone(),
+                id_prefix,
+                slot,
+            ));
+        }
         let slot = self
             .watches
             .take(caller)
@@ -1178,6 +1342,48 @@ impl StateBlock {
         })))
     }
 
+    // ---- GetSignedConfig ----
+
+    async fn signed_config_inner(
+        &self,
+        caller: &str,
+        req: GetSignedConfigRequest,
+    ) -> Res<GetSignedConfigResponse> {
+        let kind = self.kind_and_tenant("kind", &req.kind, "")?;
+        let blame = |mut r: Refuse| {
+            r.kind = Some(kind.name.clone());
+            r.verb = Some(Verb::Get);
+            r
+        };
+        if kind.class != Class::CLASS_CONFIG {
+            return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
+        }
+        let allow = self
+            .authorise(Call {
+                caller,
+                verb: Verb::Get,
+                kind: Some(kind),
+                tenant: "",
+                id: None,
+                authorization: &[],
+            })
+            .await?;
+        // One document holds every owner's items: a caller allowed its own ids only, and any caller of a self-scoped kind, is refused
+        // the whole document (records 0031 and 0032).
+        if allow == Allow::OwnIds || kind.self_scoped {
+            return Err(blame(refuse(ErrorCode::PermissionDenied, "rule", "kind")));
+        }
+        let snap = self.snapshot().map_err(blame)?;
+        let doc = snap
+            .docs
+            .get(&kind.segment)
+            .ok_or_else(|| blame(engine_down()))?;
+        Ok(GetSignedConfigResponse {
+            document: doc.signed.clone(),
+            ..GetSignedConfigResponse::default()
+        })
+    }
+
     // ---- Describe ----
 
     async fn describe_inner(&self, caller: &str) -> Res<DescribeResponse> {
@@ -1223,6 +1429,104 @@ impl StateBlock {
     }
 }
 
+/// The changes of a config kind (record 0032): every item in force as a `PUT` when the stream opens, then, for each snapshot swapped in,
+/// a `PUT` for each item added or changed and a `DELETE` for each removed, each with `resume_point` 0. Only ids under `prefix` are sent.
+fn config_watch(
+    mut rx: tokio::sync::watch::Receiver<Arc<Snap>>,
+    segment: String,
+    prefix: String,
+    slot: watch::Slot,
+) -> ServiceStream<WatchResponse> {
+    struct State {
+        rx: tokio::sync::watch::Receiver<Arc<Snap>>,
+        segment: String,
+        prefix: String,
+        held: Arc<Snap>,
+        pending: VecDeque<WatchResponse>,
+        /// Given back when the stream is dropped.
+        _slot: watch::Slot,
+    }
+    fn change(t: ChangeType, segment: &str, id: &str, seq: u64, value: &[u8]) -> WatchResponse {
+        WatchResponse {
+            r#type: t.into(),
+            item: Item {
+                address: Address {
+                    kind: segment.to_owned(),
+                    id: id.to_owned(),
+                    ..Address::default()
+                }
+                .into(),
+                version: seq,
+                value: value.to_vec(),
+                ..Item::default()
+            }
+            .into(),
+            ..WatchResponse::default()
+        }
+    }
+    let first = rx.borrow_and_update().clone();
+    let pending = first
+        .docs
+        .get(&segment)
+        .map(|d| {
+            d.items
+                .iter()
+                .filter(|(id, _)| id.starts_with(&prefix))
+                .map(|(id, s)| change(ChangeType::CHANGE_TYPE_PUT, &segment, id, d.seq, &s.bytes))
+                .collect()
+        })
+        .unwrap_or_default();
+    let state = State {
+        rx,
+        segment,
+        prefix,
+        held: first,
+        pending,
+        _slot: slot,
+    };
+    Box::pin(futures::stream::unfold(state, |mut st| async move {
+        loop {
+            if let Some(m) = st.pending.pop_front() {
+                return Some((Ok(m), st));
+            }
+            // The block is gone: the stream ends.
+            st.rx.changed().await.ok()?;
+            let new = st.rx.borrow_and_update().clone();
+            if let (Some(old), Some(now)) =
+                (st.held.docs.get(&st.segment), new.docs.get(&st.segment))
+            {
+                for (id, s) in now
+                    .items
+                    .iter()
+                    .filter(|(id, _)| id.starts_with(&st.prefix))
+                {
+                    if old.items.get(id).is_none_or(|o| !o.same(s)) {
+                        st.pending.push_back(change(
+                            ChangeType::CHANGE_TYPE_PUT,
+                            &st.segment,
+                            id,
+                            now.seq,
+                            &s.bytes,
+                        ));
+                    }
+                }
+                for id in old.items.keys().filter(|id| id.starts_with(&st.prefix)) {
+                    if !now.items.contains_key(id) {
+                        st.pending.push_back(change(
+                            ChangeType::CHANGE_TYPE_DELETE,
+                            &st.segment,
+                            id,
+                            old.seq,
+                            &[],
+                        ));
+                    }
+                }
+            }
+            st.held = new;
+        }
+    }))
+}
+
 /// Turns a refusal into the Connect error with its `Refusal` detail, and tells the events hook: every refusal is an event, whatever its
 /// code. A watch stream that ends calls it after its call has returned.
 async fn fail_with(events: Option<&dyn Events>, caller: &str, r: Refuse) -> ConnectError {
@@ -1235,10 +1539,6 @@ async fn fail_with(events: Option<&dyn Events>, caller: &str, r: Refuse) -> Conn
             reason: r.reason.clone(),
         })
         .await;
-    }
-    if r.unserved {
-        // The method exists and the feature does not yet: no reason fits.
-        return ConnectError::new(ErrorCode::Unimplemented, "not served yet");
     }
     atoom_common::refusal::new(r.code, &r.reason, &r.path)
 }
@@ -1290,12 +1590,13 @@ impl StateService for StateBlock {
     async fn get_signed_config(
         &self,
         ctx: RequestContext,
-        _request: ServiceRequest<'_, GetSignedConfigRequest>,
+        request: ServiceRequest<'_, GetSignedConfigRequest>,
     ) -> ServiceResult<GetSignedConfigResponse> {
         let who = self.caller(&ctx).await?;
-        let mut r = unserved();
-        r.verb = Some(Verb::Get);
-        Err(self.fail(&who, r).await)
+        let r = self
+            .signed_config_inner(&who, request.to_owned_message())
+            .await;
+        self.answer(&who, r).await
     }
 
     async fn describe(

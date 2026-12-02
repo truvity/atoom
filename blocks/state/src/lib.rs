@@ -11,9 +11,10 @@
 //! - [`client::State`] is the typed client of one kind.
 //! - [`conformance`] is the kit: the cases every host of the block passes, over a store driver it is given.
 //!
-//! The first two slices of the block are built: `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port.
-//! `GetSignedConfig` and the reads of the config and secret classes answer `unimplemented` until their slice (record 0028, "The order of
-//! the pull requests").
+//! The first three slices of the block are built: `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port; then the
+//! signed config and the secrets over the source port ([`config`], [`secret`]; record 0032): the documents verified with
+//! `atoom-signed`, their items typed and validated by each kind's Protobuf message, `GetSignedConfig`, and secrets read by the name
+//! derived from their kind and id.
 
 #[allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 mod generated {
@@ -23,13 +24,16 @@ pub use generated::*;
 
 pub mod address;
 pub mod client;
+pub mod config;
 pub mod conformance;
 pub mod hooks;
 pub mod registry;
+pub mod secret;
 mod service;
 mod store;
 mod watch;
 
+pub use config::{ConfigBinding, ConfigError, Reloaded, Reloader};
 pub use service::{Clock, Options, StartError, StateBlock, start};
 pub use store::Binding;
 pub use watch::{BOOKMARK_EVERY, MAX_WATCHES_PER_CALLER};

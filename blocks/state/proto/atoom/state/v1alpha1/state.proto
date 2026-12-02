@@ -32,8 +32,11 @@ message Address {
 // Item is a stored item as the block returns it.
 message Item {
   Address address = 1;                                     // where the item lives
-  uint64 version = 2;                                      // 1 at create, plus 1 at each change; set by the store
-  bytes value = 3;                                         // the kind's Protobuf message; for a sealed kind, the envelope
+  uint64 version = 2;                                      // 1 at create, plus 1 at each change; set by the store. A config item: its document's seq; a secret: 1
+  // The kind's Protobuf message; for a sealed kind, the envelope. For a config kind (record 0032): the item's binary Protobuf
+  // encoding when the kind declares a message, its canonical JSON when it does not, the payload as it is for an opaque kind. For a
+  // secret kind: the secret's bytes.
+  bytes value = 3;
   google.protobuf.Timestamp expires_at = 4;                // set by the block when the kind has a TTL
   repeated atoom.common.v1alpha1.IndexEntry indexes = 5;   // the declared indexes, computed by the writer
 }
@@ -210,14 +213,22 @@ message KindDeclaration {
   bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log
   bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
   PayloadForm payload = 11;                       // a config kind: the form of its signed document's payload
-  string schema = 12;                             // a config kind: the JSON Schema of each item of its payload, as JSON text
+  // Retired by record 0032: a config kind declares its Protobuf message (message_descriptors, message), and a declaration that sets
+  // this is refused. Kept so that the contract does not break.
+  string schema = 12 [deprecated = true];
+  // An items config kind, optionally: the bytes of a google.protobuf.FileDescriptorSet that holds the file of its item's message and
+  // every file that file imports (as `buf build` writes it). The block parses each item of a document with the standard Protobuf JSON
+  // mapping into the message (an unknown field is refused), validates it with the message's protovalidate rules, and serves it as the
+  // message's binary encoding (record 0032). Set with message, or neither; without them an item is served as its canonical JSON.
+  bytes message_descriptors = 13;
+  string message = 14;                            // the full name of the item's message in message_descriptors: "acme.config.v1.Rate"
 }
 
 // Class is the storage class of a kind: which binding of the instance holds it.
 enum Class {
   CLASS_UNSPECIFIED = 0;  // not set: refused
-  CLASS_CONFIG = 1;       // signed config documents from the source port, read only
-  CLASS_SECRET = 2;       // values of a secret source, read only
+  CLASS_CONFIG = 1;       // signed config documents from the source port, read only: one document per kind, named by its segment
+  CLASS_SECRET = 2;       // values of a secret source, read only: the item <id> of a kind is the source name <segment>--<id> (record 0032)
   CLASS_DURABLE = 3;      // items of the durable store: a binding that declares strict durability
   CLASS_TEMP = 4;         // items of the temp store, each with a lifetime
 }

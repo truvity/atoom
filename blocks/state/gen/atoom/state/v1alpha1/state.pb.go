@@ -252,8 +252,8 @@ type Class int32
 
 const (
 	Class_CLASS_UNSPECIFIED Class = 0 // not set: refused
-	Class_CLASS_CONFIG      Class = 1 // signed config documents from the source port, read only
-	Class_CLASS_SECRET      Class = 2 // values of a secret source, read only
+	Class_CLASS_CONFIG      Class = 1 // signed config documents from the source port, read only: one document per kind, named by its segment
+	Class_CLASS_SECRET      Class = 2 // values of a secret source, read only: the item <id> of a kind is the source name <segment>--<id> (record 0032)
 	Class_CLASS_DURABLE     Class = 3 // items of the durable store: a binding that declares strict durability
 	Class_CLASS_TEMP        Class = 4 // items of the temp store, each with a lifetime
 )
@@ -523,10 +523,13 @@ func (x *Address) GetId() string {
 
 // Item is a stored item as the block returns it.
 type Item struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Address       *Address               `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`                      // where the item lives
-	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`                     // 1 at create, plus 1 at each change; set by the store
-	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`                          // the kind's Protobuf message; for a sealed kind, the envelope
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Address *Address               `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`  // where the item lives
+	Version uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 1 at create, plus 1 at each change; set by the store. A config item: its document's seq; a secret: 1
+	// The kind's Protobuf message; for a sealed kind, the envelope. For a config kind (record 0032): the item's binary Protobuf
+	// encoding when the kind declares a message, its canonical JSON when it does not, the payload as it is for an opaque kind. For a
+	// secret kind: the secret's bytes.
+	Value         []byte                 `protobuf:"bytes,3,opt,name=value,proto3" json:"value,omitempty"`
 	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // set by the block when the kind has a TTL
 	Indexes       []*v1alpha1.IndexEntry `protobuf:"bytes,5,rep,name=indexes,proto3" json:"indexes,omitempty"`                      // the declared indexes, computed by the writer
 	unknownFields protoimpl.UnknownFields
@@ -1568,21 +1571,31 @@ func (x *Declaration) GetKinds() []*KindDeclaration {
 // KindDeclaration is one kind: what the block itself needs to know of it. Who may read or write it is the host's rules hook, not the
 // declaration.
 type KindDeclaration struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                                // PascalCase: "SessionChain"
-	Segment       string                 `protobuf:"bytes,2,opt,name=segment,proto3" json:"segment,omitempty"`                                          // kebab-case, the kind's part of an address: "session-chain"
-	Class         Class                  `protobuf:"varint,3,opt,name=class,proto3,enum=atoom.state.v1alpha1.Class" json:"class,omitempty"`             // which storage class holds it
-	Scope         Scope                  `protobuf:"varint,4,opt,name=scope,proto3,enum=atoom.state.v1alpha1.Scope" json:"scope,omitempty"`             // whether an address of the kind names a tenant
-	Treatment     Treatment              `protobuf:"varint,5,opt,name=treatment,proto3,enum=atoom.state.v1alpha1.Treatment" json:"treatment,omitempty"` // how the value is kept
-	TtlDefault    *durationpb.Duration   `protobuf:"bytes,6,opt,name=ttl_default,json=ttlDefault,proto3" json:"ttl_default,omitempty"`                  // the lifetime of an item written with no TTL; a temp kind declares a TTL
-	TtlMax        *durationpb.Duration   `protobuf:"bytes,7,opt,name=ttl_max,json=ttlMax,proto3" json:"ttl_max,omitempty"`                              // the longest lifetime a writer may ask for; unset, the default is the maximum
-	Indexes       []string               `protobuf:"bytes,8,rep,name=indexes,proto3" json:"indexes,omitempty"`                                          // the names of the declared indexes, each a part of an address
-	Watchable     bool                   `protobuf:"varint,9,opt,name=watchable,proto3" json:"watchable,omitempty"`                                     // the kind may be watched: its writes go to the store's change log
-	SelfScoped    bool                   `protobuf:"varint,10,opt,name=self_scoped,json=selfScoped,proto3" json:"self_scoped,omitempty"`                // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
-	Payload       PayloadForm            `protobuf:"varint,11,opt,name=payload,proto3,enum=atoom.state.v1alpha1.PayloadForm" json:"payload,omitempty"`  // a config kind: the form of its signed document's payload
-	Schema        string                 `protobuf:"bytes,12,opt,name=schema,proto3" json:"schema,omitempty"`                                           // a config kind: the JSON Schema of each item of its payload, as JSON text
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Name       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                                // PascalCase: "SessionChain"
+	Segment    string                 `protobuf:"bytes,2,opt,name=segment,proto3" json:"segment,omitempty"`                                          // kebab-case, the kind's part of an address: "session-chain"
+	Class      Class                  `protobuf:"varint,3,opt,name=class,proto3,enum=atoom.state.v1alpha1.Class" json:"class,omitempty"`             // which storage class holds it
+	Scope      Scope                  `protobuf:"varint,4,opt,name=scope,proto3,enum=atoom.state.v1alpha1.Scope" json:"scope,omitempty"`             // whether an address of the kind names a tenant
+	Treatment  Treatment              `protobuf:"varint,5,opt,name=treatment,proto3,enum=atoom.state.v1alpha1.Treatment" json:"treatment,omitempty"` // how the value is kept
+	TtlDefault *durationpb.Duration   `protobuf:"bytes,6,opt,name=ttl_default,json=ttlDefault,proto3" json:"ttl_default,omitempty"`                  // the lifetime of an item written with no TTL; a temp kind declares a TTL
+	TtlMax     *durationpb.Duration   `protobuf:"bytes,7,opt,name=ttl_max,json=ttlMax,proto3" json:"ttl_max,omitempty"`                              // the longest lifetime a writer may ask for; unset, the default is the maximum
+	Indexes    []string               `protobuf:"bytes,8,rep,name=indexes,proto3" json:"indexes,omitempty"`                                          // the names of the declared indexes, each a part of an address
+	Watchable  bool                   `protobuf:"varint,9,opt,name=watchable,proto3" json:"watchable,omitempty"`                                     // the kind may be watched: its writes go to the store's change log
+	SelfScoped bool                   `protobuf:"varint,10,opt,name=self_scoped,json=selfScoped,proto3" json:"self_scoped,omitempty"`                // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
+	Payload    PayloadForm            `protobuf:"varint,11,opt,name=payload,proto3,enum=atoom.state.v1alpha1.PayloadForm" json:"payload,omitempty"`  // a config kind: the form of its signed document's payload
+	// Retired by record 0032: a config kind declares its Protobuf message (message_descriptors, message), and a declaration that sets
+	// this is refused. Kept so that the contract does not break.
+	//
+	// Deprecated: Marked as deprecated in atoom/state/v1alpha1/state.proto.
+	Schema string `protobuf:"bytes,12,opt,name=schema,proto3" json:"schema,omitempty"`
+	// An items config kind, optionally: the bytes of a google.protobuf.FileDescriptorSet that holds the file of its item's message and
+	// every file that file imports (as `buf build` writes it). The block parses each item of a document with the standard Protobuf JSON
+	// mapping into the message (an unknown field is refused), validates it with the message's protovalidate rules, and serves it as the
+	// message's binary encoding (record 0032). Set with message, or neither; without them an item is served as its canonical JSON.
+	MessageDescriptors []byte `protobuf:"bytes,13,opt,name=message_descriptors,json=messageDescriptors,proto3" json:"message_descriptors,omitempty"`
+	Message            string `protobuf:"bytes,14,opt,name=message,proto3" json:"message,omitempty"` // the full name of the item's message in message_descriptors: "acme.config.v1.Rate"
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *KindDeclaration) Reset() {
@@ -1692,9 +1705,24 @@ func (x *KindDeclaration) GetPayload() PayloadForm {
 	return PayloadForm_PAYLOAD_FORM_UNSPECIFIED
 }
 
+// Deprecated: Marked as deprecated in atoom/state/v1alpha1/state.proto.
 func (x *KindDeclaration) GetSchema() string {
 	if x != nil {
 		return x.Schema
+	}
+	return ""
+}
+
+func (x *KindDeclaration) GetMessageDescriptors() []byte {
+	if x != nil {
+		return x.MessageDescriptors
+	}
+	return nil
+}
+
+func (x *KindDeclaration) GetMessage() string {
+	if x != nil {
+		return x.Message
 	}
 	return ""
 }
@@ -1786,7 +1814,7 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"declaredBy\"^\n" +
 	"\vDeclaration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12;\n" +
-	"\x05kinds\x18\x02 \x03(\v2%.atoom.state.v1alpha1.KindDeclarationR\x05kinds\"\x82\x04\n" +
+	"\x05kinds\x18\x02 \x03(\v2%.atoom.state.v1alpha1.KindDeclarationR\x05kinds\"\xd1\x04\n" +
 	"\x0fKindDeclaration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\asegment\x18\x02 \x01(\tR\asegment\x121\n" +
@@ -1801,8 +1829,10 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\vself_scoped\x18\n" +
 	" \x01(\bR\n" +
 	"selfScoped\x12;\n" +
-	"\apayload\x18\v \x01(\x0e2!.atoom.state.v1alpha1.PayloadFormR\apayload\x12\x16\n" +
-	"\x06schema\x18\f \x01(\tR\x06schema*J\n" +
+	"\apayload\x18\v \x01(\x0e2!.atoom.state.v1alpha1.PayloadFormR\apayload\x12\x1a\n" +
+	"\x06schema\x18\f \x01(\tB\x02\x18\x01R\x06schema\x12/\n" +
+	"\x13message_descriptors\x18\r \x01(\fR\x12messageDescriptors\x12\x18\n" +
+	"\amessage\x18\x0e \x01(\tR\amessage*J\n" +
 	"\vConsistency\x12\x1b\n" +
 	"\x17CONSISTENCY_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fLINEARIZABLE\x10\x01\x12\f\n" +
