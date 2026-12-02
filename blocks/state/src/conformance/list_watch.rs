@@ -1265,6 +1265,11 @@ async fn expiry_is_a_delete(store: &Client) -> anyhow::Result<()> {
         kind_of(&m) == ChangeType::CHANGE_TYPE_DELETE && id_of(&m) == "e2",
         "an expired item delivered as {m:?}"
     );
+    // The store's clock has not passed the expiry: its sweep would log a delete row 30 seconds from now, in the middle of a later case
+    // that counts the rows of the shared log. Remove the item now instead.
+    write(&w, vec![signal(WireVerb::DELETE, "e2", b"", 0)], "")
+        .await
+        .context("the removal of e2")?;
     Ok(())
 }
 
@@ -1535,8 +1540,14 @@ async fn head_linearizable(store: &Client) -> anyhow::Result<()> {
     let mut now = watch_in(&h.writer(), SIGNAL, "", 0, 0).await?;
     put(&h, "after", b"v").await?;
     let m = now.msg_raw().await?;
+    // The log's sequence is the store's, shared by every scope: a row of another scope (the store's sweep of an item another case
+    // wrote with a TTL) may come between, so the point is after the head, not at head + 1. A watch that started from the lagging head
+    // would deliver an older row of this scope first.
     ensure!(
-        !m.caught_up && m.resume_point == head + 1,
+        !m.caught_up
+            && kind_of(&m) == ChangeType::CHANGE_TYPE_PUT
+            && id_of(&m) == "after"
+            && m.resume_point > head,
         "a watch from now: {m:?}"
     );
     Ok(())
