@@ -5,7 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## 0.14.0 - 2026-12-02
+
+One version for the whole repository: every library is tagged 0.14.0, changed or not.
+
+Libraries that changed since v0.13.0:
+- `blocks/state`
+- `common`
+- `policy`
+- `signed`
+- `socket`
 
 ### Added
 
@@ -343,7 +352,6 @@ Libraries that changed since v0.2.0:
 - `transport`
 - `transport/conformance`
 - `transport/spool`
-
 
 ## 0.2.0 - 2026-11-20 (second candidate, after #27)
 
