@@ -11,7 +11,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 const MAX_DEPTH: usize = 64;
 
 /// A JSON value. Objects keep their members in order.
-pub(crate) enum Json {
+pub enum Json {
     Null,
     Bool,
     Num(serde_json::Number),
@@ -86,13 +86,13 @@ fn depth_ok(j: &Json, depth: usize) -> bool {
 }
 
 /// One JSON object and nothing after it, or nothing.
-pub(crate) fn parse(bytes: &[u8]) -> Option<Json> {
+pub fn parse(bytes: &[u8]) -> Option<Json> {
     let j: Json = serde_json::from_slice(bytes).ok()?;
     (matches!(j, Json::Obj(_)) && depth_ok(&j, 0)).then_some(j)
 }
 
 /// The members of an object, when its keys are exactly `keys` (any order).
-pub(crate) fn exactly<'a>(j: &'a Json, keys: &[&str]) -> Option<Vec<&'a Json>> {
+pub fn exactly<'a>(j: &'a Json, keys: &[&str]) -> Option<Vec<&'a Json>> {
     let Json::Obj(m) = j else { return None };
     if m.len() != keys.len() {
         return None;
@@ -103,6 +103,6 @@ pub(crate) fn exactly<'a>(j: &'a Json, keys: &[&str]) -> Option<Vec<&'a Json>> {
 }
 
 /// The member `key` of an object.
-pub(crate) fn get<'a>(m: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
+pub fn get<'a>(m: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
     m.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }

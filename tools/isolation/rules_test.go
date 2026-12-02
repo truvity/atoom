@@ -35,7 +35,12 @@ func TestAllowedDependencies(t *testing.T) {
 		goLib("policy", []string{"source", "socket", "common"}, []string{"github.com/cedar-policy/cedar-go"}),
 		{Dir: "source", Lang: "rust", Name: "atoom-source", External: []string{"connectrpc"}},
 		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"source", "socket"}, External: []string{"cedar-policy", "tokio"}},
+		// The signed document is shared (record 0032): the library around an engine and a block both require it.
+		{Dir: "signed", Lang: "rust", Name: "atoom-signed", External: []string{"aws-lc-rs", "base64", "serde_json"}},
+		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"signed", "source", "socket"}, External: []string{"cedar-policy"}},
+		{Dir: "blocks/state", Lang: "rust", Name: "atoom-blocks-state", Atoom: []string{"common", "signed", "socket", "source", "store"}, External: []string{"prost-reflect"}},
 	}
+	s["signed"] = true
 	if got := checkAll(libs, s); len(got) != 0 {
 		t.Fatalf("a valid tree has problems:\n%s", strings.Join(got, "\n"))
 	}
@@ -163,6 +168,14 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("blocks/seal", []string{"policy"}, nil),
 			},
 			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires policy: a library around an engine is linked by a consumer",
+		},
+		{
+			name: "the state block requires policy, not the signed document",
+			libs: []lib{
+				goLib("policy", nil, nil),
+				goLib("blocks/state", []string{"policy"}, nil),
+			},
+			want: "blocks/state (go github.com/truvity/atoom/blocks/state): requires policy: a library around an engine is linked by a consumer",
 		},
 		{
 			name: "blocks is not a library",

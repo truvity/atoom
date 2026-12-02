@@ -21,3 +21,7 @@ key/pivattest
 # The directory behind the fs blob drivers: the write-once create, the pointer put and openat2 for every path. blob/fs (writes) and
 # blob/fsreadonly (reads the same directory) both need it, and neither may require the other.
 blob/fsdir
+
+# The signed document (records 0019 and 0032): the verifier of a JWS of signed config, with no engine. The policy loader re-exports it and the
+# state block reads signed config with it; the block may not require policy, which links Cedar. A Go module and a Rust crate.
+signed

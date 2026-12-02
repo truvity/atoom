@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -136,7 +137,7 @@ func (s signer) signature(t *testing.T, seq uint64, kind, payload64 string) map[
 	if err != nil {
 		t.Fatal(err)
 	}
-	protected := b64.EncodeToString(h)
+	protected := base64.RawURLEncoding.EncodeToString(h)
 	d := sha512.Sum384([]byte(protected + "." + payload64))
 	r, sv, err := ecdsa.Sign(rand.Reader, s.key, d[:])
 	if err != nil {
@@ -145,13 +146,13 @@ func (s signer) signature(t *testing.T, seq uint64, kind, payload64 string) map[
 	sig := make([]byte, 96)
 	r.FillBytes(sig[:48])
 	sv.FillBytes(sig[48:])
-	return map[string]string{"protected": protected, "signature": b64.EncodeToString(sig)}
+	return map[string]string{"protected": protected, "signature": base64.RawURLEncoding.EncodeToString(sig)}
 }
 
 // sign makes a document of the default kind, signed by every signer.
 func sign(t *testing.T, seq uint64, payload []byte, by ...signer) []byte {
 	t.Helper()
-	p64 := b64.EncodeToString(payload)
+	p64 := base64.RawURLEncoding.EncodeToString(payload)
 	sigs := make([]map[string]string, 0, len(by))
 	for _, s := range by {
 		sigs = append(sigs, s.signature(t, seq, DefaultKind, p64))

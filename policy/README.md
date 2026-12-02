@@ -6,7 +6,7 @@ The Cedar policy loader ([record 0019](../docs/decisions/0019-the-policy-bundle-
 | --- | --- | --- |
 | Library | module `github.com/truvity/atoom/policy` | crate `atoom-policy` (`atoom_policy`) |
 | Engine | `github.com/cedar-policy/cedar-go` v1.9.3, strict validation from `x/exp/schema/validate` | `cedar-policy` `=4.14.1`, the reference |
-| Signed document | `VerifyDocument`, `Compare`, `PublisherFromSPKI` | `verify`, `sequence`, `Publisher::from_spki` |
+| Signed document | `VerifyDocument`, `Compare`, `PublisherFromSPKI`: aliases of the module [`signed`](../signed/README.md) (record 0032) | `verify`, `sequence`, `Publisher::from_spki`: re-exported from `atoom-signed` |
 | Bundle and set | `ParseBundle`, `Compile`, `CompileVerified`, `Set.Decide` | `Bundle::parse`, `Set::compile`, `Set::from_verified`, `Set::decide` |
 | Loader | `New(ctx, Options)`, `Loader.Current`, `Loader.Reload`, `Loader.Run` | `Loader::start(Options)`, `current`, `reload`, `run` |
 | Test set | `go test` runs [`testdata/`](testdata/) | `cargo test` runs the same files |

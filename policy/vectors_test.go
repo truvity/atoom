@@ -12,7 +12,8 @@ import (
 	"github.com/cedar-policy/cedar-go/types"
 )
 
-// The decision test set (record 0019): the same files run by the Rust crate (tests/vectors.rs). A case whose engine differs names the
+// The decision test set (record 0019): the same files run by the Rust crate (tests/vectors.rs). The signed document's vectors are the
+// signed module's (record 0032), run here again through the names policy keeps. A case whose engine differs names the
 // gap; the Go verdict is then expect_go, so that a gap that closes fails here until the file says so.
 
 type signedVectors struct {
@@ -69,7 +70,7 @@ func digest48(t *testing.T, h string) [48]byte {
 
 func TestSignedDocumentVectors(t *testing.T) {
 	var v signedVectors
-	readJSON(t, "testdata/signed-document.json", &v)
+	readJSON(t, "../signed/testdata/signed-document.json", &v)
 	sets := map[string][]Publisher{}
 	for name, ps := range v.PublisherSets {
 		for _, p := range ps {

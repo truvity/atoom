@@ -38,7 +38,7 @@ atoom 0.2.0 is released. Seven ports with kits and thirteen drivers are built:
 
 One block is built: [seal](blocks/seal/README.md), data keys per purpose and scope, sealing, keyed hashes and signing by purpose, over the key and store ports.
 
-The Cedar loader is [policy](policy/README.md): the signed policy bundle, its loading rules and the decision test set, in Go and Rust ([record 0019](docs/decisions/0019-the-policy-bundle-and-its-loader.md)).
+The Cedar loader is [policy](policy/README.md): the signed policy bundle, its loading rules and the decision test set, in Go and Rust ([record 0019](docs/decisions/0019-the-policy-bundle-and-its-loader.md)). The verifier of the signed document it reads is the shared library [signed](signed/README.md), which links no engine, so that the state block reads signed config the same way ([record 0032](docs/decisions/0032-signed-config-and-secrets-in-the-state-block.md)).
 
 The shared libraries are [common](common/README.md) (the types every port speaks), [socket](socket/README.md) (the socket host and its guard) and, for the card driver, [key/slotplan](key/slotplan/README.md), [key/pinrelease](key/pinrelease/README.md) and, for a card over direct USB, [key/usbccid](key/usbccid/README.md) (discovery, the claimed interface and, in its package `ccid`, the CCID reader; [record 0026](docs/decisions/0026-one-yubikey-driver-over-direct-usb.md)) and [key/pivattest](key/pivattest/README.md) (the check of a YubiKey PIV attestation, with no card and no cgo).
 

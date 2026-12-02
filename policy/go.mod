@@ -7,6 +7,7 @@ toolchain go1.27.4
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/cedar-policy/cedar-go v1.9.3
+	github.com/truvity/atoom/signed v0.13.0
 	github.com/truvity/atoom/socket v0.13.0
 	github.com/truvity/atoom/source v0.13.0
 	google.golang.org/protobuf v1.36.12

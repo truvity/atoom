@@ -335,6 +335,7 @@ dependencies = [
 name = "atoom-policy"
 version = "0.13.0"
 dependencies = [
+ "atoom-signed",
  "atoom-socket",
  "atoom-source",
  "aws-lc-rs",
@@ -343,9 +344,18 @@ dependencies = [
  "cedar-policy",
  "connectrpc",
  "futures",
- "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "atoom-signed"
+version = "0.13.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

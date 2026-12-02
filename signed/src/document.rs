@@ -136,7 +136,7 @@ struct Signature<'a> {
 }
 
 /// Verifies the document `doc` of the kind `kind` under the pinned `publishers`: steps 1 to 4 of record 0019. The sequence (step 5) is
-/// [`sequence`]'s, and the payload is [`crate::Bundle::parse`]'s.
+/// [`sequence`]'s, and the payload is the caller's (`atoom_policy::Bundle::parse`, the state block's profile)'s.
 ///
 /// # Errors
 ///
