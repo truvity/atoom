@@ -1,6 +1,6 @@
 # 0036. Store port parity with sluis v1: what the store port and the state block cover, the gaps, and a change log on DynamoDB
 
-Status: proposed, 2026-12-03, with four choices for the owner below, each with a recommendation. Issue [#94](https://github.com/truvity/atoom/issues/94). It supersedes nothing: every proposed change is additive.
+Status: accepted, 2026-12-03 (owner decisions Q73 A, Q74 A, Q75 A, Q76 A: the recommended pick of each choice; Q73 with a caveat, below). Issue [#94](https://github.com/truvity/atoom/issues/94). It supersedes nothing: every change is additive.
 
 ## Context
 
@@ -39,6 +39,7 @@ What atoom has that v1 had not: conditions on several keys in one transaction, l
 2. **`store/dynamodb` gains a change log in its table** (Q1 A), declared by `tail_log: true`:
    - a head item that holds the sequence and the epoch (drawn at random when the log is made); every put or delete with `log: true` raises the head in the same `TransactWriteItems`, guarded on the head's value, and writes its row (key, version, deleted) under the sequence, with a time to live of the log's window;
    - so the log has no gaps and needs no wait, as 0029 chose for PostgreSQL; the cost is that logged writes contend on the head: one at a time, retried by the driver's existing loop (eight tries, then `unavailable`). A write without `log` does not touch the head, so session records and counters do not pay;
+   - **the head caps the table** (the owner's caveat on Q73): every logged write of the table changes the one head item, and DynamoDB serves about 1,000 writes a second on one item, fewer when transactions contend on it. So the head bounds the logged write rate of the whole table, and the write rate of the whole table where every write is logged. The load test of issue [#144](https://github.com/truvity/atoom/issues/144) measures the rate the head allows, under contention and with the driver's retries, **before the watch on DynamoDB ships**; the driver's page then states the measured figure, and a host that needs more keeps its watchable kinds in a table of their own or on another driver;
    - `TailLog` polls the rows above a sequence (200 ms, as rqlite and PostgreSQL do), strongly consistent; a sequence under the trimmed floor or another epoch is `sequence_expired`;
    - **expiry of a logged item:** DynamoDB's own time-to-live deletion writes no row, so the driver runs a sweeper that deletes an expired logged item with its delete row, and sets the engine's time-to-live attribute of such an item a grace period later, as a backstop that only frees space;
    - the driver passes every log case of the kit, `expired_delete_is_logged` and `transact_logs_atomically` included; its page and its research note are updated.
@@ -48,37 +49,25 @@ What atoom has that v1 had not: conditions on several keys in one transaction, l
 6. **Not carried:** v1's set index (Q4 A), its Kubernetes object store, and the prefix of v1's `Watch` at the port (the log is the store's; a consumer filters by key, and the state block by kind and tenant).
 7. **Additive.** `tail_log` turns true for one driver; a host that bound `store/dynamodb` and never asked for a log sees no change. The release that carries Rule 2 raises the minor version ([0015](0015-versioning-and-consumption.md)) because a driver's capability changes.
 
-## Choices for the owner
+## The owner's choices
 
-**Q1. A watch on DynamoDB.**
+The owner took the recommended pick of each choice (2026-12-03). The record's Q1 to Q4 are the owner's Q73 to Q76.
 
-- **A. An in-table change log in `store/dynamodb`** (Rule 2). Pros: the same contract as every other driver (ordered, an epoch, a resume point), so the state block and the export block ([0035](0035-the-export-block.md)) run on DynamoDB unchanged; the driver's page already names this road. Cons: logged writes contend on one head item, so a watchable kind on DynamoDB is for a modest write rate; a sweeper of the driver's own.
-- **B. DynamoDB Streams, read by the driver.** Pros: no contention on writes. Cons: ordered per shard only, the rows of one transaction arrive at different times, records kept for a bounded time, a time-to-live deletion is a service record; the contract's order and epoch would have to be rebuilt over them, and the driver needs stream permissions and a shard reader.
-- **C. v1's way: the consumer polls a prefix and compares listings.** Pros: no change to the driver. Cons: a hint, not a log: no resume point, a change and its undo between two polls are lost, and every poll reads the whole prefix.
-- **D. No watch on DynamoDB.** Pros: nothing to build. Cons: a host on DynamoDB watches nothing, and the state block and the export block need another driver.
-- **Recommendation: A.** For the sign-in service it changes nothing until it marks a write `log`; its session writes stay one conditional write.
+- **Q1 (Q73). A watch on DynamoDB: A, an in-table change log in `store/dynamodb`** (Rule 2): the same contract as every other driver, so the state block and the export block ([0035](0035-the-export-block.md)) run on DynamoDB unchanged. With a caveat: the single head item caps the table's logged write rate (about 1,000 writes a second per item on DynamoDB), and the load test of issue #144 measures it before the watch ships (Rule 2). For the sign-in service it changes nothing until it marks a write `log`; its session writes stay one conditional write.
+- **Q2 (Q74). A Go helper that follows the log: A, `store/follow` in the store module** (Rule 3).
+- **Q3 (Q75). A watch loop in the state block's Go client: A, not now; when a Go host of the block asks** (Rule 4).
+- **Q4 (Q76). v1's set index: A, not carried** (Rule 6): index entries on items serve the same questions, with versions and a time to live per member.
 
-**Q2. A Go helper that follows the log.**
+### The options not taken
 
-- **A. Yes, `store/follow` in the store module** (Rule 3). Pros: a Go host on the port directly gets a watch with resync and epoch handling once, tested over every driver. Cons: one more package to keep in step with the Rust watch loop.
-- **B. No: a Go host that needs a watch uses the state block through its thin main.** Pros: one watch implementation. Cons: the thin main is not built, and a Go host that needs no kinds would take a block for one call.
-- **Recommendation: A.**
-
-**Q3. A watch loop in the state block's Go client.**
-
-- **A. Not now; when a Go host of the block asks.** Pros: no consumer waits; sluis's Go kit had none. Cons: a later slice.
-- **B. Now, beside the helper.** Pros: parity of the two clients. Cons: built for no caller.
-- **Recommendation: A.**
-
-**Q4. v1's set index.**
-
-- **A. Not carried.** Pros: index entries on items serve the same questions (the members of a set are the items with one entry), with versions and a time to live per member; v1 marked the set transitional. Cons: a host that ported v1 code rewrites its set calls.
-- **B. A set call on the port.** Pros: a one-to-one port of v1 code. Cons: a second model of membership in one contract, and a call every driver must serve.
-- **Recommendation: A.**
+- **Q1 B, DynamoDB Streams read by the driver:** ordered per shard only, the rows of one transaction arrive at different times, records are kept for a bounded time, and a time-to-live deletion is a service record; the contract's order and epoch would have to be rebuilt over them. **Q1 C, v1's polling of a prefix:** a hint, not a log, with no resume point, and a change and its undo between two polls are lost. **Q1 D, no watch on DynamoDB:** the state block and the export block would need another driver.
+- **Q2 B, a Go host watches through the state block's thin main:** the thin main is not built, and a host that needs no kinds would take a block for one call.
+- **Q3 B, a Go watch loop in the state block's client now:** built for no caller.
+- **Q4 B, a set call on the port:** a second model of membership in one contract, and a call every driver must serve.
 
 ## Consequences
 
-- With Q1 A, DynamoDB serves every call of the port, and the state block may bind a watchable kind to it. The driver's table gains a head item and log rows; a host's IAM policy needs nothing new (the same table).
+- DynamoDB serves every call of the port, and the state block may bind a watchable kind to it, within the rate the head allows (measured by #144). The driver's table gains a head item and log rows; a host's IAM policy needs nothing new (the same table).
 - The sign-in service of the group keeps working on `store/dynamodb` as it is; when it wants to follow a change (a cache to drop, a config item), it marks those writes `log` and uses `store/follow`. When it moves to `store/postgres`, it keeps the same calls, because both drivers then pass the same cases.
 - The issue's done-when is met when Rules 1 to 5 are built: the parity table names a passing case for every v1 call, on memory, rqlite, PostgreSQL and DynamoDB.
 
