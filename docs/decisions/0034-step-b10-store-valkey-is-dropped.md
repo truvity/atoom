@@ -1,6 +1,6 @@
 # 0034. Step B10, `store/valkey`, is dropped: no consumer keeps its sessions in Valkey
 
-Status: proposed, 2026-12-03, with one choice for the owner below. If it is taken as recommended, this record partly supersedes [0012](0012-store-durability.md): the second of its new drivers, `store/valkey`, with its durability per deployment and its rule of one hash slot per session.
+Status: accepted, 2026-12-03 (owner decision Q66 A). Partly supersedes [0012](0012-store-durability.md): the second of its new drivers, `store/valkey`, with its durability per deployment and its rule of one hash slot per session.
 
 ## Context
 
@@ -21,17 +21,19 @@ No consumer names Valkey now. A driver without a consumer is a driver that the k
 3. **0012's rule stands for every other driver.** A store driver declares its durability, and a consumer refuses a weaker one. What 0012 said of Valkey alone (append-only file, asynchronous replication, one hash slot per session) is kept in this record as research, not as a plan.
 4. **A Valkey driver can come back** with a record of its own, when a consumer is named that needs it; it then starts from the store kit and from what 0012 found.
 
-## Choice for the owner
+## The owner's choice
 
-**Q1. What becomes of B10.**
+The owner took the recommended pick (2026-12-03).
 
-- **A. Drop B10 now** (rules 1 to 4). Pros: the plan and the pages name only what a consumer waits for; no planned row suggests a driver nobody will build. Cons: a consumer that later wants Valkey starts with a record of its own.
-- **B. Keep B10 as backlog, with no date and no place in the order.** Pros: the step stays visible. Cons: a planned row with no consumer, against the rule that a step serves someone; the pages keep naming a driver as "planned" that is not.
-- **Recommendation: A.**
+**Q1 (owner's Q66). What becomes of B10: A, drop B10 now** (rules 1 to 4). The plan and the pages name only what a consumer waits for, and no planned row suggests a driver nobody will build. A consumer that later wants Valkey starts with a record of its own.
+
+### The option not taken
+
+- **B. Keep B10 as backlog, with no date and no place in the order.** It would keep a planned row with no consumer, and the pages would go on naming a driver as "planned" that is not.
 
 ## Consequences
 
-- With A: the plan's B10 row says "dropped, record 0034"; the store port's and the packages' planned rows for Valkey go, and the README stops listing Valkey among the planned stores, in the pull request that marks this record accepted. No code, contract or release changes.
+- The plan's B10 row says "dropped, record 0034"; the store port's and the packages' planned rows for Valkey go, and the README stops listing Valkey among the planned stores, in the pull request that marks this record accepted. No code, contract or release changes.
 - [0012](0012-store-durability.md) gains a note in its status: partly superseded by 0034, for its Valkey item.
 - The blocks phase after B7 is B11 and B15.
 
