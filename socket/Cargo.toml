@@ -15,25 +15,42 @@ workspace = true
 # The flags of the guard for a thin main (`--allow-uid`, `--allow-any-uid`, `--socket-gid`, `--socket-mode`) and its `version` command:
 # what a command line needs and a library consumer does not.
 cli = ["dep:clap"]
-# `testing::Recorder`: a server that records the deadline and the correlation id each call carried, for the tests of a port's client.
-testing = ["dep:http-body-util"]
+# `testing::Recorder` (a server that records the deadline and the correlation id each call carried, for the tests of a port's client),
+# and the test support of the network listener: `testing::pki` (a CA, its CA file and server pairs) and
+# `testing::issuer` (a fake issuer of projected ServiceAccount tokens on an https server of the loopback). Test support only.
+testing = ["dep:http-body-util", "dep:rcgen", "dep:tempfile"]
 
 [dependencies]
 anyhow = "1"
 atoom-common = { path = "../common" }
+# The network listener (record 0027): the verifier's signatures (RS256, ES256) and the TLS provider, as the other crates of the
+# workspace already link it.
+aws-lc-rs = "1"
+base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "string"], optional = true }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
 futures = "0.3"
 http = "1"
 http-body-util = { version = "0.1", optional = true }
-hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "server-graceful", "tokio", "http1", "http2"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"], optional = true }
+# TLS 1.3 of the network listener and its client, and TLS 1.2 and 1.3 of the fetch of a key set, over aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# The system's roots, for the fetch of a key set from a public issuer.
+rustls-native-certs = "0.8"
 rustix = { version = "1", features = ["fs", "process"] }
+serde = "1"
+serde_json = "1"
 sync_wrapper = "1"
+tempfile = { version = "3", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "time", "macros", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 
 [dev-dependencies]
+http-body-util = "0.1"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
 tempfile = "3"

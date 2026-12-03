@@ -9,12 +9,31 @@
 //! --socket-gid GID      the group of the socket; with it the default mode is 0660
 //! --socket-mode MODE    the mode of the socket, octal (default 0600, or 0660 with --socket-gid)
 //! ```
+//!
+//! A host of the network listener (record 0027) adds [`TlsArgs`], the flags of the Go `socket.TLSFlags` for projected ServiceAccount
+//! tokens:
+//!
+//! ```text
+//! --listen ADDR                     the TCP address to listen on, host:port
+//! --tls-cert FILE                   the server certificate (PEM, with its chain), reloaded when it changes
+//! --tls-key FILE                    its key (PEM)
+//! --token-issuer URL                the cluster's ServiceAccount token issuer (iss), compared as an exact string
+//! --token-audience NAME             the audience of this service, which a token must hold
+//! --token-jwks-url URL              the key set's https URL; default: the issuer's discovery document
+//! --token-jwks-ca FILE              the CA file the key set's server is verified against; default: the system's roots
+//! --token-jwks-bearer-file FILE     a bearer token sent with the fetch of the key set (the pod's own token, for the API server's)
+//! --token-max-lifetime DURATION     the longest lifetime of a token (exp - iat) accepted; default 24h
+//! ```
+//!
+//! No environment variable is read.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
+use anyhow::bail;
 use clap::{Arg, ArgAction, ArgMatches, Args, Command, value_parser};
 
-use crate::{Allow, ServerConfig};
+use crate::{Allow, ServerConfig, TlsConfig, TokenAuthenticator, satoken};
 
 /// The flags of the guard of one socket (or of all the sockets of one main). Flatten it into a derive parser
 /// (`#[command(flatten)]`) or add it to a builder command with [`clap::Args::augment_args`]; read it back with
@@ -109,6 +128,105 @@ pub fn allow_flag(cmd: Command, name: &str, what: &str) -> Command {
     )
 }
 
+/// The flags of the network listener with the verifier of projected ServiceAccount tokens (record 0027). Flatten it into a derive
+/// parser, as [`GuardArgs`]; [`TlsArgs::config`] makes the configuration. The host sets the rule ([`TlsConfig::with_allow`] with
+/// [`Allow::check_caller`]) and names its callers itself.
+#[derive(Args, Clone, Debug, Default)]
+pub struct TlsArgs {
+    /// The TCP address of the network listener, host:port.
+    #[arg(long = "listen", value_name = "ADDR")]
+    pub listen: Option<String>,
+    /// The PEM file of the server certificate, with its chain; reloaded when it changes.
+    #[arg(long = "tls-cert", value_name = "FILE")]
+    pub tls_cert: Option<PathBuf>,
+    /// The PEM file of the server certificate's key.
+    #[arg(long = "tls-key", value_name = "FILE")]
+    pub tls_key: Option<PathBuf>,
+    /// The issuer of the projected ServiceAccount tokens (iss), as an exact string.
+    #[arg(long = "token-issuer", value_name = "URL")]
+    pub token_issuer: Option<String>,
+    /// The audience of this service, which a token must hold.
+    #[arg(long = "token-audience", value_name = "NAME")]
+    pub token_audience: Option<String>,
+    /// The https URL of the issuer's key set (default: the issuer's discovery document).
+    #[arg(long = "token-jwks-url", value_name = "URL")]
+    pub token_jwks_url: Option<String>,
+    /// The PEM file of the CAs of the key set's server (default: the system's roots).
+    #[arg(long = "token-jwks-ca", value_name = "FILE")]
+    pub token_jwks_ca: Option<PathBuf>,
+    /// A file whose token is sent as a bearer token with the fetch of the key set.
+    #[arg(long = "token-jwks-bearer-file", value_name = "FILE")]
+    pub token_jwks_bearer_file: Option<PathBuf>,
+    /// The longest lifetime (exp - iat) of a token accepted, such as 1h or 90m (default 24h).
+    #[arg(long = "token-max-lifetime", value_name = "DURATION", value_parser = parse_duration)]
+    pub token_max_lifetime: Option<Duration>,
+}
+
+/// A positive duration in the units of Go's `time.ParseDuration` that matter here: `h`, `m`, `s` and `ms`, such as `24h` or `1h30m`.
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    let bad = || "a positive duration, such as 24h, 90m or 1h30m".to_owned();
+    let mut total = Duration::ZERO;
+    let mut rest = s;
+    if rest.is_empty() {
+        return Err(bad());
+    }
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).ok_or_else(bad)?;
+        let n: u64 = rest[..digits].parse().map_err(|_| bad())?;
+        rest = &rest[digits..];
+        let unit_len = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let unit = match &rest[..unit_len] {
+            "h" => Duration::from_secs(3600),
+            "m" => Duration::from_secs(60),
+            "s" => Duration::from_secs(1),
+            "ms" => Duration::from_millis(1),
+            _ => return Err(bad()),
+        };
+        total += unit
+            .checked_mul(u32::try_from(n).map_err(|_| bad())?)
+            .ok_or_else(bad)?;
+        rest = &rest[unit_len..];
+    }
+    if total.is_zero() {
+        return Err(bad());
+    }
+    Ok(total)
+}
+
+impl TlsArgs {
+    /// The configuration of the network listener of these flags, with the verifier of projected ServiceAccount tokens, which starts
+    /// fetching the issuer's key set in the background on the current Tokio runtime; [`TlsConfig::ready`] says when it can verify.
+    /// The rule is left to the host.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the flags (a usage error): a required flag missing, a key-set URL that is not https, a CA file that cannot
+    /// be read.
+    pub fn config(&self) -> anyhow::Result<TlsConfig> {
+        let Some(listen) = &self.listen else {
+            bail!("--listen is required");
+        };
+        let (Some(cert), Some(key)) = (&self.tls_cert, &self.tls_key) else {
+            bail!("--tls-cert and --tls-key are required");
+        };
+        let (Some(issuer), Some(audience)) = (&self.token_issuer, &self.token_audience) else {
+            bail!("--token-issuer and --token-audience are required");
+        };
+        let mut o = satoken::Options::new(issuer.clone(), audience.clone());
+        o.jwks_url.clone_from(&self.token_jwks_url);
+        o.jwks_ca_file.clone_from(&self.token_jwks_ca);
+        o.jwks_bearer_file.clone_from(&self.token_jwks_bearer_file);
+        o.max_lifetime = self
+            .token_max_lifetime
+            .unwrap_or(satoken::DEFAULT_MAX_LIFETIME);
+        let v = satoken::Verifier::new(o)?;
+        Ok(TlsConfig::new(listen.clone(), cert.clone(), key.clone())
+            .with_authenticator(TokenAuthenticator::new(v)))
+    }
+}
+
 /// The `version` subcommand of a thin main: prints `<name> <version>` and exits 0. The same version answers `--version`.
 #[must_use]
 pub fn version_command() -> Command {
@@ -177,6 +295,132 @@ mod tests {
     fn any_uid_is_the_plain_behaviour() {
         let (g, _) = parse(&["--allow-any-uid"]).unwrap();
         assert_eq!(g.allow(), Allow::Any);
+    }
+
+    #[test]
+    fn a_duration_is_read_as_go_reads_it() {
+        for (s, secs) in [("24h", 86_400), ("1h30m", 5_400), ("90s", 90), ("10m", 600)] {
+            assert_eq!(parse_duration(s), Ok(Duration::from_secs(secs)), "{s}");
+        }
+        for bad in ["", "0s", "1d", "h", "1.5h", "-1h", "1h-"] {
+            assert!(parse_duration(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tls_flags_make_the_configuration() {
+        let iss = crate::testing::issuer::Issuer::start().await;
+        let ca = crate::testing::pki::Ca::new("ca");
+        let (cert, key) = ca.server_files(&["127.0.0.1"]);
+        let (cert, key, jwks_ca) = (
+            cert.to_str().unwrap().to_owned(),
+            key.to_str().unwrap().to_owned(),
+            iss.ca_file().to_str().unwrap().to_owned(),
+        );
+        let parse = |args: &[&str]| -> anyhow::Result<TlsConfig> {
+            let m = TlsArgs::augment_args(Command::new("t"))
+                .try_get_matches_from(std::iter::once("t").chain(args.iter().copied()))?;
+            TlsArgs::from_arg_matches(&m)?.config()
+        };
+        let base = [
+            "--listen",
+            "127.0.0.1:0",
+            "--tls-cert",
+            &cert,
+            "--tls-key",
+            &key,
+            "--token-issuer",
+            &iss.url,
+            "--token-audience",
+            "seal-test",
+            "--token-jwks-ca",
+            &jwks_ca,
+        ];
+        let cfg = parse(&base).unwrap();
+        assert_eq!(cfg.listen, "127.0.0.1:0");
+        assert_eq!(
+            (cfg.cert_file.to_str(), cfg.key_file.to_str()),
+            (Some(&*cert), Some(&*key))
+        );
+        for _ in 0..1000 {
+            if cfg.ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(cfg.ready(), "the verifier of the flags fetched no key set");
+        let jwks = iss.jwks_url();
+        let more = [
+            &base[..],
+            &["--token-jwks-url", &jwks, "--token-max-lifetime", "1h"],
+        ]
+        .concat();
+        parse(&more).unwrap();
+        let http = [
+            &base[..],
+            &["--token-jwks-url", "http://issuer.example/keys"],
+        ]
+        .concat();
+        let zero = [&base[..], &["--token-max-lifetime", "0s"]].concat();
+        let cases: Vec<(&str, Vec<&str>)> = vec![
+            (
+                "no --listen",
+                vec![
+                    "--tls-cert",
+                    &cert,
+                    "--tls-key",
+                    &key,
+                    "--token-issuer",
+                    &iss.url,
+                    "--token-audience",
+                    "a",
+                ],
+            ),
+            (
+                "no --tls-key",
+                vec![
+                    "--listen",
+                    ":1",
+                    "--tls-cert",
+                    &cert,
+                    "--token-issuer",
+                    &iss.url,
+                    "--token-audience",
+                    "a",
+                ],
+            ),
+            (
+                "no --token-issuer",
+                vec![
+                    "--listen",
+                    ":1",
+                    "--tls-cert",
+                    &cert,
+                    "--tls-key",
+                    &key,
+                    "--token-audience",
+                    "a",
+                ],
+            ),
+            (
+                "no --token-audience",
+                vec![
+                    "--listen",
+                    ":1",
+                    "--tls-cert",
+                    &cert,
+                    "--tls-key",
+                    &key,
+                    "--token-issuer",
+                    &iss.url,
+                ],
+            ),
+            ("an http --token-jwks-url", http),
+            ("a zero lifetime", zero),
+        ];
+        for (what, args) in cases {
+            assert!(parse(&args).is_err(), "{what}: taken");
+        }
     }
 
     #[test]
