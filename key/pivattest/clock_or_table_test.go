@@ -173,39 +173,76 @@ func TestCOTNoAnchorWhileTheClockRefusesOnlyCertificatesThatAreNoPIVRows(t *test
 	}
 }
 
-// (c) The certificate that the clock refuses is the root and not a PIV certificate. This is written down as it is: the standard library
-// answers for a PIV certificate whose chain ends in an expired root that the root is outside its validity, so the build collects the root;
-// the root is no PIV row of the table, so it is not named as the clock, and the build reports what the construction found: that no anchor was
-// admitted. (The vendor's root is valid to the year 9999, so Default does not meet this; a caller's PEM built here does.)
-func TestCOTARootThatTheClockRefusesIsNotNamedAsTheClock(t *testing.T) {
-	// the window of the root, and of the intermediate between, ends in 2020; the PIV intermediate is valid to 2099
-	for name, o := range map[string]attesttest.PKIOptions{
-		"a PIV certificate signed by the root":                          {NotBefore: t2010, NotAfter: t2020, PIVNotAfter: t2099, PIVSignedByRoot: true},
-		"a PIV certificate signed by the intermediate between, as well": {NotBefore: t2010, NotAfter: t2020, PIVNotAfter: t2099},
+// (c) The certificate that the clock refuses is the root and not a PIV certificate (#78): the standard library answers for a PIV
+// certificate whose chain ends in a root outside its validity that the root is outside it, so the build collects the root; the root is the
+// table's root row, so the clock is named, with the root's validity, and not "no anchor". A root that has ended (a clock set in the future)
+// and one that is not yet valid (a clock set in the past) are the same case. Each has a neighbour at a clock inside the window of the
+// root, where the same files build. (The vendor's root is valid to the year 9999, so Default does not meet this; a caller's PEM built here
+// does.)
+func TestCOTARootThatTheClockRefusesIsNamedAsTheClock(t *testing.T) {
+	t2012 := time.Date(2012, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		o         attesttest.PKIOptions
+		good, bad time.Time
+	}{
+		// the window of the root ends in 2020; the PIV intermediate is valid to 2099, and the clock is after the end of the root
+		"a root that has ended": {attesttest.PKIOptions{NotBefore: t2010, NotAfter: t2020, PIVNotAfter: t2099, PIVSignedByRoot: true}, t2015, t2030},
+		// the window of the root starts in 2015; the PIV intermediate is valid from 2010, and the clock is before the start of the root
+		"a root that is not yet valid": {attesttest.PKIOptions{NotBefore: t2015, NotAfter: t2099, PIVNotBefore: t2010, PIVSignedByRoot: true}, t2030, t2012},
 	} {
-		k := cotPKI(t, o)
-		if !k.p.PIV.NotAfter.After(t2030) || !k.p.Root.NotAfter.Before(t2030) {
+		k := cotPKI(t, c.o)
+		rootValid := !c.bad.Before(k.p.Root.NotBefore) && !c.bad.After(k.p.Root.NotAfter)
+		if !k.p.PIV.NotBefore.Before(c.bad) || !k.p.PIV.NotAfter.After(c.bad) || rootValid {
 			t.Fatalf("%s: the premise: the PIV certificate must be valid and the root not, at the clock", name)
 		}
 		// the premise: it is the root that the standard library names as outside its validity
-		pool, inter := x509.NewCertPool(), x509.NewCertPool()
+		pool := x509.NewCertPool()
 		pool.AddCert(k.p.Root)
-		inter.AddCert(k.p.Inter)
-		_, verr := k.p.PIV.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: t2030, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+		_, verr := k.p.PIV.Verify(x509.VerifyOptions{Roots: pool, CurrentTime: c.bad, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
 		var invalid x509.CertificateInvalidError
-		if !errors.As(verr, &invalid) || invalid.Reason != x509.Expired || invalid.Cert.Subject.CommonName == k.p.PIV.Subject.CommonName {
-			t.Fatalf("%s: the premise: the library does not name an expired certificate of the chain above the PIV certificate: %v", name, verr)
+		if !errors.As(verr, &invalid) || invalid.Reason != x509.Expired || invalid.Cert.Subject.CommonName != k.p.Root.Subject.CommonName {
+			t.Fatalf("%s: the premise: the library does not name the root as outside its validity: %v", name, verr)
 		}
 		// the passing neighbour: the same files at a clock inside the window of the root
-		v, err := pivattest.BuildFromAt(k.root, k.bundle, k.table, t2015)
+		v, err := pivattest.BuildFromAt(k.root, k.bundle, k.table, c.good)
 		cotBuilds(t, name+", inside the window of the root", v, err)
-		// the root is refused for the clock: no anchor, and not the clock
-		v, err = pivattest.BuildFromAt(k.root, k.bundle, k.table, t2030)
-		cotWant(t, name+", after the end of the root", v, err, "ErrNoAnchor")
-		if err != nil && strings.Contains(err.Error(), "clock") {
-			t.Errorf("%s: the error speaks of the clock, which is not what is written down: %v", name, err)
+		// the root is refused for the clock: the clock, naming the root and its validity
+		v, err = pivattest.BuildFromAt(k.root, k.bundle, k.table, c.bad)
+		cotWant(t, name+", outside the window of the root", v, err, "ErrClock")
+		if err != nil {
+			validity := fmt.Sprintf("valid %s to %s UTC", k.p.Root.NotBefore.UTC().Format(qpLayout), k.p.Root.NotAfter.UTC().Format(qpLayout))
+			if !cotNamed(err, k.p.Root.Subject.CommonName) || cotNamed(err, k.p.PIV.Subject.CommonName) || !strings.Contains(err.Error(), validity) {
+				t.Errorf("%s: the clock error does not name the root alone, with its validity (%s): %v", name, validity, err)
+			}
+		}
+		// a changed root file is still a table error, at the same clock: the table is checked first
+		other := cotPKI(t, c.o)
+		v, err = pivattest.BuildFromAt(other.root, k.bundle, k.table, c.bad)
+		if v != nil || err == nil || errors.Is(err, pivattest.ErrClock) {
+			t.Errorf("%s: another root file at the bad clock: %v, want a table error and not the clock", name, err)
 		}
 	}
+}
+
+// (c), with an intermediate between, written down AS IT IS: when the PIV intermediate is signed by an intermediate between whose window
+// is the root's, the standard library names the intermediate between as outside its validity, not the root. That certificate is neither a
+// PIV row nor the root, so the build reports what the construction found, no anchor. #78 decided the case of the root; an intermediate
+// between that the clock refuses is not named as the clock.
+func TestCOTAnIntermediateBetweenThatTheClockRefusesIsNotNamedAsTheClock(t *testing.T) {
+	k := cotPKI(t, attesttest.PKIOptions{NotBefore: t2010, NotAfter: t2020, PIVNotAfter: t2099})
+	v, err := pivattest.BuildFromAt(k.root, k.bundle, k.table, t2015)
+	cotBuilds(t, "inside the window of the root", v, err)
+	// the premise: it is the intermediate between that the standard library names
+	pool, inter := x509.NewCertPool(), x509.NewCertPool()
+	pool.AddCert(k.p.Root)
+	inter.AddCert(k.p.Inter)
+	_, verr := k.p.PIV.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: t2030, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	var invalid x509.CertificateInvalidError
+	if !errors.As(verr, &invalid) || invalid.Reason != x509.Expired || invalid.Cert.Subject.CommonName != k.p.Inter.Subject.CommonName {
+		t.Fatalf("the premise: the library does not name the intermediate between as outside its validity: %v", verr)
+	}
+	v, err = pivattest.BuildFromAt(k.root, k.bundle, k.table, t2030)
+	cotWant(t, "after the end of the root and the intermediate between", v, err, "ErrNoAnchor")
 }
 
 // (d) A PIV-named certificate that is refused for a reason other than the clock is not collected for the clock and is not admitted: when the
