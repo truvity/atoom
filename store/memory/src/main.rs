@@ -1,6 +1,10 @@
 //! `store-memory --socket P [--allow-uid UID]... [--allow-any-uid] [--socket-gid GID] [--socket-mode MODE]`: serves the memory driver of
 //! the item port on the UNIX socket P until SIGINT or SIGTERM. What it holds is lost when it stops. The socket is made with mode 0600
 //! and admits the callers of the process's own uid, unless the flags say otherwise (docs/socket-guard.md).
+//!
+//! Started by Lambda as the extension `atoom-store-memory` (no argument, `AWS_LAMBDA_RUNTIME_API` set), it serves with the flags of
+//! `ATOOM_STORE_MEMORY_ARGS`, a JSON array, on `/tmp/atoom/store-memory.sock` unless they name `--socket`, registers with the
+//! Extensions API once the socket answers and stops on `SHUTDOWN` (`atoom_socket::lambda`, record 0038).
 
 use std::path::PathBuf;
 
@@ -45,7 +49,8 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let args = Args::parse();
+    // Started by Lambda as the extension atoom-store-memory, the flags come from ATOOM_STORE_MEMORY_ARGS (record 0038).
+    let args = Args::parse_from(atoom_socket::lambda::args_os(&[]));
     MemoryEngine::new()
         .serve_with(args.guard.config(&args.socket), shutdown_signal())
         .await

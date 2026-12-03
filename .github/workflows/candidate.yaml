@@ -81,7 +81,7 @@ jobs:
                 */Cargo.toml | */go.mod | */go.sum | .cargo/*) run=true ;;
                 # The thin mains and what they link: every executable is a release artifact.
                 */cmd/* | */src/main.rs | */src/bin/*) run=true ;;
-                deploy/release/* | tools/release/*) run=true ;;
+                deploy/release/* | tools/release/* | tools/lambdazip/*) run=true ;;
                 docs/packages.md | docs/socket-guard.md | LICENSE) run=true ;;
                 .github/workflows/ci.yaml | .github/workflows/candidate.yaml | .github/workflows/release.yaml) run=true ;;
               esac

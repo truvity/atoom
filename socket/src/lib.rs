@@ -26,6 +26,8 @@
 //!   in a handler.
 //! - [`cli`] (feature `cli`) is the same guard as flags of a thin main: `--allow-uid`, `--allow-any-uid`, `--socket-gid`,
 //!   `--socket-mode`, and the `version` command.
+//! - [`lambda`] (feature `cli`) is the Lambda extension mode of a thin main: started by Lambda with no argument, it serves with the
+//!   flags of `ATOOM_<ID>_ARGS`, registers with the Extensions API once its socket answers and stops on `SHUTDOWN` (record 0038).
 //!
 //! Nothing here knows who a uid or a workload is: a host that names its callers maps the [`Peer`] or the [`Workload`] it is handed to a
 //! name of its own.
@@ -37,6 +39,8 @@ mod client;
 mod der;
 mod dial_tls;
 mod guard;
+#[cfg(feature = "cli")]
+pub mod lambda;
 mod net;
 pub mod restart;
 pub mod satoken;

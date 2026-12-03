@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Holds tools/release/drivers.tsv to the tree (`just release-check-table`, part of `just check`): every row names a real thin main with a
 # README; the id of a driver is its directory with its slashes turned into dashes, and the id of a block (blocks/<name>) is block-<name>,
-# so that a block's names are atoom-block-<name> (docs/packages.md); and every thin main of the tree is either a row or one of the
-# exceptions below, so that a new driver or block cannot be left out of the release by forgetting the table. ATOOM_RELEASE_TABLE checks
+# so that a block's names are atoom-block-<name> (docs/packages.md); the lambda column is extension (a portable driver) or -; and every
+# thin main of the tree is either a row or one of the exceptions below, so that a new driver or block cannot be left out of the release by
+# forgetting the table. ATOOM_RELEASE_TABLE checks
 # another table against the tree, for the tests (tools/release/test-candidate.sh).
 #
 #   tools/release/check-table.sh
@@ -54,6 +55,15 @@ for id in $(ATOOM_DRIVERS='' driver_ids); do
     done
     case ",$os," in *,linux,*) ;; *) bad "$id: the os column has no linux (the packages and the images are Linux)" ;; esac
     if [ "$lang" = rust ] && [ "$os" != linux ]; then bad "$id: a Rust driver is released for linux only"; fi
+    case "$lambda" in
+        '') ;;
+        extension)
+            # The zip holds the portable linux/arm64 executable (record 0038): a driver that links a C library cannot run on Lambda.
+            [ "$build" = portable ] || bad "$id: a Lambda extension is a portable build, not $build"
+            [ "$(kind_of "$id")" = driver ] || bad "$id: a block has no Lambda extension"
+            ;;
+        *) bad "$id: the lambda column is '$lambda', not extension or -" ;;
+    esac
 done
 
 # Every thin main of the tree. Go: a main.go in a cmd/<name> of a driver directory. Rust: a [[bin]] of a crate that is not a kit.

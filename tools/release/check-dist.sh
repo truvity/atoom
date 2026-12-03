@@ -5,9 +5,12 @@
 #   tools/release/check-dist.sh <directory> <version>
 #
 # EXACTLY these files, no more and no fewer: for every driver and architecture a .deb and an .rpm, for every driver, operating system and
-# architecture a tarball with its SPDX SBOM, a .sha256 beside every tarball and package, SHA256SUMS and metadata.json. Every sum is true; every tarball
-# holds the executable, LICENSE and README.md and nothing else; every package names itself, its version and its architecture as the table
-# says, depends on what the table says and has no maintainer script; every SBOM is SPDX JSON. ATOOM_DRIVERS and ATOOM_ARCHES narrow the
+# architecture a tarball with its SPDX SBOM, for every driver whose lambda column says extension a Lambda extension zip for arm64 with its
+# SPDX SBOM (record 0038), a .sha256 beside every tarball, package and zip, SHA256SUMS and metadata.json. Every sum is true; every tarball
+# holds the executable, LICENSE and README.md and nothing else; every zip holds extensions/atoom-<id> alone, mode 0755, the executable of
+# the linux/arm64 tarball byte for byte (tools/release/check-lambda-zip.sh), and its name is the tarball's with .zip, so that the two
+# never take one name; every package names itself, its version and its architecture as the table says, depends on what the table says
+# and has no maintainer script; every SBOM is SPDX JSON. ATOOM_DRIVERS and ATOOM_ARCHES narrow the
 # table for a trial on one machine, and nothing else does.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -39,9 +42,16 @@ for id in $(driver_ids); do
             echo "$t.sbom.spdx.json" >>"$expected"
         done
     done
+    if [ "$lambda" = extension ]; then
+        for arch in $(lambda_arches); do
+            z=$(lambda_zip_name "$id" "$version" "$arch")
+            echo "$z" >>"$expected"
+            echo "$z.sbom.spdx.json" >>"$expected"
+        done
+    fi
 done
-# A .sha256 beside every tarball and package, and the sums.
-grep -E '\.(tar\.gz|deb|rpm)$' "$expected" | sed -e 's/$/.sha256/' >"$expected.sums"
+# A .sha256 beside every tarball, package and zip, and the sums.
+grep -E '\.(tar\.gz|deb|rpm|zip)$' "$expected" | sed -e 's/$/.sha256/' >"$expected.sums"
 cat "$expected.sums" >>"$expected"
 rm -f "$expected.sums"
 echo SHA256SUMS >>"$expected"
@@ -83,6 +93,18 @@ for id in $(driver_ids); do
         if dpkg-deb -I "$deb" | grep -qE '^ (preinst|postinst|prerm|postrm)'; then bad "$(basename "$deb") has a maintainer script"; fi
         if dpkg-deb -c "$deb" | awk '{ print $NF }' | grep -q -e '/etc/' -e '/lib/systemd' -e '/var/'; then bad "$(basename "$deb") ships a unit, a configuration or state: the consumer owns them"; fi
     done
+    if [ "$lambda" = extension ]; then
+        for arch in $(lambda_arches); do
+            z=$dir_/$(lambda_zip_name "$id" "$version" "$arch")
+            t=$dir_/$(tarball_name "$id" "$version" linux "$arch")
+            [ "${z%.zip}" = "${t%.tar.gz}" ] || bad "$(basename "$z") is not named as the tarball $(basename "$t") with .zip"
+            exe=$(mktemp)
+            tar -xzOf "$t" "$bin" >"$exe"
+            "$here/check-lambda-zip.sh" "$z" "$id" "$exe" >/dev/null || bad "$(basename "$z") is not the Lambda extension zip of $bin"
+            rm -f "$exe"
+            jq -e '.spdxVersion | startswith("SPDX-")' "$z.sbom.spdx.json" >/dev/null 2>&1 || bad "$(basename "$z").sbom.spdx.json is not an SPDX document"
+        done
+    fi
 done
 [ "$fail" -eq 0 ] || exit 1
 echo "check-dist: $dir_ holds exactly the release $version: $(wc -l <"$expected") files, every sum true"

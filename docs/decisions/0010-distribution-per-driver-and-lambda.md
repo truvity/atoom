@@ -1,6 +1,6 @@
 # 0010. Every driver is distributed in every shape it can run in, Lambda included
 
-Status: accepted, 2026-11-20. Extends [0007](0007-release-management.md).
+Status: accepted, 2026-11-20. Extends [0007](0007-release-management.md). Partly superseded by [0038](0038-how-a-driver-runs-as-a-lambda-extension.md): the Lambda extension zip is arm64 only, and its test on real Lambda is a later step of its own.
 
 ## Decision
 

@@ -9,29 +9,31 @@
 #   build       portable: Go with CGO off, Rust through cargo-zigbuild to static musl, cross-compiled for both architectures;
 #               native:<go build tag>: Go with cgo, built on a host of each architecture in an Ubuntu 22.04 userland (tools/release/native-build.sh)
 #   os          the operating systems of the tarballs (linux; darwin for pure Go); the packages and images are Linux
+#   lambda      extension: a Lambda extension zip, atoom-<id>_<version>_linux_arm64.zip, that holds the executable alone as
+#               extensions/atoom-<id> (record 0038); - for a driver that cannot run on Lambda or whose Lambda consumer links it in process
 #   deb_dep, rpm_dep, deb_rec, rpm_rec   the runtime dependencies and recommendations of the packages, comma separated; - for none
 #   summary     the one line of the package, the image and the tarball
 # `tools/release/check-table.sh` holds this file to the tree: a thin main that is neither here nor in its exceptions fails the check.
-key-software	go	key/software	./cmd/software	portable	linux,darwin	-	-	-	-	The software key driver of the key port: keys held in files, served on a UNIX socket
-key-yubikeypiv	go	key/yubikeypiv	./cmd/yubikeypiv	native:atoom_card	linux	pcscd, libpcsclite1, libc6 (>= 2.34)	pcsc-lite, pcsc-lite-libs, glibc >= 2.34	libccid	pcsc-lite-ccid	The YubiKey PIV driver of the key port: the keys of a card over PC/SC, served on a UNIX socket
-key-awskms	go	key/awskms	./cmd/awskms	portable	linux,darwin	-	-	-	-	The AWS KMS driver of the key port: KMS keys served on a UNIX socket
-store-dynamodb	go	store/dynamodb	./cmd/dynamodb	portable	linux,darwin	-	-	-	-	The DynamoDB driver of the item port: a DynamoDB table served on a UNIX socket
-store-postgres	go	store/postgres	./cmd/postgres	portable	linux,darwin	-	-	-	-	The PostgreSQL driver of the item port: the tables of one PostgreSQL schema served on a UNIX socket
-store-rqlite	rust	store/rqlite	atoom-store-rqlite:store-rqlite	portable	linux	-	-	-	-	The rqlite driver of the item port: rqlite's HTTP API served on a UNIX socket
-store-memory	rust	store/memory	atoom-store-memory:store-memory	portable	linux	-	-	-	-	The memory driver of the item port: a map in memory served on a UNIX socket, for tests
+key-software	go	key/software	./cmd/software	portable	linux,darwin	extension	-	-	-	-	The software key driver of the key port: keys held in files, served on a UNIX socket
+key-yubikeypiv	go	key/yubikeypiv	./cmd/yubikeypiv	native:atoom_card	linux	-	pcscd, libpcsclite1, libc6 (>= 2.34)	pcsc-lite, pcsc-lite-libs, glibc >= 2.34	libccid	pcsc-lite-ccid	The YubiKey PIV driver of the key port: the keys of a card over PC/SC, served on a UNIX socket
+key-awskms	go	key/awskms	./cmd/awskms	portable	linux,darwin	extension	-	-	-	-	The AWS KMS driver of the key port: KMS keys served on a UNIX socket
+store-dynamodb	go	store/dynamodb	./cmd/dynamodb	portable	linux,darwin	extension	-	-	-	-	The DynamoDB driver of the item port: a DynamoDB table served on a UNIX socket
+store-postgres	go	store/postgres	./cmd/postgres	portable	linux,darwin	-	-	-	-	-	The PostgreSQL driver of the item port: the tables of one PostgreSQL schema served on a UNIX socket
+store-rqlite	rust	store/rqlite	atoom-store-rqlite:store-rqlite	portable	linux	-	-	-	-	-	The rqlite driver of the item port: rqlite's HTTP API served on a UNIX socket
+store-memory	rust	store/memory	atoom-store-memory:store-memory	portable	linux	extension	-	-	-	-	The memory driver of the item port: a map in memory served on a UNIX socket, for tests
 # source/file is also a Go module (library + cmd/file, for in-process Go consumers and the conformance run). It has no row: the id is the directory, one
 # executable is released for one driver, and this row holds it (docs/packages.md, "The Go file driver").
-source-file	rust	source/file	atoom-source-file:source-file	portable	linux	-	-	-	-	The file driver of the source port: a directory of signed config documents served on a UNIX socket
-source-appconfig	go	source/appconfig	./cmd/appconfig	portable	linux,darwin	-	-	-	-	The AWS AppConfig driver of the source port: the configurations AppConfig deploys, served on a UNIX socket
-source-ssm	go	source/ssm	./cmd/ssm	portable	linux,darwin	-	-	-	-	The AWS Systems Manager Parameter Store driver of the source port: parameters, SecureStrings decrypted, served on a UNIX socket
-source-credential	rust	source/credential	atoom-source-credential:source-credential	portable	linux	-	-	-	-	The credential driver of the source port: systemd credentials served on a UNIX socket
-blob-fs	rust	blob/fs	atoom-blob-fs:blob-fs	portable	linux	-	-	-	-	The fs driver of the blob port: a local directory served on a UNIX socket
-blob-fsreadonly	rust	blob/fsreadonly	atoom-blob-fsreadonly:blob-fsreadonly	portable	linux	-	-	-	-	The read-only fs driver of the blob port: the directory of blob-fs, read only, on a UNIX socket
-blob-s3	go	blob/s3	./cmd/s3	portable	linux,darwin	-	-	-	-	The S3 driver of the blob port: an S3 bucket under a key prefix, served on a UNIX socket
-transport-spool	rust	transport/spool	atoom-transport-spool:transport-spool	portable	linux	-	-	-	-	The spool driver of the transport port: a durable local queue served on a UNIX socket
-transport-nats	go	transport/nats	./cmd/nats	portable	linux,darwin	-	-	-	-	The NATS JetStream driver of the transport port: a JetStream stream and durable consumer served on a UNIX socket
-transport-sqs	go	transport/sqs	./cmd/sqs	portable	linux,darwin	-	-	-	-	The SQS driver of the transport port: an SQS FIFO queue served on a UNIX socket
-index-sqlite	rust	index/sqlite	atoom-index-sqlite:index-sqlite	portable	linux	-	-	-	-	The sqlite driver of the index port: one SQLite file served on a UNIX socket
-destination-dir	rust	destination/dir	atoom-destination-dir:destination-dir	portable	linux	-	-	-	-	The dir driver of the destination port: a local directory served on a UNIX socket
-block-token	go	blocks/token	./cmd/token	portable	linux,darwin	-	-	-	-	The token block: compact JWS signed by purpose through the seal block, its key set and verification, served on a UNIX socket
-block-state	rust	blocks/state	atoom-blocks-state:block-state	portable	linux	-	-	-	-	The state block: items of declared kinds over store drivers, signed config and secrets over source drivers, served on a UNIX socket
+source-file	rust	source/file	atoom-source-file:source-file	portable	linux	extension	-	-	-	-	The file driver of the source port: a directory of signed config documents served on a UNIX socket
+source-appconfig	go	source/appconfig	./cmd/appconfig	portable	linux,darwin	extension	-	-	-	-	The AWS AppConfig driver of the source port: the configurations AppConfig deploys, served on a UNIX socket
+source-ssm	go	source/ssm	./cmd/ssm	portable	linux,darwin	extension	-	-	-	-	The AWS Systems Manager Parameter Store driver of the source port: parameters, SecureStrings decrypted, served on a UNIX socket
+source-credential	rust	source/credential	atoom-source-credential:source-credential	portable	linux	-	-	-	-	-	The credential driver of the source port: systemd credentials served on a UNIX socket
+blob-fs	rust	blob/fs	atoom-blob-fs:blob-fs	portable	linux	-	-	-	-	-	The fs driver of the blob port: a local directory served on a UNIX socket
+blob-fsreadonly	rust	blob/fsreadonly	atoom-blob-fsreadonly:blob-fsreadonly	portable	linux	-	-	-	-	-	The read-only fs driver of the blob port: the directory of blob-fs, read only, on a UNIX socket
+blob-s3	go	blob/s3	./cmd/s3	portable	linux,darwin	extension	-	-	-	-	The S3 driver of the blob port: an S3 bucket under a key prefix, served on a UNIX socket
+transport-spool	rust	transport/spool	atoom-transport-spool:transport-spool	portable	linux	-	-	-	-	-	The spool driver of the transport port: a durable local queue served on a UNIX socket
+transport-nats	go	transport/nats	./cmd/nats	portable	linux,darwin	extension	-	-	-	-	The NATS JetStream driver of the transport port: a JetStream stream and durable consumer served on a UNIX socket
+transport-sqs	go	transport/sqs	./cmd/sqs	portable	linux,darwin	-	-	-	-	-	The SQS driver of the transport port: an SQS FIFO queue served on a UNIX socket
+index-sqlite	rust	index/sqlite	atoom-index-sqlite:index-sqlite	portable	linux	-	-	-	-	-	The sqlite driver of the index port: one SQLite file served on a UNIX socket
+destination-dir	rust	destination/dir	atoom-destination-dir:destination-dir	portable	linux	-	-	-	-	-	The dir driver of the destination port: a local directory served on a UNIX socket
+block-token	go	blocks/token	./cmd/token	portable	linux,darwin	-	-	-	-	-	The token block: compact JWS signed by purpose through the seal block, its key set and verification, served on a UNIX socket
+block-state	rust	blocks/state	atoom-blocks-state:block-state	portable	linux	-	-	-	-	-	The state block: items of declared kinds over store drivers, signed config and secrets over source drivers, served on a UNIX socket
