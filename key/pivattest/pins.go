@@ -83,10 +83,11 @@ func (c *defaultCache) get(now func() time.Time) (*Verifier, error) {
 // Default is the verifier over the vendor's pinned certificates. It is built on the first call that succeeds and kept; a call that fails
 // is not kept, and the next call builds again. It fails when an embedded certificate is not the one the pin table names by its SHA-256,
 // when the root file holds more or fewer than one certificate, when the PIV attestation intermediates that the bundle admits (below) are not
-// exactly those of the table, and when the machine's clock is outside the validity of a pinned PIV attestation intermediate: the pinned
+// exactly those of the table, and when the machine's clock is outside the validity of a pinned PIV attestation intermediate or of the root: the pinned
 // intermediates are checked against the root at the clock of the machine when the verifier is built. The files are checked against the table
 // first; ErrClock (which names the clock and the certificate's validity) is given only when every embedded certificate is the pinned one and
-// the certificate that the clock puts outside its validity is itself a row of the table with the role of a PIV attestation intermediate.
+// the certificate that the clock puts outside its validity is itself a row of the table with the role of a PIV attestation intermediate, or
+// is the pinned root (ended, or not yet valid; a PIV attestation intermediate outside its validity is named first).
 // Anything else is ErrPinTable or ErrAdmission. A changed file is refused at the first call, and nothing
 // is admitted silently. The verifier then checks a slot certificate, a signer and an anchor at the time of each call (VerifyAt: the time
 // given).
@@ -128,9 +129,15 @@ func buildFrom(rootPEM, bundlePEM []byte, pins []Pin, now time.Time) (*Verifier,
 	slices.Sort(admitted)
 	if err != nil || !slices.Equal(wantAdmitted, admitted) {
 		// Every embedded certificate is the pinned one here. The clock is the cause only when a certificate that it puts outside its validity
-		// is itself a row of the table with the role of a PIV attestation intermediate; anything else is a table error.
+		// is itself a row of the table with the role of a PIV attestation intermediate, or, when no such row is, the pinned root (the root
+		// file was checked against its row above); anything else is a table error.
 		for _, c := range outside {
 			if isPinnedPIV(pins, c) {
+				return nil, clockError(now, c)
+			}
+		}
+		for _, c := range outside {
+			if isPinnedRoot(pins, c) {
 				return nil, clockError(now, c)
 			}
 		}
@@ -158,6 +165,12 @@ func buildFrom(rootPEM, bundlePEM []byte, pins []Pin, now time.Time) (*Verifier,
 func NewVerifierFromPEM(rootPEM, bundlePEM []byte, wantRootSHA256 string) (*Verifier, error) {
 	v, _, _, err := newVerifier(rootPEM, bundlePEM, wantRootSHA256, time.Now())
 	return v, err
+}
+
+// isPinnedRoot says that c is the row of the table with the role of the root.
+func isPinnedRoot(pins []Pin, c *x509.Certificate) bool {
+	d := digest(c)
+	return slices.ContainsFunc(pins, func(p Pin) bool { return p.Role == RoleRoot && p.SHA256 == d })
 }
 
 // isPinnedPIV says that c is a row of the table with the role of a PIV attestation intermediate.
