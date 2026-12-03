@@ -36,7 +36,6 @@ Planned drivers, each released in every form it can run in once it is built:
 
 | Driver | Backend | Lambda | Step |
 | --- | --- | --- | --- |
-| `store/valkey` | Valkey | extension zip | B10 |
 | `source/ssm` | SSM Parameter Store | extension zip | B9 |
 | `index/rqlite`, `index/postgres` | rqlite; PostgreSQL with row-level security | `index/postgres`: extension zip | B15 |
 

@@ -1,6 +1,6 @@
 # 0012. One store interface for durable and temporary data; a driver declares its durability
 
-Status: accepted, 2026-11-20; partly superseded by 0017
+Status: accepted, 2026-11-20; partly superseded by 0017, and by [0034](0034-step-b10-store-valkey-is-dropped.md) (its Valkey item: step B10 is dropped)
 
 ## Decision
 
