@@ -112,6 +112,8 @@ func TestClassRefusals(t *testing.T) {
 		{"version 0", descSpec{bcdCCID: 0x0090}, ErrBadClass, "bcdCCID is 0x0090"},
 		{"message length below 271", descSpec{maxMsg: 270}, ErrBadClass, "MinMessageLength"},
 		{"message length of 20", descSpec{maxMsg: 20}, ErrBadClass, "20"},
+		{"message length above 64 KiB", descSpec{maxMsg: 65537}, ErrBadClass, "MaxMessageLength"},
+		{"message length of 70000", descSpec{maxMsg: 70000}, ErrBadClass, "70000"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -352,7 +354,7 @@ func FuzzParseDescriptors(f *testing.F) {
 		if l.maxPacketIn < 8 || l.maxPacketIn > 1024 || l.maxPacketOut < 8 || l.maxPacketOut > 1024 {
 			t.Fatalf("packet sizes %d %d", l.maxPacketIn, l.maxPacketOut)
 		}
-		if l.class.maxSlotIndex != 0 || l.class.maxMessageLength < MinMessageLength || l.class.voltageSupport == 0 || l.class.features&featAutoParameters == 0 {
+		if l.class.maxSlotIndex != 0 || l.class.maxMessageLength < MinMessageLength || l.class.maxMessageLength > MaxMessageLength || l.class.voltageSupport == 0 || l.class.features&featAutoParameters == 0 {
 			t.Fatalf("class %+v", l.class)
 		}
 		if lv := l.class.features & featLevelMask; lv != featShortAPDU && lv != featExtAPDU {

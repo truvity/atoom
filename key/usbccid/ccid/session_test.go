@@ -411,16 +411,21 @@ func TestFirstBlockThatEndsAChainIsAProtocolError(t *testing.T) {
 
 // ---- numbers from the device ----
 
-func TestMessageLengthFromTheDeviceIsHeldBeforeItIsConverted(t *testing.T) {
-	for _, declared := range []uint32{0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 65536, 65537} {
+// A declared length above MaxMessageLength is refused as the number the device sent: one that a 32-bit int would turn negative too.
+func TestMessageLengthFromTheDeviceIsCheckedBeforeItIsConverted(t *testing.T) {
+	for _, declared := range []uint32{0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 65537} {
 		f := newFake(descSpec{maxMsg: declared}, cardHandler(echoSW))
-		r, err := Open(f, Options{Clock: frozenClock()})
-		if err != nil {
-			t.Fatalf("%#x: %v", declared, err)
+		if _, err := Open(f, Options{Clock: frozenClock()}); !errors.Is(err, ErrBadClass) || !strings.Contains(err.Error(), fmt.Sprint(declared)) {
+			t.Errorf("%#x: %v, want ErrBadClass that names %d", declared, err, declared)
 		}
-		if got := r.Info().MaxMessageLength; got != MaxMessageLength {
-			t.Errorf("%#x: message length %d", declared, got)
-		}
+	}
+	f := newFake(descSpec{maxMsg: 65536}, cardHandler(echoSW))
+	r, err := Open(f, Options{Clock: frozenClock()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Info().MaxMessageLength; got != MaxMessageLength {
+		t.Errorf("message length %d", got)
 	}
 }
 

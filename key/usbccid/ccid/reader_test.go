@@ -1742,11 +1742,14 @@ func TestTheLargestCommand(t *testing.T) {
 	}
 }
 
-// A reader that declares a message length above the limit of one transfer is held to MaxMessageLength, and the reader never asks the
-// Port for more than 64 KiB (the fake refuses a longer transfer).
-func TestMessageLengthIsHeldToTheTransferLimit(t *testing.T) {
+// A reader that declares a message length above the limit of one transfer is refused at Open; one that declares exactly the limit is
+// opened, and the reader never asks the Port for more than 64 KiB (the fake refuses a longer transfer).
+func TestMessageLengthAtTheTransferLimit(t *testing.T) {
+	if _, err := Open(newFake(descSpec{maxMsg: 1 << 20, mpsIn: 512, mpsOut: 512}, cardHandler(echoSW)), Options{Clock: frozenClock()}); !errors.Is(err, ErrBadClass) {
+		t.Fatalf("a declared length of 1 MiB: %v, want ErrBadClass", err)
+	}
 	cc := &chainCard{respParts: [][]byte{{0x90, 0}}}
-	f := newFake(descSpec{maxMsg: 1 << 20, mpsIn: 512, mpsOut: 512}, cc.handler())
+	f := newFake(descSpec{maxMsg: MaxMessageLength, mpsIn: 512, mpsOut: 512}, cc.handler())
 	r, err := Open(f, Options{Clock: frozenClock()})
 	if err != nil {
 		t.Fatal(err)

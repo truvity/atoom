@@ -409,8 +409,20 @@ func TestQANumbersContinueAcrossReaders(t *testing.T) {
 
 // ---- the declared message length, on every build ----
 
-func TestQADeclaredMessageLengthIsHeldOnEveryBuild(t *testing.T) {
-	for _, declared := range []uint32{271, 272, 65535, 65536, 65537, 1 << 20, 1<<31 - 1, 1 << 31, 1<<31 + 1, 0xFFFFFFFE, 0xFFFFFFFF} {
+func TestQADeclaredMessageLengthOnEveryBuild(t *testing.T) {
+	// Above MaxMessageLength the device is refused at Open, whatever the size of an int, and nothing is claimed or sent.
+	for _, declared := range []uint32{65537, 70000, 1 << 20, 1<<31 - 1, 1 << 31, 1<<31 + 1, 0xFFFFFFFE, 0xFFFFFFFF} {
+		t.Run(fmt.Sprintf("refused %#x", declared), func(t *testing.T) {
+			f := newFake(descSpec{maxMsg: declared, mpsIn: 512, mpsOut: 512}, cardHandler(echoSW))
+			if _, err := Open(f, Options{Clock: frozenClock()}); !errors.Is(err, ErrBadClass) || !strings.Contains(err.Error(), "MaxMessageLength") {
+				t.Fatalf("%v, want ErrBadClass that names MaxMessageLength", err)
+			}
+			if got := fmt.Sprint(f.calls); got != "[descriptors close]" {
+				t.Errorf("Open made the calls %s", got)
+			}
+		})
+	}
+	for _, declared := range []uint32{271, 272, 65535, 65536} {
 		t.Run(fmt.Sprintf("%#x", declared), func(t *testing.T) {
 			cc := &chainCard{respParts: [][]byte{{0x90, 0x00}}}
 			f := newFake(descSpec{maxMsg: declared, mpsIn: 512, mpsOut: 512}, cc.handler())
@@ -418,7 +430,7 @@ func TestQADeclaredMessageLengthIsHeldOnEveryBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := int(min(declared, uint32(MaxMessageLength)))
+			want := int(declared)
 			if info := r.Info(); info.MaxMessageLength != want {
 				t.Errorf("message length %d, want %d", info.MaxMessageLength, want)
 			}

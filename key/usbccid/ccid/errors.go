@@ -18,7 +18,8 @@ var ErrSeveralInterfaces = errors.New("ccid: several CCID interfaces, and none w
 
 // ErrBadClass means that the class descriptor of the CCID interface is missing, is not the 54-byte form, or contradicts the interface
 // or itself: two class descriptors, an interface subclass or protocol other than 0 (a reader of another transport), a version other
-// than 1, two exchange levels, no protocol (neither T=0 nor T=1), or a message length below MinMessageLength. The text names which.
+// than 1, two exchange levels, no protocol (neither T=0 nor T=1), or a message length below MinMessageLength or above MaxMessageLength.
+// The text names which.
 var ErrBadClass = errors.New("ccid: the class descriptor is missing, of another form, or contradicts the interface")
 
 // ErrSeveralSlots means that the reader declares more than one slot (bMaxSlotIndex above 0). The reader serves exactly one.

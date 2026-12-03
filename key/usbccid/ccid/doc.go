@@ -27,7 +27,9 @@
 //   - a declared voltage (bVoltageSupport not 0; ErrVoltage): power-on always asks the reader to choose the voltage and the clock
 //     (bPowerSelect 0), and never sets one. The automatic-voltage bit of dwFeatures (0x00000008) is not required: the reader this layer
 //     comes from does not declare it and was driven with the same power-on message;
-//   - T=0 or T=1 among the protocols, and a dwMaxCCIDMessageLength of at least MinMessageLength;
+//   - T=0 or T=1 among the protocols, and a dwMaxCCIDMessageLength from MinMessageLength to MaxMessageLength (the 64 KiB of one
+//     transfer of the Port). A reader that declares more is refused (ErrBadClass), not held to less: it may send a message as long
+//     as it declared, which one transfer cannot read, and the host cannot make it send shorter ones;
 //   - a packet size of 8, 16, 32, 64, 512 or 1024 (the whole wMaxPacketSize field) on the bulk endpoints.
 //
 // A reader that needs anything more from the host (a PIN pad, a secure command, a clock change, a bulk message of another form, a
@@ -43,6 +45,14 @@
 //
 // Each bulk transfer has a timeout of its own (Options.TransferTimeout, DefaultTransferTimeout 10 seconds), cut to what is left of the
 // budget. A card that is waiting for a touch keeps sending time-extension messages, so no transfer waits that long with no sign.
+//
+// The budget is checked before each transfer and never after one: it is the time by which every transfer of the exchange must have
+// STARTED, with some time left. A transfer that ends on the budget, or after it, still counts, and the exchange succeeds when it was
+// the last; but at the exact end of the budget (nothing left, not even a nanosecond) no further transfer is made, even a read of bytes
+// that are already in the pipe: a message that needs a second read (a header in two packets, a message longer than the first read)
+// and whose first read ended exactly on the budget ends the exchange with ErrBudgetExhausted, and the session is lost as for any
+// budget that ran out after the call's first Port call. One nanosecond earlier, the second read is made with that nanosecond as its
+// timeout. A caller whose card answers close to its budget gives a longer budget.
 //
 // The reader measures the budget, the drain and the timeout of each transfer with a clock that Options.Clock can replace; nil is the
 // real clock (time.Now, with its monotonic reading) and the behaviour is then the one described here. The reader only reads the clock:
@@ -110,7 +120,8 @@
 // session. At short APDU level there is no chain: any chain parameter but 0 in any DataBlock answer, failed or not, ends the session.
 // The answer to reset is one whole block at every level: a chain parameter but 0 in it ends the session. A reader that sends empty
 // middle blocks without an end is bounded by the budget, not by MaxResponseAPDU (as with time extensions).
-// The messages are as large as the reader's dwMaxCCIDMessageLength, held to MaxMessageLength (the 64 KiB of one transfer of the Port).
+// The messages are as large as the reader's dwMaxCCIDMessageLength, which is at most MaxMessageLength (the 64 KiB of one transfer of
+// the Port; Open refuses a reader that declares more).
 //
 // Reads are sized from the same length: the buffer holds the largest message and one packet. The reader asks for the first packet of
 // a message, takes dwLength from the header, and asks for the rest rounded up to whole packets, so a read never goes beyond the last
@@ -129,8 +140,7 @@
 // MaxShortCommandAPDU (261) and MaxCommandAPDU (65544) bound a command, MaxResponseAPDU (65538) a response over all its blocks,
 // MaxStaleAnswers (3) the skipped answers of one exchange, MaxATR (33) the answer to reset, MaxDrainReads (8), MaxDrainTime (250 ms)
 // and DrainReadTimeout (20 ms) the drain, MaxBudget (90 s) the budget of one
-// exchange, MinMessageLength (271) the smallest message length a reader may declare, and MaxMessageLength (65536) the message size
-// held. The time-extension messages of one exchange have no count of their own: the budget bounds them. Each refusal names its limit.
+// exchange, MinMessageLength (271) the smallest message length a reader may declare, and MaxMessageLength (65536) the largest. The time-extension messages of one exchange have no count of their own: the budget bounds them. Each refusal names its limit.
 //
 // # Errors and secrets
 //
