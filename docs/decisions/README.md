@@ -46,7 +46,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0034](0034-step-b10-store-valkey-is-dropped.md) | Step B10, `store/valkey`, is dropped: no consumer keeps its sessions in Valkey (partly supersedes 0012) | 2026-12-03 |
 | [0035](0035-the-export-block.md) | The `export` block: the mechanics of sluis's exporter, over the state block and the destination port, with the documents built by the host | 2026-12-03 |
 | [0036](0036-store-port-parity-with-sluis-v1.md) | Store port parity with sluis v1: what the store port and the state block cover, the gaps, and a change log on DynamoDB | 2026-12-03 |
-| [0037](0037-driver-selection-and-registration.md) | Driver selection and registration: a host binds drivers by name from a registry it builds, checks each binding at start, and keeps its presets (proposed) | 2026-12-03 |
+| [0037](0037-driver-selection-and-registration.md) | Driver selection and registration: a host binds drivers by name from a registry it builds, checks each binding at start, and keeps its presets | 2026-12-03 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
