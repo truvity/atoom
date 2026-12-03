@@ -58,6 +58,7 @@ atoom/
   blocks/                blocks, one directory each
     seal/                the seal block: proto, stubs, the Go implementation, README, docs/, the kit (package conformance)
     token/               the token block: the same, with Rust stubs (a crate beside the Go module) and a thin main, cmd/token
+    state/               the state block: a Rust crate (the implementation, its kit and the thin main block-state) beside the Go module of its stubs and typed client
   deploy/release/        the Dockerfile templates of the images
   tools/                 release scripts, isolation check, conformance scripts
   docs/                  this page, the call context, the socket guard, packages, release, provenance, plan, decisions, archive
@@ -77,7 +78,7 @@ atoom/
   | the host's hooks | in its options: the declaration of its purposes or kinds, the rules (a hook asked before every call), and where its facts go |
   | the kit | the package or module `conformance` of the block, speaking the contract only, with its own declaration and rules, and the command `<name>-conformance` under `conformance/cmd/` |
   | the kit's run | `tools/scripts/conformance-<name>.sh`, a recipe `conformance-<name>` of `just conformance`: the kit over the memory drivers of the block's dependencies, each behind the socket of its thin main |
-  | the thin main | `blocks/<name>/cmd/<name>`, when a host in another language reaches the block over a socket: a row `block-<name>` of the release table, released in the forms of a driver as `atoom-block-<name>` ([packages](packages.md)); `blocks/token` has one |
+  | the thin main | when a host in another language reaches the block over a socket: `blocks/<name>/cmd/<name>` for a Go block, the binary `block-<name>` of the crate (`src/main.rs`) for a Rust one; a row `block-<name>` of the release table, released in the forms of a driver as `atoom-block-<name>` ([packages](packages.md)); `blocks/token` and `blocks/state` have one |
   | the page | `blocks/<name>/docs/<name>-block.md`: what it is built from, the calls, the contract, the hooks, the refusals, the kit and how to host it |
 
 ## Dependency rules

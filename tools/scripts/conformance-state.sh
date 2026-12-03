@@ -2,14 +2,16 @@
 # Runs the kit of the state block (blocks/state/src/conformance; docs/state-block.md, "The kit") over the memory driver of the store port:
 # store/memory serves on a UNIX socket of its own, and the kit hosts the block in its own process over it, bound to the durable class
 # (on purpose: memory is lossy, record 0017) and to the temp class, and calls it through an in-memory transport. The kit runs twice
-# against the same driver: each run serves a scope of its own.
+# against the same driver: each run serves a scope of its own. Then the thin main of the block, block-state, is started over the same
+# driver and a source the kit serves, with the kit's declaration, publishers and rules as files, and the kit's cases of the thin main
+# run against its socket (blocks/state/tests/thin_main.rs).
 #
 #   tools/scripts/conformance-state.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 cargo build --locked -p atoom-store-memory
-cargo test --locked -p atoom-blocks-state --test kit --no-run
+cargo test --locked -p atoom-blocks-state --test kit --test thin_main --no-run
 # A UNIX socket path holds about 108 bytes: the temporary directory is a short one.
 tmp=$(mktemp -d /tmp/atoom-state.XXXXXX)
 pids=()
@@ -35,4 +37,6 @@ echo "conformance-state: the state kit over store/memory"
 cargo test --locked -p atoom-blocks-state --test kit -- --nocapture
 echo "conformance-state: a second run against the same driver"
 cargo test --locked -p atoom-blocks-state --test kit -- --nocapture
+echo "conformance-state: the thin main block-state over the same driver"
+cargo test --locked -p atoom-blocks-state --test thin_main -- --nocapture
 echo "conformance-state: done"

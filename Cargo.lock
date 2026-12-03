@@ -225,6 +225,7 @@ dependencies = [
  "base64 0.22.1",
  "buffa",
  "buffa-types",
+ "clap",
  "connectrpc",
  "connectrpc-build",
  "futures",
@@ -236,6 +237,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
