@@ -107,7 +107,7 @@ func Check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []strin
 			problems = append(problems, path+": not the file of a declared purpose")
 			continue
 		}
-		k, p := readKey(path, decl.Algorithm)
+		k, p, _ := readKey(path, decl.Algorithm)
 		if p != "" {
 			problems = append(problems, p)
 			continue
@@ -159,6 +159,11 @@ func (s *Store) Present() []string {
 
 // Ensure returns the public key of the purpose, SPKI in DER, and makes the key when it is absent. The algorithm
 // must be the one of the purpose; an existing key is never replaced.
+//
+// A key file that another writer placed after Open (a second process on the same state directory) makes the link of the new key fail.
+// That is a lost race and not a fault: the key exists now, so Ensure reads that file with the checks of Open and returns its key with
+// created false, as for a key it already held. A file there that Open would refuse is ErrAlgorithm when its key is of another kind than
+// the purpose's (the key is never replaced), and an error of the store otherwise.
 func (s *Store) Ensure(name, algorithm string) (spki []byte, created bool, err error) {
 	decl, ok := s.purposes.Lookup(name)
 	if !ok || algorithm != decl.Algorithm {
@@ -175,7 +180,20 @@ func (s *Store) Ensure(name, algorithm string) (spki []byte, created bool, err e
 		return nil, false, fmt.Errorf("keystore: generate: %w", err)
 	}
 	if err := s.write(name, k); err != nil {
-		return nil, false, err
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, false, err
+		}
+		// Another writer made the key first: take its key, never replace it.
+		theirs, problem, wrongKind := readKey(filepath.Join(s.dir, name+fileExt), decl.Algorithm)
+		switch {
+		case wrongKind:
+			return nil, false, fmt.Errorf("%w: %s", ErrAlgorithm, problem)
+		case problem != "":
+			return nil, false, fmt.Errorf("keystore: another writer placed the key file first, and it is refused: %s", problem)
+		}
+		s.keys[name] = theirs
+		spki, err = marshalPublic(theirs)
+		return spki, false, err
 	}
 	s.keys[name] = k
 	spki, err = marshalPublic(k)
@@ -361,49 +379,50 @@ func checkDir(dir string) string {
 	return ""
 }
 
-// readKey reads and parses one key file, after it checks the file. It returns the problem, or "". A key of
+// readKey reads and parses one key file, after it checks the file. It returns the problem, or "", and whether the problem is a key of
+// another kind than the purpose's. A key of
 // another kind than the purpose's is refused, never replaced: a key that an earlier declaration made as a
 // P-384 key for a purpose that is now ES256 must be removed by the person, because a new key changes the verifier key of everything it
 // signed. The RS256 key must be RSA-2048 with the exponent 65537, the only RSA key the port knows.
-func readKey(path, algorithm string) (crypto.Signer, string) {
+func readKey(path, algorithm string) (crypto.Signer, string, bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // a path in the state directory
 	if err != nil {
-		return nil, path + ": cannot be opened"
+		return nil, path + ": cannot be opened", false
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	switch {
 	case err != nil:
-		return nil, path + ": cannot be read"
+		return nil, path + ": cannot be read", false
 	case !fi.Mode().IsRegular():
-		return nil, path + ": not a regular file"
+		return nil, path + ": not a regular file", false
 	case fi.Mode()&modeMask != fileMode:
-		return nil, fmt.Sprintf("%s: mode %04o, want %04o", path, uint32(fi.Mode()&modeMask), fileMode)
+		return nil, fmt.Sprintf("%s: mode %04o, want %04o", path, uint32(fi.Mode()&modeMask), fileMode), false
 	case !ownedByMe(fi):
-		return nil, path + ": not owned by the user of this process"
+		return nil, path + ": not owned by the user of this process", false
 	}
 	der, err := io.ReadAll(io.LimitReader(f, maxKeyFile)) // a P-384 key is about 185 bytes, an RSA-2048 key about 1220
 	if err != nil {
-		return nil, path + ": cannot be read"
+		return nil, path + ": cannot be read", false
 	}
 	defer clear(der)
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
-		return nil, path + ": not a PKCS#8 private key"
+		return nil, path + ": not a PKCS#8 private key", false
 	}
 	if algorithm == RS256 {
 		k, ok := parsed.(*rsa.PrivateKey)
 		if !ok || k.N.BitLen() != rsaBits || k.E != rsaExponent {
-			return nil, path + ": not an RSA-2048 key with the exponent 65537; the purpose needs one, and a key is never re-made in place"
+			return nil, path + ": not an RSA-2048 key with the exponent 65537; the purpose needs one, and a key is never re-made in place", true
 		}
-		return k, ""
+		return k, "", false
 	}
 	curve := curveOf(algorithm)
 	k, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || k.Curve != curve {
-		return nil, fmt.Sprintf("%s: not a %s key; the purpose needs one, and a key is never re-made in place", path, curve.Params().Name)
+		return nil, fmt.Sprintf("%s: not a %s key; the purpose needs one, and a key is never re-made in place", path, curve.Params().Name), true
 	}
-	return k, ""
+	return k, "", false
 }
 
 func ownedByMe(fi fs.FileInfo) bool {
