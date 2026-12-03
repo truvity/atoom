@@ -1,0 +1,234 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "github>truvity/ci-workflows"
+  ],
+  "description": [
+    "The shared baseline (github>truvity/ci-workflows) brings the non-major batch, majors for a human, 0.x minors apart,",
+    "lock file maintenance on Monday mornings, GitHub Actions pinned by digest, and leaves go, golangci-lint and",
+    "govulncheck to devbox-update. The rules below are what is particular to atoom: one version for the whole",
+    "repository, and the pinned runtimes of versions.yaml.",
+    "Merge shape: rebase merges only, and `check` is the one required status check with no required review, so",
+    "GitHub's own auto-merge finishes a green non-major PR. Nothing a dependency PR merges releases anything: a",
+    "release starts only from a change of the first heading of CHANGELOG.md and a tag made by hand (docs/release.md)."
+  ],
+  "osvVulnerabilityAlerts": true,
+  "automerge": true,
+  "automergeType": "pr",
+  "automergeStrategy": "rebase",
+  "platformAutomerge": true,
+  "constraintsFiltering": "strict",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "versions.yaml: the Go ConnectRPC runtime (record 0015). Grouped with every go.mod that requires it, below.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\ngo_connect: (?<currentValue>v[^\\s#]+)"
+      ],
+      "depNameTemplate": "connectrpc.com/connect",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: the Go Protobuf runtime (record 0015). Grouped with every go.mod that requires it, below.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\ngo_protobuf: (?<currentValue>v[^\\s#]+)"
+      ],
+      "depNameTemplate": "google.golang.org/protobuf",
+      "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: protoc-gen-go, the devbox package of the same name.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nprotoc_gen_go: (?<currentValue>[^\\s#]+)"
+      ],
+      "depNameTemplate": "protoc-gen-go",
+      "datasourceTemplate": "devbox"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: buf, the devbox package of the same name.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nbuf: (?<currentValue>[^\\s#]+)"
+      ],
+      "depNameTemplate": "buf",
+      "datasourceTemplate": "devbox"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: the Rust ConnectRPC runtime, an exact pin as in every Cargo.toml.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nrust_connectrpc: (?<currentValue>=[^\\s#]+)"
+      ],
+      "depNameTemplate": "connectrpc",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "cargo"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: buffa and buffa-types, one exact pin for both.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nrust_buffa: (?<currentValue>=[^\\s#]+)"
+      ],
+      "depNameTemplate": "buffa",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "cargo"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml: connectrpc-build, an exact pin as in every Cargo.toml.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/"
+      ],
+      "matchStrings": [
+        "\\nrust_connectrpc_build: (?<currentValue>=[^\\s#]+)"
+      ],
+      "depNameTemplate": "connectrpc-build",
+      "datasourceTemplate": "crate",
+      "versioningTemplate": "cargo"
+    },
+    {
+      "customType": "regex",
+      "description": "versions.yaml and the workspace's rust-version: the Rust toolchain, the same dependency as rust-toolchain.toml's channel.",
+      "managerFilePatterns": [
+        "/^versions\\.yaml$/",
+        "/^Cargo\\.toml$/"
+      ],
+      "matchStrings": [
+        "\\nrust: (?<currentValue>[0-9][^\\s#]*)",
+        "\\nrust-version = \"(?<currentValue>[0-9][^\"]*)\""
+      ],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version",
+      "versioningTemplate": "rust-release-channel"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": [
+        "One version for the whole repository (decision 0005): every Go module requires its siblings at the exact version",
+        "of the repository, and `just release-prepare X.Y.Z` moves them all at once with `go mod edit`. A bump of one",
+        "sibling alone would split the release, so Renovate never proposes one. The Rust crates of the workspace are path",
+        "dependencies, which Renovate skips anyway; the names are listed so that a later version requirement is covered too."
+      ],
+      "matchPackageNames": [
+        "github.com/truvity/atoom",
+        "github.com/truvity/atoom/**",
+        "atoom-**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": [
+        "The pinned runtimes (versions.yaml, record 0015): one group per runtime, named so that sluis and session can use",
+        "the same groups and the bump PRs open together. Each PR moves versions.yaml with every go.mod, Cargo.toml and devbox.json that",
+        "spells the pin, which is what `just check-versions` asks. No automerge: atoom moves first and is released before",
+        "the consumers take the new pin, and a generator bump needs `just gen` in the same PR (gen-check)."
+      ],
+      "matchPackageNames": [
+        "connectrpc.com/connect"
+      ],
+      "matchDatasources": [
+        "go"
+      ],
+      "groupName": "runtime: ConnectRPC (Go)",
+      "groupSlug": "runtime-connectrpc-go",
+      "automerge": false
+    },
+    {
+      "matchPackageNames": [
+        "google.golang.org/protobuf",
+        "protoc-gen-go"
+      ],
+      "matchDatasources": [
+        "go",
+        "devbox"
+      ],
+      "groupName": "runtime: Protobuf (Go)",
+      "groupSlug": "runtime-protobuf-go",
+      "automerge": false
+    },
+    {
+      "matchPackageNames": [
+        "buf"
+      ],
+      "matchDatasources": [
+        "devbox"
+      ],
+      "groupName": "runtime: buf",
+      "groupSlug": "runtime-buf",
+      "automerge": false
+    },
+    {
+      "description": "connectrpc and buffa move together: connectrpc builds on buffa's types, and two versions of connectrpc in one build fail to compile.",
+      "matchPackageNames": [
+        "connectrpc",
+        "connectrpc-build",
+        "buffa",
+        "buffa-types"
+      ],
+      "matchDatasources": [
+        "crate"
+      ],
+      "groupName": "runtime: ConnectRPC and Buffa (Rust)",
+      "groupSlug": "runtime-connectrpc-rust",
+      "automerge": false
+    },
+    {
+      "description": "The Rust toolchain: rust-toolchain.toml's channel, the workspace's rust-version and versions.yaml in one PR.",
+      "matchPackageNames": [
+        "rust"
+      ],
+      "matchDatasources": [
+        "rust-version"
+      ],
+      "groupName": "runtime: Rust toolchain",
+      "groupSlug": "runtime-rust",
+      "automerge": false
+    },
+    {
+      "matchPackageNames": [
+        "rust",
+        "connectrpc.com/connect",
+        "google.golang.org/protobuf",
+        "protoc-gen-go",
+        "buf",
+        "connectrpc",
+        "connectrpc-build",
+        "buffa",
+        "buffa-types"
+      ],
+      "prBodyNotes": [
+        "A pinned runtime of atoom (versions.yaml, record 0015). Before merging: `just check-versions` and `just gen-check` pass (run `just gen` when a generator moved). After the release of atoom, sluis and session take the same pin."
+      ]
+    },
+    {
+      "description": "policy pins the Cedar engine exactly, as sluis pins it (record 0019): its own PR, never the automerged batch, so the two move together.",
+      "matchPackageNames": [
+        "cedar-policy"
+      ],
+      "groupName": "cedar-policy (pinned with sluis)",
+      "groupSlug": "cedar-policy",
+      "automerge": false
+    }
+  ]
+}
