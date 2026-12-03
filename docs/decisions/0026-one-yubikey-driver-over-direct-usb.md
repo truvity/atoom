@@ -1,6 +1,6 @@
 # 0026. One YubiKey driver, over direct USB, with the policy declared by the host
 
-Status: accepted, 2026-11-26 (owner decision on the pull request)
+Status: accepted, 2026-11-26 (owner decision on the pull request); partly superseded by [0033](0033-the-card-driver-lives-in-atoom.md), the module's name `key/yubikey` in place of the working name `key/pivusb`, and the card administration as `CardService` in its own package `atoom.key.card.v1alpha1` in place of the ceremony service in `atoom.key.v1alpha1`
 
 ## Context
 
