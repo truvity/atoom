@@ -1,6 +1,6 @@
 # 0037. Driver selection and registration: a host binds drivers by name from a registry it builds, checks each binding at start, and keeps its presets
 
-Status: proposed, 2026-12-03, with five choices for the owner below, each with a recommendation. Issue [#96](https://github.com/truvity/atoom/issues/96). It follows [0021](0021-drivers-know-no-deployment-shapes.md) and supersedes nothing.
+Status: accepted, 2026-12-03 (owner decisions Q77 A, Q78 A, Q79 A, Q80 A, Q81 A: the recommended pick of each choice). Issue [#96](https://github.com/truvity/atoom/issues/96). It follows [0021](0021-drivers-know-no-deployment-shapes.md) and supersedes nothing.
 
 ## Context
 
@@ -31,39 +31,23 @@ Issue #96 asks for parity with sluis v1's driver selection (sluis v1.79.3): name
 8. **Tests, one for each part of the issue:** `driver` has tests for an unknown name refused with the list, settings with an unknown key refused, a binding whose `Capabilities` is weaker than required refused at start, a socket that does not answer refused at start, and a third party's entry (a test module outside atoom's driver tree, served on a socket and in process) bound and passing the store kit.
 9. **Additive.** A new module and one function per driver module; no contract changes. The release that carries it raises the minor version ([0015](0015-versioning-and-consumption.md)).
 
-## Choices for the owner
+## The owner's choices
 
-**Q1. Where presets live.**
+The owner took the recommended pick of each choice (2026-12-03). The record's Q1 to Q5 are the owner's Q77 to Q81.
 
-- **A. In the host only; atoom ships none.** Pros: what [0021](0021-drivers-know-no-deployment-shapes.md) says; sluis's named installations already do it; the sign-in service names its own drivers per installation. Cons: two hosts that want the same set each write it.
-- **B. atoom ships neutral presets by capability** ("a strict store with a log", "an AWS set"). Pros: less configuration per host. Cons: an "AWS set" is a deployment shape inside atoom, against 0021; neutral names drift into shapes.
-- **C. atoom ships a preset file format (data), with no presets in it.** Pros: hosts share a format. Cons: a format with no content to keep stable, and each host's configuration already has one.
-- **Recommendation: A.**
+- **Q1 (Q77). Where presets live: A, in the host only; atoom ships none** (Rule 1), as [0021](0021-drivers-know-no-deployment-shapes.md) says. sluis's named installations already do it; the sign-in service names its own drivers per installation.
+- **Q2 (Q78). The registry's shape: A, a value the host builds and passes, with no global and no `init` registration** (Rules 2 and 3). No hidden registration by import; tests build their own registry.
+- **Q3 (Q79). What a Lambda function links: A, only the drivers its host adds.** The sign-in service on Lambda links `key/awskms`, `store/dynamodb` and `source/appconfig` and nothing else; a host that wants one binary for several installations adds several drivers on purpose.
+- **Q4 (Q80). When a binding is checked: A, at start** (Rule 5): a missing or weaker driver fails the start, not the first sign-in.
+- **Q5 (Q81). Languages: A, Go first**, and the Rust registry when sluis asks.
 
-**Q2. The registry's shape.**
+### The options not taken
 
-- **A. A value the host builds and passes, with no global and no `init` registration** (Rules 2 and 3). Pros: the binary links only what the host adds (a smaller Lambda function); no hidden registration by import; tests build their own registry. Cons: the host lists its drivers in code.
-- **B. v1's way: a process-wide default registry filled by `init` in each driver package.** Pros: importing a package is enough. Cons: importing a module registers it whether used or not; registration order and duplicate names surface at run time; global state in a library.
-- **C. No registry: atoom gives only the start check (Rule 5); the host chooses drivers in its own code.** Pros: smallest. Cons: each host writes its own name lookup and its own refusal of a missing driver, and the issue's "refuse a missing driver" is not atoom's to test.
-- **Recommendation: A.**
-
-**Q3. What a Lambda function links.**
-
-- **A. Only the drivers its host adds** (a consequence of Q2 A). Pros: the sign-in service on Lambda links `key/awskms`, `store/dynamodb` and `source/appconfig` and nothing else. Cons: none known.
-- **B. Every driver of a port, chosen at run time by configuration.** Pros: one binary for every installation. Cons: a larger function, and libraries (PostgreSQL, NATS) in a function that never calls them.
-- **Recommendation: A.** A host that wants one binary for several installations adds several drivers on purpose.
-
-**Q4. When a binding is checked.**
-
-- **A. At start: open, `Capabilities`, the host's required claims** (Rule 5). Pros: a missing or weaker driver fails the start, not the first sign-in; the same check on every host. Cons: a start depends on every driver answering.
-- **B. At the first call.** Pros: a start does not wait. Cons: a broken binding is found by a user's request.
-- **Recommendation: A.**
-
-**Q5. Languages.**
-
-- **A. Go first** (the sign-in service and audit are Go hosts), and the Rust registry when sluis asks; sluis keeps its own installation config, and Rules 4 to 6 hold for it through the Rust `Capabilities` checks it already has. Pros: the consumer that exists now gets it. Cons: Go and Rust differ for a while.
-- **B. Go and Rust together.** Pros: one shape in both. Cons: built for a Rust host that has not asked.
-- **Recommendation: A.**
+- **Q1 B, neutral presets in atoom by capability:** an "AWS set" is a deployment shape inside atoom, against 0021. **Q1 C, a preset file format with no presets:** a format with no content to keep stable, beside each host's own configuration.
+- **Q2 B, v1's process-wide registry filled by `init`:** importing a module registers it whether used or not, and duplicate names surface at run time. **Q2 C, no registry, only the start check:** each host would write its own lookup and its own refusal of a missing driver.
+- **Q3 B, every driver of a port in every binary:** a larger function, with libraries it never calls.
+- **Q4 B, a check at the first call:** a broken binding is found by a user's request.
+- **Q5 B, Go and Rust together:** built for a Rust host that has not asked.
 
 ## Consequences
 
