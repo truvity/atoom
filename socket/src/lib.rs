@@ -13,6 +13,12 @@
 //!   gives it as [`Allow::check`], a function of the peer that admits a call or names the reason of its refusal, and may observe
 //!   every refusal ([`ServerConfig::on_refused`]). A handler reads the caller with [`peer`]. `ServerConfig` also sets the group and
 //!   the mode of the socket.
+//! - [`serve_tls`] is the network listener (record 0027), for a host whose callers run on other machines: TLS 1.3 over TCP, the
+//!   server certificate read again from its files, and for every call, after the handshake and before the message is decoded, an
+//!   [`Authenticator`] that says who the caller is ([`TokenAuthenticator`]: projected Kubernetes ServiceAccount tokens, verified by
+//!   [`satoken`]) and the host's rule over the [`Caller`] ([`Allow::check_caller`]). A handler reads the caller with [`caller`], on
+//!   both listeners. [`dial_tls`] is its client: TLS 1.3, the server verified against a CA file and a server name, the token of a file
+//!   on every call.
 //! - [`restart`] is the restart back-off of a program run by systemd: the sleep before an exit with a failure, by the count of
 //!   failures in a row kept in a small file.
 //! - [`call`] is the deadline and the correlation id of a call, handed down to the calls it makes: [`serve`] reads them from each call it
@@ -21,23 +27,36 @@
 //! - [`cli`] (feature `cli`) is the same guard as flags of a thin main: `--allow-uid`, `--allow-any-uid`, `--socket-gid`,
 //!   `--socket-mode`, and the `version` command.
 //!
-//! Nothing here knows who a uid is: a host that names its callers maps the [`Peer`] it is handed to a name of its own.
+//! Nothing here knows who a uid or a workload is: a host that names its callers maps the [`Peer`] or the [`Workload`] it is handed to a
+//! name of its own.
 
 pub mod call;
 #[cfg(feature = "cli")]
 pub mod cli;
 mod client;
+mod der;
+mod dial_tls;
 mod guard;
+mod net;
 pub mod restart;
+pub mod satoken;
 mod server;
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
 pub use call::{Call, HEADER_CORRELATION};
 pub use client::{
     Client, InProcessConfig, ResponseBody, Transport, dial, in_process, in_process_with,
 };
-pub use guard::{Admit, Allow, OnRefused, Peer, REASON_CALLER, Refused, peer};
+pub use dial_tls::{DialConfig, dial_tls};
+pub use guard::{
+    Admit, AdmitCaller, Allow, Caller, OnRefused, Peer, REASON_CALLER, Refused, Workload, caller,
+    peer, remote,
+};
+pub use net::{
+    Authenticator, DETAIL_KEYS, REASON_KEYS, REASON_TOKEN, TlsConfig, TlsState, TokenAuthenticator,
+    serve_tls,
+};
 pub use server::{ServerConfig, serve};
 
 /// The version of this build: the version stamped at build time through the environment variable `ATOOM_VERSION` (a release build
@@ -58,3 +77,6 @@ mod in_process_tests;
 
 #[cfg(test)]
 mod body_tests;
+
+#[cfg(test)]
+mod net_tests;

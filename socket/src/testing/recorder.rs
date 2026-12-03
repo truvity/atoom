@@ -1,4 +1,4 @@
-//! For the tests of a client of a port: a server that records what each call carried (feature `testing`).
+//! For the tests of a client of a port: a server that records what each call carried.
 //!
 //! A [`Recorder`] answers every call `unimplemented` and keeps the headers that matter to the call context: the correlation id and the
 //! timeout. A test builds the generated client of its port over [`Recorder::client`], makes a call inside [`call::scope`](crate::call::scope)

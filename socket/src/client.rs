@@ -1,4 +1,5 @@
-//! The client half: Connect over a UNIX socket (h2c), or in the same process with no socket.
+//! The client half: Connect over a UNIX socket (h2c), over TLS to the network listener ([`dial_tls`](crate::dial_tls)), or in the
+//! same process with no socket.
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -36,7 +37,7 @@ const IN_PROCESS_URI: &str = "http://in-process";
 /// of a server built by [`serve`](crate::serve) or inside [`call::scope`](crate::call::scope) (`docs/call-context.md`).
 #[derive(Clone)]
 pub struct Client {
-    transport: Transport,
+    pub(crate) transport: Transport,
 }
 
 impl Client {
@@ -49,19 +50,20 @@ impl Client {
     /// The configuration for a generated client: Connect, Protobuf, no compression.
     #[must_use]
     pub fn config(&self) -> ClientConfig {
-        let uri = match self.transport.inner {
+        let uri = match &self.transport.inner {
             Inner::Socket { .. } => BASE_URI,
             Inner::InProcess(_) => IN_PROCESS_URI,
+            Inner::Tls(t) => return ClientConfig::new(t.base.clone()),
         };
         ClientConfig::new(http::Uri::from_static(uri))
     }
 
-    /// The socket this client dials, or `None` for a client made by [`in_process`].
+    /// The socket this client dials, or `None` for a client made by [`in_process`] or [`dial_tls`](crate::dial_tls).
     #[must_use]
     pub fn socket(&self) -> Option<&Path> {
         match &self.transport.inner {
             Inner::Socket { socket, .. } => Some(socket.as_path()),
-            Inner::InProcess(_) => None,
+            Inner::InProcess(_) | Inner::Tls(_) => None,
         }
     }
 }
@@ -151,19 +153,21 @@ pub fn in_process_with(router: Router, cfg: InProcessConfig) -> Client {
     }
 }
 
-/// The client transport: one h2c connection to a UNIX socket, shared by clones, or the router of this process.
+/// The client transport: one h2c connection to a UNIX socket, or one TLS connection to the network listener, shared by clones, or the
+/// router of this process.
 #[derive(Clone)]
 pub struct Transport {
-    inner: Inner,
+    pub(crate) inner: Inner,
 }
 
 #[derive(Clone)]
-enum Inner {
+pub(crate) enum Inner {
     Socket {
         socket: Arc<PathBuf>,
         conn: Arc<OnceLock<SharedHttp2Connection>>,
     },
     InProcess(ServiceTransport<ConnectRpcService>),
+    Tls(Arc<crate::dial_tls::TlsDial>),
 }
 
 /// The body of a response, from a socket or from the router of this process. It is `Send + Sync + 'static`, so a response stream
@@ -234,6 +238,19 @@ impl ClientTransport for Transport {
                     })
                     .clone();
                 Box::pin(async move {
+                    conn.send(request)
+                        .await
+                        .map(|r| r.map(|b| ResponseBody(Source::Socket(b))))
+                })
+            }
+            Inner::Tls(t) => {
+                // The token file is read at each call: a missing or empty one fails the call here, before anything is sent.
+                let bearer = t.bearer();
+                let conn = t.connection();
+                Box::pin(async move {
+                    request
+                        .headers_mut()
+                        .insert(http::header::AUTHORIZATION, bearer?);
                     conn.send(request)
                         .await
                         .map(|r| r.map(|b| ResponseBody(Source::Socket(b))))
