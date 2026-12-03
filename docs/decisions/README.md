@@ -44,6 +44,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0032](0032-signed-config-and-secrets-in-the-state-block.md) | Signed config and secrets in the state block: the shared verifier `signed`, config items as JSON typed and validated by a Protobuf message, secret names derived from the kind and the id (partly supersedes 0028) | 2026-12-02 |
 | [0033](0033-the-card-driver-lives-in-atoom.md) | The card driver that a person-present host needs lives in atoom: `key/yubikey` (replaces 0026's working name `key/pivusb`), its card contract `atoom.key.card.v1alpha1` `CardService`, its choice of card by serial and a closed card (partly supersedes 0026) | 2026-12-03 |
 | [0034](0034-step-b10-store-valkey-is-dropped.md) | Step B10, `store/valkey`, is dropped: no consumer keeps its sessions in Valkey (partly supersedes 0012) | 2026-12-03 |
+| [0035](0035-the-export-block.md) | The `export` block: the mechanics of sluis's exporter, over the state block and the destination port, with the documents built by the host (proposed) | 2026-12-03 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
