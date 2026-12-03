@@ -105,7 +105,7 @@ The design is [record 0027](decisions/0027-a-network-listener-with-tls-and-workl
 
 ## Open
 
-- Store port parity with sluis v1 (issue [#94](https://github.com/truvity/atoom/issues/94): versioned state, time to live, compare-and-swap, watch, paging): designed, proposed: record [0036](decisions/0036-store-port-parity-with-sluis-v1.md) (the gaps are a watch on `store/dynamodb` and a Go helper that follows the log).
+- Store port parity with sluis v1 (issue [#94](https://github.com/truvity/atoom/issues/94): versioned state, time to live, compare-and-swap, watch, paging): designed, accepted: record [0036](decisions/0036-store-port-parity-with-sluis-v1.md) (Q73 to Q76: an in-table change log on `store/dynamodb`, whose head caps the table's logged write rate and is load-tested by issue [#144](https://github.com/truvity/atoom/issues/144) before the watch ships; a Go helper `store/follow`).
 - Whether blob, transport, index and destination need a `Capabilities` call ([architecture](architecture.md#ports)): decided with the first driver that needs one.
 - Whether the conformance kits are released as binaries ([0007](decisions/0007-release-management.md)).
 - The Lambda extension zips are untested on real Lambda until B9.
