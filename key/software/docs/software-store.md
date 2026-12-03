@@ -27,7 +27,7 @@ A key is generated in memory with the system's random source and written straigh
 |---|---|
 | Directory | Mode 0700, owned by the user of the driver's process. The driver creates it when it is absent (its parent must exist). |
 | Key file | `<name of the purpose>.p8` (a declared name is 1 to 64 characters of `a-z`, `0-9` and `-`, so it is always a safe file name): one PKCS#8 DER private key (RFC 5208), mode 0600, owned by the same user, a regular file (a symbolic link is refused), at most 4096 bytes. A P-384 key is about 185 bytes and an RSA-2048 key about 1220. |
-| Writing | A temporary file `.tmp-<random>` made with `O_EXCL`, synced, then linked to its name. The link fails when the name is taken, so a key is never replaced. The directory is synced after. |
+| Writing | A temporary file `.tmp-<random>` made with `O_EXCL`, synced, then linked to its name. The link fails when the name is taken, so a key is never replaced. The directory is synced after. A name that another writer took after the start (a second process on the same state directory) is a lost race, not a fault: `Ensure` reads that file with the checks of the start and returns its key with `created` false; a file there of another kind of key is refused as `failed_precondition`, reason `algorithm`, and any other file the start would refuse is the reason `store`. |
 | Unfinished write | A leftover `.tmp-` file is removed when the driver opens the directory. |
 | Time | `created_at` of `Ensure` is the modification time of the key file, which is written once. |
 

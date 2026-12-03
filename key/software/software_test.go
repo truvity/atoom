@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -614,4 +615,48 @@ func TestTheKeyIDIsTheFingerprintOfThePublicKey(t *testing.T) {
 	if other.Msg.GetKeyId() == want || other.Msg.GetKeyId() == "" {
 		t.Fatalf("another key has key_id %q", other.Msg.GetKeyId())
 	}
+}
+
+// Two hosts on one state directory (#68): the one that loses the race to make a key answers Ensure with the key that won, created false,
+// and not with an internal failure of the store; a key file of another kind placed by another writer is the refusal of the port for an
+// existing key of another algorithm (failed_precondition, algorithm).
+func TestEnsureAfterALostRaceAnswersTheKeyThatWon(t *testing.T) {
+	r := start(t)
+	ensure(t, r.client, "audit-log", "ES256") // the store is open and made its directory
+	other, err := software.New(software.Options{StateDir: r.state, Purposes: purpose.Reference()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(other.Handler())
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	otherClient := keyv1alpha1connect.NewKeyStoreServiceClient(srv.Client(), srv.URL)
+
+	won := ensure(t, otherClient, "token-signing", "ES384")
+	if !won.GetCreated() {
+		t.Fatal("the other host did not make the key")
+	}
+	got := ensure(t, r.client, "token-signing", "ES384")
+	if got.GetCreated() || !bytes.Equal(got.GetSpkiDer(), won.GetSpkiDer()) {
+		t.Fatalf("after a lost race: created=%v, the key that won: %v", got.GetCreated(), bytes.Equal(got.GetSpkiDer(), won.GetSpkiDer()))
+	}
+	if !got.GetCreatedAt().AsTime().Equal(won.GetCreatedAt().AsTime()) {
+		t.Errorf("created_at %v, the key that won was made at %v", got.GetCreatedAt().AsTime(), won.GetCreatedAt().AsTime())
+	}
+
+	// a key of another kind placed by another writer
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.state, "pin-release.p8"), der, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.client.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "pin-release", Algorithm: "ES384"}))
+	wantRefused(t, err, connect.CodeFailedPrecondition, "algorithm")
 }

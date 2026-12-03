@@ -477,3 +477,106 @@ func rsaWithExponent(t *testing.T, exp int) *rsa.PrivateKey {
 		return k
 	}
 }
+
+// A key file that another writer placed after Open makes the link of the new key fail: a lost race, not a fault (#68). Ensure answers
+// with the key that won, created false, and keeps it; the key it made is not placed.
+func TestEnsureAfterALostRaceReturnsTheKeyThatWon(t *testing.T) {
+	dir := stateDir(t)
+	s, err := keystore.Open(dir, refSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the neighbour: with no other writer the key is made
+	mine, created, err := s.Ensure("token-signing", keystore.ES384)
+	if err != nil || !created {
+		t.Fatalf("Ensure with no other writer: created=%v err=%v", created, err)
+	}
+	// another writer on the same directory makes the key of another purpose first
+	other, err := keystore.Open(dir, refSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	won, created, err := other.Ensure("pin-release", keystore.ES384)
+	if err != nil || !created {
+		t.Fatalf("the other writer: created=%v err=%v", created, err)
+	}
+	got, created, err := s.Ensure("pin-release", keystore.ES384)
+	if err != nil {
+		t.Fatalf("Ensure after a lost race: %v", err)
+	}
+	if created || !slices.Equal(got, won) {
+		t.Errorf("Ensure after a lost race: created=%v, the key that won: %v", created, slices.Equal(got, won))
+	}
+	// the store keeps the key that won: it signs with it, and a second Ensure answers the same
+	if again, created, err := s.Ensure("pin-release", keystore.ES384); err != nil || created || !slices.Equal(again, won) {
+		t.Errorf("a second Ensure: created=%v err=%v", created, err)
+	}
+	pub, err := x509.ParsePKIXPublicKey(won)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha512.Sum384([]byte("lost race"))
+	sig, err := s.Sign("pin-release", digest[:])
+	if err != nil || !ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), digest[:], sig) {
+		t.Errorf("the store does not sign with the key that won: %v", err)
+	}
+	if slices.Equal(mine, won) {
+		t.Fatal("two purposes have the same key")
+	}
+	// nothing is left of the key that lost
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".tmp-") {
+			t.Errorf("a temporary file is left: %s", e.Name())
+		}
+	}
+}
+
+// A key file of another kind that another writer placed after Open is ErrAlgorithm (the key is never replaced), and one that Open would
+// refuse for another reason is an error of the store; neither is replaced, and neither is taken.
+func TestEnsureAfterALostRaceToAFileOpenWouldRefuse(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(p256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		mode    os.FileMode
+		wantAlg bool
+	}{
+		"a key of another kind": {0o600, true},
+		"a file of mode 0644":   {0o644, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := stateDir(t)
+			s, err := keystore.Open(dir, refSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "token-signing.p8")
+			if err := os.WriteFile(path, der, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(path, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			spki, created, err := s.Ensure("token-signing", keystore.ES384)
+			if err == nil || spki != nil || created || errors.Is(err, keystore.ErrAlgorithm) != c.wantAlg {
+				t.Fatalf("Ensure: created=%v err=%v, want an error (ErrAlgorithm: %v)", created, err, c.wantAlg)
+			}
+			after, err := os.ReadFile(path) //nolint:gosec // a path of the test's own directory
+			if err != nil || !slices.Equal(after, der) {
+				t.Errorf("the file was replaced: %v", err)
+			}
+			if _, err := s.PublicKey("token-signing"); !errors.Is(err, keystore.ErrAbsent) {
+				t.Errorf("the store took the refused key: %v", err)
+			}
+		})
+	}
+}
