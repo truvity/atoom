@@ -195,13 +195,11 @@ func wantRefusal(t *testing.T, what string, err error, code connect.Code, reason
 	if connect.CodeOf(err) != code {
 		t.Fatalf("%s: code %v; want %v (%v)", what, connect.CodeOf(err), code, err)
 	}
-	got, _ := refusal.Reason(err)
-	if strings.HasSuffix(what, "grpc") {
-		// The deny handler's gRPC answer carries no error details (as on the UNIX socket): the reason is its message.
-		var ce *connect.Error
-		if errors.As(err, &ce) {
-			got = ce.Message()
-		}
+	// Every shape carries the Refusal as an error detail, the gRPC shape too (in grpc-status-details-bin, #117): the reason is read
+	// from the detail, never from the message.
+	got, ok := refusal.Reason(err)
+	if !ok {
+		t.Fatalf("%s: the refusal carries no Refusal detail (%v)", what, err)
 	}
 	if got != reason {
 		t.Fatalf("%s: reason %q; want %q (%v)", what, got, reason, err)

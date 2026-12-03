@@ -222,6 +222,41 @@ async fn a_listed_uid_is_admitted() {
     r.stop().await;
 }
 
+/// A refusal in the gRPC shape carries the same `Refusal` detail as in the Connect shape (#117): a gRPC caller reads the reason from the
+/// detail in `grpc-status-details-bin` and does not parse the status message. The Connect call is the neighbour.
+#[tokio::test]
+async fn a_refusal_in_the_grpc_shape_carries_its_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = start(config(&dir, Allow::Uids(vec![me() + 1]))).await;
+    for protocol in [connectrpc::Protocol::Connect, connectrpc::Protocol::Grpc] {
+        let err = call_unary::<_, Refusal, RefusalView>(
+            &r.client.transport(),
+            &r.client.config().with_protocol(protocol),
+            WHO,
+            Refusal::default(),
+            CallOptions::default(),
+        )
+        .await
+        .expect_err("the uid is not in the set");
+        assert_eq!(
+            err.code,
+            ErrorCode::PermissionDenied,
+            "{protocol:?}: {err:?}"
+        );
+        assert_eq!(
+            refusal::reason(&err).as_deref(),
+            Some(REASON_CALLER),
+            "{protocol:?}: the Refusal detail: {err:?}"
+        );
+    }
+    assert_eq!(
+        r.calls.load(Ordering::SeqCst),
+        0,
+        "a refused call reached the handler"
+    );
+    r.stop().await;
+}
+
 #[tokio::test]
 async fn another_uid_is_refused_with_the_reason_caller_before_the_handler_runs() {
     // The caller is this process; the server is told that only another uid may call, which is what a caller of another uid meets.

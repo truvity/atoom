@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/truvity/atoom/common/refusal"
 )
@@ -147,11 +148,18 @@ type denyHandlers struct {
 
 type denyKey struct{}
 
-// discardCodec decodes nothing and encodes nothing.
+// discardCodec decodes nothing, and encodes nothing but a Protobuf message: the gRPC protocol encodes the status of an error, with its
+// details (the Refusal), with the codec named "proto", into grpc-status-details-bin, and a codec that encoded nothing there would leave a
+// gRPC caller only the status message. The deny handlers never answer a message of their own, so the status is all that is encoded.
 type discardCodec struct{ name string }
 
-func (c discardCodec) Name() string              { return c.name }
-func (discardCodec) Marshal(any) ([]byte, error) { return nil, nil }
+func (c discardCodec) Name() string { return c.name }
+func (c discardCodec) Marshal(v any) ([]byte, error) {
+	if m, ok := v.(proto.Message); ok && c.name == "proto" {
+		return proto.Marshal(m)
+	}
+	return nil, nil
+}
 func (discardCodec) Unmarshal([]byte, any) error { return nil }
 
 func newDenyHandlers() denyHandlers {
