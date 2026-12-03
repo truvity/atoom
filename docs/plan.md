@@ -107,3 +107,4 @@ The design is [record 0027](decisions/0027-a-network-listener-with-tls-and-workl
 - Whether blob, transport, index and destination need a `Capabilities` call ([architecture](architecture.md#ports)): decided with the first driver that needs one.
 - Whether the conformance kits are released as binaries ([0007](decisions/0007-release-management.md)).
 - The Lambda extension zips are untested on real Lambda until B9.
+- IAM-enforceable tenancy in `store/dynamodb` (partition key `<scope>/<tenant>`, one change log per scope, a static role per scope, new tables only; the single-partition ceiling measured): designed, proposed: record [0039](decisions/0039-iam-enforceable-tenancy-in-store-dynamodb.md).
