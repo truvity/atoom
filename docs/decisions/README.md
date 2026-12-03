@@ -42,7 +42,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0030](0030-a-kind-of-either-scope.md) | A kind of either scope: `SCOPE_EITHER`, for a kind of a tenant that is also written with none (partly supersedes 0028) | 2026-11-30 |
 | [0031](0031-an-allow-to-the-callers-own-ids.md) | An allow to the caller's own ids: the rules hook of the state block narrows a call per caller, kind and verb (partly supersedes 0028) | 2026-12-01 |
 | [0032](0032-signed-config-and-secrets-in-the-state-block.md) | Signed config and secrets in the state block: the shared verifier `signed`, config items as JSON typed and validated by a Protobuf message, secret names derived from the kind and the id (partly supersedes 0028) | 2026-12-02 |
-| [0033](0033-the-card-driver-lives-in-atoom.md) | The card driver that a person-present host needs lives in atoom: its name, its card contract, its choice of card and a closed card (proposed; would partly supersede 0026) | 2026-12-03 |
+| [0033](0033-the-card-driver-lives-in-atoom.md) | The card driver that a person-present host needs lives in atoom: `key/yubikey` (replaces 0026's working name `key/pivusb`), its card contract `atoom.key.card.v1alpha1` `CardService`, its choice of card by serial and a closed card (partly supersedes 0026) | 2026-12-03 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
@@ -56,4 +56,4 @@ No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numb
 
 ## Archive
 
-[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031 and 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032; each stays in place with a note in its status.
+[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031, 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032 and 0026 (its working name `key/pivusb` and the place and name of the card administration service) by 0033; each stays in place with a note in its status.

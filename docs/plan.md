@@ -48,7 +48,7 @@ Each step is one pull request or a few. The sluis and session pull requests that
 | B10 | `store/valkey` | Valkey-backed sessions |
 | B11 | `export` block | sluis exporter@ |
 | B15 | The drivers `index/rqlite` and `index/postgres` (below; `transport/nats` moved into B9, [0023](decisions/0023-session-to-done-first.md)) | audit's search on more backends |
-| B17 | The PIV driver over direct USB beside `key/yubikeypiv` (working name `key/pivusb`), with a card contract of its own, over `key/usbccid` and `key/pivattest`. Status: designed in [0026](decisions/0026-one-yubikey-driver-over-direct-usb.md) (accepted) and [0033](decisions/0033-the-card-driver-lives-in-atoom.md) (proposed) | a host that keeps a root key on two cards, with a person present for every use; then `key/yubikeypiv` and the last cgo build go |
+| B17 | The YubiKey driver over direct USB beside `key/yubikeypiv`, `key/yubikey` (0026's working name `key/pivusb` replaced), with its card contract `CardService` in `atoom.key.card.v1alpha1`, over `key/usbccid` and `key/pivattest`. Status: designed in [0026](decisions/0026-one-yubikey-driver-over-direct-usb.md) and [0033](decisions/0033-the-card-driver-lives-in-atoom.md), accepted (Q62 C, Q63 A, Q64 A, Q65 A); not built | a host that keeps a root key on two cards, with a person present for every use; then `key/yubikeypiv` and the last cgo build go |
 
 Audit is not here: it is the product of `truvity/audit`, built on these ports. The steps B12 and B15 serve it, and B13 and B14 serve every consumer.
 
