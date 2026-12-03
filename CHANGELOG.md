@@ -11,6 +11,10 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 - **`blocks/state`: the thin main `block-state`, released as `atoom-block-state`** (record 0028, Q2 A, the fourth slice of B7). It serves the block on a UNIX socket for a host that is not Rust, over store drivers (`--durable-socket`, `--temp-socket`) and source drivers (`--config-socket` with the keys of `--publishers`, `--secrets-socket`) on sockets. It reads each product's declaration as the Protobuf JSON of `Declaration` (`--declaration`, repeatable; a key the message does not have is refused), the pinned keys as `{"publishers": [{"kid", "spki", "co_signs"}]}`, and a rules file (`--rules`): the callers, each a name for the uid the socket guard reports, and the rules, each a caller, a kind and its verbs, optionally its own ids only; there is no default allow, a uid the file does not name is refused, and a refusal names the rule `rules_file`. The events are lines of its log. `block-state check` holds the declarations, the rules and a directory of config documents to what a start would load (exit 3 when it fails). The library module `files` is what it reads (`parse_declaration`, `parse_publishers`, `RulesFile`, `LogEvents`). The kit gains `conformance::thin_main(binary, store)`, nine cases against the executable's socket, run by `just conformance-state`; the release table gains the row `block-state` (linux).
 
+### Fixed
+
+- **`socket`: a refusal in the gRPC shape carries its `Refusal` detail** (#117). On the UNIX socket listener and the TLS listener, a call refused before its handler (the guard, the authenticator, the host's rule) and answered in the gRPC protocol shape carried its reason only as the status message: the deny handler's codec encoded nothing, so `grpc-status-details-bin` was empty. It now carries the same `atoom.common.v1alpha1.Refusal` detail as the Connect shapes, and `refusal.Reason` reads it. The Rust server (UNIX socket) already did, and a test now holds it.
+
 ## 0.14.0 - 2026-12-02
 
 One version for the whole repository: every library is tagged 0.14.0, changed or not.

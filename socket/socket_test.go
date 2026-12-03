@@ -183,6 +183,26 @@ func TestAnyUIDIsThePlainBehaviourAndStillHandsOverThePeer(t *testing.T) {
 }
 
 // The refusal has the right shape for each protocol and reads no message.
+// A refusal in the gRPC shape carries the same Refusal detail as in the Connect shapes (#117): a gRPC caller reads the reason from the
+// detail in grpc-status-details-bin and does not parse the status message. The Connect unary call is the neighbour.
+func TestARefusalInTheGRPCShapeCarriesItsDetail(t *testing.T) {
+	r := start(t, socket.Config{Allow: socket.AllowUIDs(me() + 1)})
+	for name, opts := range map[string][]connect.ClientOption{"connect unary": nil, "grpc": {connect.WithGRPC()}} {
+		c := connect.NewClient[commonv1alpha1.Refusal, commonv1alpha1.Refusal](r.client(), "http://unix"+procedure, opts...)
+		_, err := c.CallUnary(context.Background(), connect.NewRequest(&commonv1alpha1.Refusal{}))
+		if connect.CodeOf(err) != connect.CodePermissionDenied {
+			t.Fatalf("%s: code %v; want permission_denied (%v)", name, connect.CodeOf(err), err)
+		}
+		reason, ok := refusal.Reason(err)
+		if !ok || reason != socket.ReasonCaller {
+			t.Fatalf("%s: the Refusal detail says %q (present: %v); want %q (%v)", name, reason, ok, socket.ReasonCaller, err)
+		}
+	}
+	if r.calls.Load() != 0 {
+		t.Fatal("a refused call reached the handler")
+	}
+}
+
 func TestARefusedCallIsAnsweredInTheShapeOfItsProtocolWithoutReadingTheMessage(t *testing.T) {
 	r := start(t, socket.Config{Allow: socket.AllowUIDs(me() + 1)})
 	for _, tc := range []struct {
