@@ -12,12 +12,14 @@
 mod cases;
 mod config_secrets;
 mod list_watch;
+mod thin_main;
 
 use std::future::Future;
 use std::io::Write;
 use std::time::Duration;
 
 pub use cases::{declaration, suite};
+pub use thin_main::thin_main;
 
 /// The result of one case.
 #[derive(Clone, Debug)]

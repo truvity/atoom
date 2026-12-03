@@ -220,7 +220,7 @@ async fn write_many(h: &Host, prefix: &str, n: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn list(
+pub(super) async fn list(
     c: &StateServiceClient<Transport>,
     r: ListRequest,
 ) -> Result<ListResponse, ConnectError> {
@@ -229,7 +229,7 @@ async fn list(
         .map(connectrpc::client::UnaryResponse::into_owned)
 }
 
-fn listing(kind: &str, tenant: &str) -> ListRequest {
+pub(super) fn listing(kind: &str, tenant: &str) -> ListRequest {
     ListRequest {
         kind: kind.into(),
         tenant: tenant.into(),
@@ -245,14 +245,14 @@ async fn position(h: &Host, kind: &str) -> anyhow::Result<(u64, u64)> {
     Ok((r.resume_point, r.log_epoch))
 }
 
-fn kind_of(m: &WatchResponse) -> ChangeType {
+pub(super) fn kind_of(m: &WatchResponse) -> ChangeType {
     m.r#type
         .as_known()
         .unwrap_or(ChangeType::CHANGE_TYPE_UNSPECIFIED)
 }
 
 /// The id of the item a change is about; empty for a bookmark.
-fn id_of(m: &WatchResponse) -> String {
+pub(super) fn id_of(m: &WatchResponse) -> String {
     m.item
         .as_option()
         .and_then(|i| i.address.as_option())
@@ -261,7 +261,7 @@ fn id_of(m: &WatchResponse) -> String {
 }
 
 /// A watch that is open: what it said is read with a bound, so that a case never waits for ever.
-struct Watcher {
+pub(super) struct Watcher {
     rx: tokio::sync::mpsc::Receiver<Result<WatchResponse, ConnectError>>,
     task: tokio::task::JoinHandle<()>,
     /// A message that the opening read while it looked for a refusal.
@@ -309,7 +309,7 @@ impl Watcher {
     }
 
     /// The next message but a caught-up bookmark, which must come within five seconds and must not be an error.
-    async fn msg(&mut self) -> anyhow::Result<WatchResponse> {
+    pub(super) async fn msg(&mut self) -> anyhow::Result<WatchResponse> {
         match self.next(Duration::from_secs(5)).await {
             Some(Ok(m)) => Ok(m),
             Some(Err(e)) => bail!("the watch ended: {}", e.code.as_str()),
@@ -336,7 +336,7 @@ impl Watcher {
 }
 
 /// Opens a watch, and waits a moment for a refusal that rides in the stream.
-async fn watch_in(
+pub(super) async fn watch_in(
     c: &StateServiceClient<Transport>,
     kind: &str,
     tenant: &str,

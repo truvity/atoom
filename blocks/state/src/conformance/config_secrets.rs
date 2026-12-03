@@ -38,13 +38,13 @@ use crate::{Binding, Options, StartError, start};
 
 /// The binary encoding of the kit's `rate` item `default` ({"name": "std", "limit": 10, "burst": 5, "window": "3600s"}), written out
 /// by hand from the message in testdata/kit, so that the kit does not trust the encoder it checks.
-const RATE_BYTES: &[u8] = &[
+pub(super) const RATE_BYTES: &[u8] = &[
     0x0a, 3, b's', b't', b'd', 0x10, 10, 0x18, 5, 0x22, 3, 0x08, 0x90, 0x1c,
 ];
 /// The opaque document's payload, served as it is.
 const NOTICE: &[u8] = b"permit(principal, action, resource);\n";
 /// The secret the kit's source holds for the kind `token` and the id `api`, under the derived name `token--api`.
-const SECRET: &[u8] = b"not-a-real-secret";
+pub(super) const SECRET: &[u8] = b"not-a-real-secret";
 /// The item of `plan` that the kit's config set check refuses.
 const FORBIDDEN: &str = "forbidden";
 
@@ -71,7 +71,7 @@ impl KitSource {
             .remove(name);
     }
 
-    fn value(&self, name: &str) -> Option<Vec<u8>> {
+    pub(super) fn value(&self, name: &str) -> Option<Vec<u8>> {
         self.values
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -89,8 +89,12 @@ impl KitSource {
     }
 
     pub(super) fn client(&self) -> Client {
-        let router: Router = Arc::new(self.clone()).register(Router::new());
-        atoom_socket::in_process(router)
+        atoom_socket::in_process(self.router())
+    }
+
+    /// The source as a handler, to call in process or to serve on a socket.
+    pub(super) fn router(&self) -> Router {
+        Arc::new(self.clone()).register(Router::new())
     }
 }
 
@@ -151,6 +155,21 @@ impl Signer {
             key: EcdsaKeyPair::generate(&ECDSA_P384_SHA384_FIXED_SIGNING)
                 .map_err(|_| anyhow::anyhow!("a P-384 key"))?,
         })
+    }
+
+    /// The DER of the key's SubjectPublicKeyInfo, as a publishers file pins it.
+    pub(super) fn spki(&self) -> Vec<u8> {
+        // The DER of a P-384 SubjectPublicKeyInfo up to its 97-byte uncompressed point.
+        let mut der = vec![
+            0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
+        ];
+        der.extend_from_slice(self.key.public_key().as_ref());
+        der
+    }
+
+    pub(super) fn kid(&self) -> &str {
+        &self.kid
     }
 
     pub(super) fn publisher(&self) -> anyhow::Result<Publisher> {

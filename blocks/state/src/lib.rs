@@ -10,6 +10,7 @@
 //! - [`registry`] merges the declarations; [`hooks`] is what the host plugs in; [`address`] is the address and the key a driver sees.
 //! - [`client::State`] is the typed client of one kind.
 //! - [`conformance`] is the kit: the cases every host of the block passes, over a store driver it is given.
+//! - [`files`] is what the thin main `block-state` reads: the declarations, the publishers and the rules file, and its hooks.
 //!
 //! The first three slices of the block are built: `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port; then the
 //! signed config and the secrets over the source port ([`config`], [`secret`]; record 0032): the documents verified with
@@ -26,6 +27,7 @@ pub mod address;
 pub mod client;
 pub mod config;
 pub mod conformance;
+pub mod files;
 pub mod hooks;
 pub mod registry;
 pub mod secret;

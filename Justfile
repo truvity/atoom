@@ -203,7 +203,8 @@ conformance-token: rust-toolchain
     tools/scripts/conformance-token.sh
 
 # The kit of the state block over the memory driver of the store port, through the socket of its thin main; the block is hosted in the
-# process of the kit and called in-process (tools/scripts/conformance-state.sh).
+# process of the kit and called in-process; then the kit's cases of the block's thin main, block-state, against its socket over the same
+# driver (tools/scripts/conformance-state.sh).
 [private]
 conformance-state: rust-toolchain
     tools/scripts/conformance-state.sh
