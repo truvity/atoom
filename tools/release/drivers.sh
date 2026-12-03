@@ -41,15 +41,15 @@ driver_ids() {
     done
 }
 
-# read_driver ID: sets the variables of the row of the driver ID (id lang dir target build os deb_dep rpm_dep deb_rec rpm_rec summary), and
-# fails when the table has no such driver. `-` becomes the empty string.
+# read_driver ID: sets the variables of the row of the driver ID (id lang dir target build os lambda deb_dep rpm_dep deb_rec rpm_rec summary),
+# and fails when the table has no such driver. `-` becomes the empty string.
 read_driver() {
     local row f
     row=$(driver_rows | awk -F'\t' -v id="$1" '$1 == id') || true
     [ -n "$row" ] || { echo "drivers: no driver '$1' in tools/release/drivers.tsv" >&2; return 1; }
     # shellcheck disable=SC2034 # the variables are the result: the caller reads them
-    IFS=$'\t' read -r id lang dir target build os deb_dep rpm_dep deb_rec rpm_rec summary <<<"$row"
-    for f in deb_dep rpm_dep deb_rec rpm_rec; do
+    IFS=$'\t' read -r id lang dir target build os lambda deb_dep rpm_dep deb_rec rpm_rec summary <<<"$row"
+    for f in lambda deb_dep rpm_dep deb_rec rpm_rec; do
         if [ "${!f}" = "-" ]; then printf -v "$f" '%s' ''; fi
     done
 }
@@ -61,9 +61,16 @@ package_name() {                            # the .deb and the .rpm: atoom-drive
 }
 image_name() { echo "atoom-$1"; }           # ghcr.io/truvity/atoom-<id>
 tarball_name() { echo "atoom-$1_$2_$3_$4.tar.gz"; } # id version os arch
+# The Lambda extension zip of a row whose lambda column says extension (record 0038, the shape lambda-extension): <project>-<component>_
+# <version>_linux_<arch>.zip, as the tarball's name with .zip; it holds the executable alone, as extensions/atoom-<id>.
+lambda_zip_name() { echo "atoom-$1_$2_linux_$3.zip"; } # id version arch
+lambda_entry() { echo "extensions/$(binary_name "$1")"; }
 
 # list_files DIR: the names of the files of a directory, one per line, sorted (the files of a release have no newline in their names).
 list_files() { find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort; }
 
 # The architectures that are released, by their Go names. ATOOM_ARCHES narrows them, for a trial on one machine, as ATOOM_DRIVERS does.
 release_arches() { echo "${ATOOM_ARCHES:-amd64 arm64}"; }
+
+# The architectures of the Lambda extension zips: arm64 alone (Lambda functions are arm64 only, record 0038), when the release has it.
+lambda_arches() { case " $(release_arches) " in *" arm64 "*) echo arm64 ;; esac; }

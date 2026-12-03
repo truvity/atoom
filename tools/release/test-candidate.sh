@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests of the candidate scripts on fixtures, with no build and no network (`just release-candidate-test`, part of `just check`):
 # candidate-scope.sh on a throw-away repository (the heading of CHANGELOG.md decides), and the evidence gate with candidate-mutants.sh on
-# a directory of made-up files, and publish.sh against a stand-in for gh. The real candidate runs the same mutants on its own bytes.
+# a directory of made-up files, publish.sh against a stand-in for gh, and the Lambda extension zips (record 0038): their names, the rows
+# that have one, their layout and that two builds are the same bytes. The real candidate runs the same mutants on its own bytes.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
@@ -105,6 +106,39 @@ grep -v $'^block-token\t' "$table" >"$tmp/t-no-block.tsv"
 if check_table "$tmp/t-no-block.tsv"; then no "check-table: a block's thin main left out of the table passed"; else ok "check-table: a block's thin main must be a row"; fi
 sed $'s#^block-token\tgo\tblocks/token\t#block-cmd\tgo\tblocks/token/cmd\t#' "$table" >"$tmp/t-deep.tsv"
 if check_table "$tmp/t-deep.tsv"; then no "check-table: a block row below blocks/<name> passed"; else ok "check-table: a block row is a directory blocks/<name>"; fi
+
+# the Lambda extension zips (record 0038): the names, the rows that have one, and the check of the table
+(
+    # shellcheck source=tools/release/drivers.sh
+    . "$here/drivers.sh"
+    expect "a zip's name: the tarball's with .zip" "atoom-key-awskms_0.15.0_linux_arm64.zip" "$(lambda_zip_name key-awskms 0.15.0 arm64)"
+    expect "the entry of a zip" "extensions/atoom-key-awskms" "$(lambda_entry key-awskms)"
+    expect "zips are arm64 only" "arm64" "$(ATOOM_ARCHES='amd64 arm64' lambda_arches)"
+    expect "no zip in a trial on amd64" "" "$(ATOOM_ARCHES=amd64 lambda_arches)"
+    with=$(for i in $(ATOOM_DRIVERS='' driver_ids); do read_driver "$i"; [ "$lambda" != extension ] || echo "$i"; done | tr '\n' ' ')
+    # The Lambda column of docs/packages.md.
+    expect "the rows with a Lambda extension" "key-software key-awskms store-dynamodb store-memory source-file source-appconfig source-ssm blob-s3 transport-nats " "$with"
+    [ "$fails" -eq 0 ]
+) || fails=$((fails + 1))
+awk -F'\t' 'BEGIN { OFS = "\t" } $1 == "key-yubikeypiv" { $7 = "extension" } { print }' "$table" >"$tmp/t-native-lambda.tsv"
+if check_table "$tmp/t-native-lambda.tsv"; then no "check-table: a Lambda extension of the card driver passed"; else ok "check-table: a native build has no Lambda extension"; fi
+awk -F'\t' 'BEGIN { OFS = "\t" } $1 == "store-memory" { $7 = "zip" } { print }' "$table" >"$tmp/t-lambda-word.tsv"
+if check_table "$tmp/t-lambda-word.tsv"; then no "check-table: a lambda column of another word passed"; else ok "check-table: the lambda column is extension or -"; fi
+
+# the zip itself, from tools/lambdazip, held by check-lambda-zip.sh as check-dist.sh holds every zip of a release
+lz=$tmp/lambdazip
+(cd "$here/../../tools" && go build -o "$lz" ./lambdazip)
+printf '\177ELF a stand-in for an executable\n' >"$tmp/atoom-store-memory"
+printf '\177ELF another executable\n' >"$tmp/other"
+"$lz" -name atoom-store-memory -mtime 1764720000 -o "$tmp/good.zip" "$tmp/atoom-store-memory"
+TZ=Pacific/Kiritimati "$lz" -name atoom-store-memory -mtime 1764720000 -o "$tmp/again.zip" "$tmp/atoom-store-memory"
+if cmp -s "$tmp/good.zip" "$tmp/again.zip"; then ok "two builds of a zip, in two time zones, are the same bytes"; else no "two builds of a zip differ"; fi
+if "$here/check-lambda-zip.sh" "$tmp/good.zip" store-memory "$tmp/atoom-store-memory" >/dev/null; then ok "check-lambda-zip: the zip of tools/lambdazip has the layout Lambda expects"; else no "check-lambda-zip: a good zip is refused"; fi
+if "$here/check-lambda-zip.sh" "$tmp/good.zip" store-memory "$tmp/other" >/dev/null 2>&1; then no "check-lambda-zip: a zip of another executable passed"; else ok "check-lambda-zip: the entry must be the executable, byte for byte"; fi
+if "$here/check-lambda-zip.sh" "$tmp/good.zip" source-file "$tmp/atoom-store-memory" >/dev/null 2>&1; then no "check-lambda-zip: a zip with another driver's entry passed"; else ok "check-lambda-zip: the entry is extensions/atoom-<id>"; fi
+"$lz" -name atoom-store-memory -mtime 1764720001 -o "$tmp/later.zip" "$tmp/atoom-store-memory"
+if cmp -s "$tmp/good.zip" "$tmp/later.zip"; then no "a zip does not carry the time it is given"; else ok "a zip carries the time of the commit it is given"; fi
+if "$here/check-lambda-zip.sh" "$tmp/atoom-store-memory" store-memory "$tmp/atoom-store-memory" >/dev/null 2>&1; then no "check-lambda-zip: a file that is not a zip passed"; else ok "check-lambda-zip: a file that is not a zip is refused"; fi
 
 # the evidence gate, on a directory of made-up files
 files=$tmp/files

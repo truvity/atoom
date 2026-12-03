@@ -12,6 +12,10 @@
 //!
 //! `serve` opens the directory (no directory, no service), serves the source contract on the UNIX socket P (mode 0600: the owner of
 //! the process is the only caller) until SIGINT or SIGTERM. `check` opens the directory and says whether it can be served; it exits 3 when it cannot.
+//!
+//! Started by Lambda as the extension `atoom-source-file` (no argument, `AWS_LAMBDA_RUNTIME_API` set), it runs `serve` with the flags
+//! of `ATOOM_SOURCE_FILE_ARGS`, a JSON array (`["--dir","/opt/<project>/config"]`), on `/tmp/atoom/source-file.sock` unless they name
+//! `--socket`, registers with the Extensions API once the socket answers and stops on `SHUTDOWN` (`atoom_socket::lambda`, record 0038).
 
 use std::path::PathBuf;
 
@@ -78,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let matches = command().get_matches();
+    // Started by Lambda as the extension atoom-source-file, `serve` with the flags of ATOOM_SOURCE_FILE_ARGS (record 0038).
+    let matches = command().get_matches_from(atoom_socket::lambda::args_os(&["serve"]));
     match matches.subcommand() {
         Some(("serve", m)) => {
             let socket = m

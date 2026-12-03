@@ -8,10 +8,13 @@
 #   atoom-<id>_<version>_<os>_<arch>.tar.gz           the executable, LICENSE and README.md (every os of the os column)
 #   atoom-driver-<id>_<version>_<arch>.deb            for linux on amd64 and arm64, with nfpm (atoom-<id>, atoom-block-<name>, for a block)
 #   atoom-driver-<id>-<version>-1.<x86_64|aarch64>.rpm  the same
-# Then a `.sha256` beside every tarball and package, one SHA256SUMS over every file, an SPDX SBOM beside every tarball (syft), and metadata.json (the
-# version, the commit, the files). No package has a maintainer script and none makes a user or a directory, and none ships a systemd
+#   atoom-<id>_<version>_linux_arm64.zip              the Lambda extension zip of a driver whose lambda column says extension (record 0038):
+#                                                     the linux/arm64 executable alone, as extensions/atoom-<id> (tools/lambdazip)
+# Then a `.sha256` beside every tarball, package and zip, one SHA256SUMS over every file, an SPDX SBOM beside every tarball and zip (syft), and
+# metadata.json (the version, the commit, the files). No package has a maintainer script and none makes a user or a directory, and none ships a systemd
 # unit: how a driver runs is its consumer's (docs/packages.md). The times of the files are the time of the commit, so the same sources give
-# the same tarballs. It holds no credential.
+# the same tarballs and zips; every zip is made twice, the second time in another time zone, and the two must be the same bytes. It holds
+# no credential.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=tools/release/drivers.sh
@@ -137,11 +140,28 @@ for id in $(driver_ids); do
         done
     done
 done
+# The Lambda extension zips (record 0038), from the same executables: arm64 only, as the shape lambda-extension has it. Each is made twice,
+# the second time in another time zone, and the two must be the same bytes (the zips are reproducible: the time of the commit, one entry).
+lambdazip=$work/lambdazip
+(cd tools && go build -trimpath -o "$lambdazip" ./lambdazip)
+for id in $(driver_ids); do
+    read_driver "$id"
+    case "$lambda" in extension) ;; '') continue ;; *) echo "package: $id: the lambda column is '$lambda', not extension or -" >&2; exit 1 ;; esac
+    bin=$(binary_name "$id")
+    for arch in $(lambda_arches); do
+        z=$out/$(lambda_zip_name "$id" "$version" "$arch")
+        "$lambdazip" -name "$bin" -mtime "$SOURCE_DATE_EPOCH" -o "$z" "dist/bin/linux_${arch}/$bin"
+        TZ=Pacific/Kiritimati "$lambdazip" -name "$bin" -mtime "$SOURCE_DATE_EPOCH" -o "$work/again.zip" "dist/bin/linux_${arch}/$bin"
+        cmp -s "$z" "$work/again.zip" || { echo "package: $(basename "$z"): two builds of the zip differ" >&2; exit 1; }
+        count=$((count + 1))
+    done
+done
 echo "package: $count files for $(driver_ids | wc -l) drivers and blocks"
 
 # The SBOM of every tarball: syft reads the Go modules from the build information of the executable and the Rust crates from the list that
 # cargo auditable records in it. Made before the sums, so that the sums cover it.
-for t in "$out"/*.tar.gz; do
+for t in "$out"/*.tar.gz "$out"/*.zip; do
+    [ -e "$t" ] || continue # no zip in a trial without arm64
     sbom-archive.sh "$t" "$t.sbom.spdx.json"
 done
 # What the release holds, then the sums: a .sha256 beside every tarball and package, and one SHA256SUMS over every file but the sums files.
@@ -149,7 +169,8 @@ printf '{"version":"%s","commit":"%s","files":%s}\n' "$version" "$commit" \
     "$(list_files "$out" | jq -R . | jq -s .)" >"$out/metadata.json"
 (
     cd "$out"
-    for f in *.tar.gz *.deb *.rpm; do
+    for f in *.tar.gz *.deb *.rpm *.zip; do
+        [ -e "$f" ] || continue
         printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f" >"$f.sha256"
     done
     list_files . | grep -v -e '\.sha256$' -e '^SHA256SUMS$' | xargs sha256sum >SHA256SUMS

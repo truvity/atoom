@@ -13,6 +13,10 @@
 // (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so that no other process may
 // read or write an item; --allow-uid names the callers, and a caller outside the set is refused with the reason caller. The exit status
 // is 0 on success, 1 on a failure, 2 on a usage error.
+//
+// Started by Lambda as the extension atoom-store-dynamodb (no argument, AWS_LAMBDA_RUNTIME_API set), it serves with the flags of
+// ATOOM_STORE_DYNAMODB_ARGS, a JSON array, on /tmp/atoom/store-dynamodb.sock unless they name --socket, registers with the Extensions API once the
+// socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 package main
 
 import (
@@ -52,7 +56,7 @@ var newClient = func(ctx context.Context) (client, error) {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(atoomsocket.LambdaMain(os.Args, []string{"serve"}, os.Stderr, func(args []string) int { return run(args, os.Stdout, os.Stderr) }))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

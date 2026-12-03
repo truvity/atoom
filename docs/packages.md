@@ -1,6 +1,6 @@
 # Packages, images and tarballs
 
-Every driver of atoom is released three ways, under the one version of the repository ([decision 0005](decisions/0005-one-version-for-the-repository.md), [0007](decisions/0007-release-management.md)): as a **tarball**, as a **`.deb` and an `.rpm` package**, and as an **OCI image**. The libraries (Go modules and Rust crates) are released as before and are what a consumer links in-process, on a Lambda function for one. The packages and the images are for a consumer that cannot embed a driver, or runs it as a process of its own: a systemd host, or a sidecar. Helm charts are not part of atoom (decision 0007): a chart references the images by digest.
+Every driver of atoom is released three ways, under the one version of the repository ([decision 0005](decisions/0005-one-version-for-the-repository.md), [0007](decisions/0007-release-management.md)): as a **tarball**, as a **`.deb` and an `.rpm` package**, and as an **OCI image**; and the drivers of the Lambda column below also as a **Lambda extension zip**. The libraries (Go modules and Rust crates) are released as before and are what a consumer links in-process, on a Lambda function for one. The packages and the images are for a consumer that cannot embed a driver, or runs it as a process of its own: a systemd host, or a sidecar. Helm charts are not part of atoom (decision 0007): a chart references the images by digest.
 
 The table of what is released is [`tools/release/drivers.tsv`](../tools/release/drivers.tsv), one row for each driver; every script reads it, and `just release-check-table` fails when a thin main of the tree is neither a row nor one of the programs that are not released (the conformance kits, the bench of the card driver).
 
@@ -30,7 +30,7 @@ The table of what is released is [`tools/release/drivers.tsv`](../tools/release/
 
 **Blocks** are the second kind of row. The thin main of a block is how a host in another language reaches it (sluis's Rust `signer` reaches the `token` block, [record 0020](decisions/0020-the-token-block-is-stateless.md); a Go host such as audit reaches the Rust `state` block, [record 0028](decisions/0028-the-state-block-and-its-registry-of-kinds.md)), and it is released in the same forms as a driver, under names of its own: `atoom-block-<name>` for the executable, the package, the tarball and the image (owner decision D32 B). The release scripts treat the two kinds alike, and the checks hold each to its names: `release-check-table`, the packages, the smoke, and the evidence of the candidate, which lists the blocks it smoked beside the drivers.
 
-The **Lambda** column is the form of [record 0010](decisions/0010-distribution-per-driver-and-lambda.md): an extension zip for amd64 and arm64, merged with the other extensions a function needs into one layer. **No Lambda zip is built yet**: the column says which drivers will have one (step B9 of the [plan](plan.md)) and why the others cannot. A Go driver used by a Go function needs no extension: the function links the library and mounts its handler in-process.
+The **Lambda** column is the form of [record 0010](decisions/0010-distribution-per-driver-and-lambda.md), shaped by [record 0038](decisions/0038-how-a-driver-runs-as-a-lambda-extension.md) (the shape `lambda-extension`): for each driver that says "extension zip", one zip for **arm64** (Lambda functions are arm64 only), `atoom-<id>_<version>_linux_arm64.zip`, that holds one file, `extensions/atoom-<id>`: the executable of the linux/arm64 tarball, byte for byte. The `lambda` column of [`drivers.tsv`](../tools/release/drivers.tsv) says which rows have one. A Go driver used by a Go function needs no extension: the function links the library and mounts its handler in-process ([0023](decisions/0023-session-to-done-first.md)). **The zips are untested on real Lambda**: that test is a later step, with an owner go.
 
 Planned drivers, each released in every form it can run in once it is built:
 
@@ -38,6 +38,16 @@ Planned drivers, each released in every form it can run in once it is built:
 | --- | --- | --- | --- |
 | `source/ssm` | SSM Parameter Store | extension zip | B9 |
 | `index/rqlite`, `index/postgres` | rqlite; PostgreSQL with row-level security | `index/postgres`: extension zip | B15 |
+
+## The Lambda extension
+
+The thin main is the extension ([record 0038](decisions/0038-how-a-driver-runs-as-a-lambda-extension.md)). Lambda starts `/opt/extensions/atoom-<id>` with no argument and `AWS_LAMBDA_RUNTIME_API` set; the program then:
+
+- serves with the flags of the environment variable **`ATOOM_<ID>_ARGS`**, a JSON array of strings (the id in capitals, dashes as underscores: `ATOOM_KEY_AWSKMS_ARGS`), the flags of `serve` for a main that has that subcommand;
+- serves on **`/tmp/atoom/<id>.sock`** unless the array names `--socket`; the guard's default (the uid of the process) admits the function, which Lambda runs as the same user;
+- registers with the Extensions API for `SHUTDOWN` once its socket answers, so the function's runtime starts after the driver is ready, and stops on `SHUTDOWN` as on SIGTERM.
+
+Started with arguments, or without the API, the same executable runs as it always did. A function that needs a driver in another language sets the variable, for example `ATOOM_SOURCE_FILE_ARGS=["--dir","/opt/<project>/config"]`, and dials the socket. Merging the zips a function needs into **one layer** is the consumer's: each zip holds one file under `extensions/`, so unpacking them into one tree and zipping it makes the layer. atoom ships no layer tool.
 
 ## The Go file driver
 
@@ -53,12 +63,13 @@ One name for each driver, the **id**, `<port>-<driver>`: the directory of the dr
 | The package | `atoom-driver-<id>` for a driver; `atoom-<id>`, so `atoom-block-<name>`, for a block | A package of a driver, as sluis names its own (`sluis-driver-<owner>-<name>`), so that a sluis package can depend on it. A block is not a driver, and its package says so; its id already starts with `block-`. |
 | The image | `ghcr.io/truvity/atoom-<id>:<version>` | One image for each driver. The tag is the version, `0.2.0`: there is no `latest` and no floating tag, and a tag is never moved. A consumer pins the digest, which `release-images.txt` lists. |
 | The tarball | `atoom-<id>_<version>_<os>_<arch>.tar.gz` | Holds `atoom-<id>`, `LICENSE` and `README.md`, at the top. |
+| The Lambda extension zip | `atoom-<id>_<version>_linux_arm64.zip` | The group's name of a Lambda asset, `<project>-<component>_<version>_linux_<arch>.zip`: the tarball's name with `.zip`, so the two never take one name. Holds `extensions/atoom-<id>` alone, mode 0755; Lambda's name of the extension is its file name. |
 
 The packages come out as `atoom-driver-<id>_<version>-1_<amd64|arm64>.deb` and `atoom-driver-<id>-<version>-1.<x86_64|aarch64>.rpm`, and a block's as `atoom-block-<name>_<version>-1_<arch>.deb` and `atoom-block-<name>-<version>-1.<arch>.rpm`.
 
 ## What runs where
 
-- **Architectures.** linux/amd64 and linux/arm64 for every driver, packages and images alike (the images are multi-architecture manifests). **darwin/amd64 and darwin/arm64 tarballs** only for the Go drivers that are pure Go: `key/software`, `key/awskms`, `store/dynamodb`, `store/postgres`, `source/appconfig`, `source/ssm`, `blob/s3`, `transport/nats`, `transport/sqs`, and the thin main of `blocks/token`. The Rust drivers are Linux only or have no consumer on macOS; the card driver is not built for macOS (its PC/SC build there is unverified, [record 0004](decisions/0004-multi-architecture.md)).
+- **Architectures.** linux/amd64 and linux/arm64 for every driver, packages and images alike (the images are multi-architecture manifests); the Lambda zips for arm64 only. **darwin/amd64 and darwin/arm64 tarballs** only for the Go drivers that are pure Go: `key/software`, `key/awskms`, `store/dynamodb`, `store/postgres`, `source/appconfig`, `source/ssm`, `blob/s3`, `transport/nats`, `transport/sqs`, and the thin main of `blocks/token`. The Rust drivers are Linux only or have no consumer on macOS; the card driver is not built for macOS (its PC/SC build there is unverified, [record 0004](decisions/0004-multi-architecture.md)).
 - **Static executables.** Go with CGO off, Rust through cargo-zigbuild to static musl: no C library is needed at run time, and one executable runs on any Linux. The one exception is the card driver.
 - **The card driver, `key/yubikeypiv`,** links libpcsclite with cgo. It is never cross-compiled: it is built on a runner of each architecture, in an Ubuntu 22.04 userland whose glibc (2.35) is older than every system the packages support, and the build fails if the executable asks for a symbol newer than `GLIBC_2.34`, the glibc of Amazon Linux 2023. Its package depends on **`pcscd`** and **`libpcsclite1`** (`pcsc-lite` and `pcsc-lite-libs` on Rocky and Amazon Linux) and recommends the CCID driver (`libccid`, `pcsc-lite-ccid`). No other package has a dependency.
 
@@ -84,17 +95,22 @@ The packages come out as `atoom-driver-<id>_<version>-1_<amd64|arm64>.deb` and `
 - **Multi-architecture:** one manifest with linux/amd64 and linux/arm64, and a BuildKit **provenance attestation** (mode max) in the index.
 - The executable in an image is the executable of the tarball, byte for byte: the tag run adds it to a base image and builds nothing.
 
+## The Lambda zips
+
+- Made by `tools/lambdazip` from the executables of the tarballs: one deflated entry, `extensions/atoom-<id>`, mode 0755 made on Unix, the time of the commit, no directory entry, no comment. The same executable and time give the same bytes: `package.sh` makes every zip twice, the second time in another time zone, and fails unless they match.
+- `check-dist.sh` holds each to its row and to the layout Lambda expects (`tools/release/check-lambda-zip.sh`: the one entry, its mode, the executable of the linux/arm64 tarball byte for byte), and `release-check-table` refuses the `lambda` column on a native build (the card driver) or a block.
+
 ## Checks and provenance
 
-- `SHA256SUMS` over every file of the release, and a `.sha256` beside every tarball and package (`sha256sum --check`).
-- An **SPDX SBOM** beside every tarball (syft; the Go modules from the build information of the executable, the Rust crates from the list `cargo auditable` records in it) and one for every image, made from the registry after the push.
+- `SHA256SUMS` over every file of the release, and a `.sha256` beside every tarball, package and Lambda zip (`sha256sum --check`).
+- An **SPDX SBOM** beside every tarball and Lambda zip (syft; the Go modules from the build information of the executable, the Rust crates from the list `cargo auditable` records in it) and one for every image, made from the registry after the push.
 - A **GitHub artifact attestation** (keyless, Sigstore) of the digests in `SHA256SUMS`, made by the release workflow after it held every file to the evidence of the candidate: `gh attestation verify FILE --repo truvity/atoom`. It attests that these digests were published by that workflow run on that tag; the candidate run that built them is named in the evidence.
 - `release-images.txt`: the reference with the digest of every image.
 - Nothing is signed beyond that, as in sluis: the tag is signed by the maintainer by hand, and signing of artifacts waits.
 
 ## Building it
 
-[`docs/release.md`](release.md) has the flow. In short: `candidate.yaml` builds everything once on both architectures, assembles the files, installs every package on Ubuntu 24.04, Rocky Linux 10 and Amazon Linux 2023 and runs every executable and image (`--version`), writes the evidence, and shows that its gate refuses a changed byte, an extra file, a missing file, another commit, a rehearsal's evidence and an incomplete smoke. The tag run takes those bytes and publishes them.
+[`docs/release.md`](release.md) has the flow. In short: `candidate.yaml` builds everything once on both architectures, assembles the files (the Lambda zips with them), installs every package on Ubuntu 24.04, Rocky Linux 10 and Amazon Linux 2023 and runs every executable and image (`--version`), writes the evidence, and shows that its gate refuses a changed byte, an extra file, a missing file, another commit, a rehearsal's evidence and an incomplete smoke. The tag run takes those bytes and publishes them.
 
 On one machine (it needs docker, for the card driver and the smoke):
 
@@ -104,7 +120,7 @@ just release-smoke [VERSION]             # install the packages in containers, b
 just release-images-rehearsal [VERSION]  # push the images to a throw-away registry, pull and describe them
 ```
 
-The scripts are in `tools/release/`: `drivers.tsv` (the table), `build.sh`, `native.sh`, `package.sh`, `check-dist.sh`, `smoke.sh`, `images.sh`, `evidence.sh`, `candidate-*.sh`, `publish.sh`.
+The scripts are in `tools/release/`: `drivers.tsv` (the table), `build.sh`, `native.sh`, `package.sh`, `check-dist.sh`, `check-lambda-zip.sh`, `smoke.sh`, `images.sh`, `evidence.sh`, `candidate-*.sh`, `publish.sh`; the Lambda zips are written by `tools/lambdazip`.
 
 ## Why not GoReleaser
 

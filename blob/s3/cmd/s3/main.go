@@ -13,6 +13,10 @@
 // come from the AWS SDK's own configuration chain: the environment, the shared files, the role of the host. The socket is guarded
 // (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
 // and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
+//
+// Started by Lambda as the extension atoom-blob-s3 (no argument, AWS_LAMBDA_RUNTIME_API set), it serves with the flags of
+// ATOOM_BLOB_S3_ARGS, a JSON array, on /tmp/atoom/blob-s3.sock unless they name --socket, registers with the Extensions API once the
+// socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 package main
 
 import (
@@ -60,7 +64,7 @@ func (n *names) String() string     { return strings.Join(*n, ",") }
 func (n *names) Set(v string) error { *n = append(*n, v); return nil }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(atoomsocket.LambdaMain(os.Args, []string{"serve"}, os.Stderr, func(args []string) int { return run(args, os.Stdout, os.Stderr) }))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
