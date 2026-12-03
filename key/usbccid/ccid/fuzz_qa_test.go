@@ -280,7 +280,7 @@ func FuzzQADescriptors(f *testing.F) {
 			t.Fatalf("packet sizes %+v", l)
 		}
 		c := l.class
-		if c.bcdCCID>>8 != 1 || c.maxSlotIndex != 0 || c.voltageSupport == 0 || c.protocols&3 == 0 || c.features&featAutoParameters == 0 || c.maxMessageLength < MinMessageLength {
+		if c.bcdCCID>>8 != 1 || c.maxSlotIndex != 0 || c.voltageSupport == 0 || c.protocols&3 == 0 || c.features&featAutoParameters == 0 || c.maxMessageLength < MinMessageLength || c.maxMessageLength > MaxMessageLength {
 			t.Fatalf("class %+v", c)
 		}
 		info := r.Info()

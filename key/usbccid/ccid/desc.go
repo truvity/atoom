@@ -291,6 +291,9 @@ func (c classDescriptor) check(iface int) error {
 	if c.maxMessageLength < MinMessageLength {
 		return fmt.Errorf("%w: dwMaxCCIDMessageLength is %d, below the %d that one short APDU needs (MinMessageLength)", ErrBadClass, c.maxMessageLength, MinMessageLength)
 	}
+	if c.maxMessageLength > MaxMessageLength {
+		return fmt.Errorf("%w: dwMaxCCIDMessageLength is %d, above the %d of one transfer of the Port (MaxMessageLength): the reader may send a message that cannot be read", ErrBadClass, c.maxMessageLength, MaxMessageLength)
+	}
 	return nil
 }
 

@@ -343,11 +343,12 @@ func TestQaPathInPiecesPassesTheStringCheckAndTheImportListHoldsTheLine(t *testi
 	}
 }
 
-// R1, written down AS IT IS. The open question is the exact end of the budget: an answer that the Port delivers exactly at the deadline
-// is heard by the reader when its message is one read, and ends the session when the message needs a second read (a header in two
-// packets of 8, or a message longer than a packet), because the reader asks for no read with no budget left, though the rest is in the
-// pipe. One nanosecond earlier it is heard in both cases. When the question is decided, the second half of this test flips.
-func TestQaReaderAtTheExactEndOfTheBudgetAsItIs(t *testing.T) {
+// R1, the exact end of the budget, as decided (#82; the package comment of ccid, "Calls and the budget"): the budget is the time by which
+// every transfer must have started with time left. An answer that the Port delivers exactly at the deadline is heard by the reader when
+// its message is one read, and ends the session when the message needs a second read (a header in two packets of 8, or a message longer
+// than a packet), because the reader makes no transfer with nothing left, though the rest is in the pipe. One nanosecond earlier it is
+// heard in both cases.
+func TestQaReaderAtTheExactEndOfTheBudget(t *testing.T) {
 	const b = 5 * time.Second
 	for _, tt := range []struct {
 		name  string
@@ -386,34 +387,41 @@ func TestQaReaderAtTheExactEndOfTheBudgetAsItIs(t *testing.T) {
 	}
 }
 
-// R2, written down AS IT IS. The open question is a declared message length above 64 KiB: Open accepts the device and holds the
-// reader to 64 KiB, and a message that the device sends within its own limit but above the reader's is a protocol error that loses the
-// session; a response that fits both is read. When the question is decided (Open refuses such a device, or the reader reads what the
-// device declared), the second half of this test flips.
-func TestQaReaderAndADeclaredMessageLengthAbove64KiBAsItIs(t *testing.T) {
-	spec := usbccidtest.Spec{MaxMessageLength: 70000}
-	t.Run("a response that fits the reader", func(t *testing.T) {
-		card := &qaCard{atr: qaAtr(), resp: append(qaBytes(1, 60000), 0x90, 0)}
-		rig := qaOpen(t, qaStart, card, spec, ccid.Options{})
+// R2, a declared message length above 64 KiB, as decided (#83): Open refuses the device (ErrBadClass, naming MaxMessageLength), closes
+// the Port and makes no bulk call, because such a device may send a message as long as it declared, which one transfer cannot read. A
+// device that declares exactly 64 KiB is opened and a response that fills one message of that size is read.
+func TestQaReaderAndADeclaredMessageLengthAbove64KiB(t *testing.T) {
+	for _, declared := range []uint32{65537, 70000} {
+		t.Run(fmt.Sprint(declared), func(t *testing.T) {
+			dev := usbccidtest.NewDevice(usbccidtest.NewClock(qaStart), &qaCard{atr: qaAtr()}, usbccidtest.Spec{MaxMessageLength: declared})
+			raw, err := dev.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rd, err := ccid.Open(raw, ccid.Options{Clock: usbccidtest.NewClock(qaStart)})
+			if rd != nil || !errors.Is(err, ccid.ErrBadClass) || !strings.Contains(err.Error(), "MaxMessageLength") || !strings.Contains(err.Error(), fmt.Sprint(declared)) {
+				t.Fatalf("ccid.Open: %v, want ErrBadClass that names MaxMessageLength and %d", err, declared)
+			}
+			if n := len(dev.Log()); n != 0 {
+				t.Errorf("Open made %d bulk calls", n)
+			}
+			if got := dev.ClaimAttempts(); got != 0 {
+				t.Errorf("Open tried to claim %d times", got)
+			}
+		})
+	}
+	t.Run("65536", func(t *testing.T) {
+		// one message of 64 KiB: the header and 65526 data bytes, of which the last two are the status word
+		card := &qaCard{atr: qaAtr(), resp: append(qaBytes(1, ccid.MaxMessageLength-10-2), 0x90, 0)}
+		rig := qaOpen(t, qaStart, card, usbccidtest.Spec{MaxMessageLength: ccid.MaxMessageLength}, ccid.Options{})
 		if info := rig.rd.Info(); info.MaxMessageLength != ccid.MaxMessageLength {
 			t.Errorf("the reader holds %d, want %d", info.MaxMessageLength, ccid.MaxMessageLength)
 		}
 		if _, err := rig.rd.PowerOn(budget); err != nil {
 			t.Fatal(err)
 		}
-		if resp, err := rig.rd.Transmit([]byte{0, 0xCA, 0, 0}, budget); err != nil || len(resp) != 60002 {
-			t.Errorf("a response of 60002 bytes: %d, %v", len(resp), err)
-		}
-	})
-	t.Run("a response that fits the device and not the reader", func(t *testing.T) {
-		card := &qaCard{atr: qaAtr(), resp: append(qaBytes(1, 66000), 0x90, 0)}
-		rig := qaOpen(t, qaStart, card, spec, ccid.Options{})
-		if _, err := rig.rd.PowerOn(budget); err != nil {
-			t.Fatal(err)
-		}
-		_, err := rig.rd.Transmit([]byte{0, 0xCA, 0, 0}, budget)
-		if !qaHas(err, ccid.ErrSessionLost, ccid.ErrProtocol) {
-			t.Errorf("a response of 66002 bytes in one message of a device that declares 70000: %v, want a protocol error today", err)
+		if resp, err := rig.rd.Transmit([]byte{0, 0xCA, 0, 0}, budget); err != nil || len(resp) != ccid.MaxMessageLength-10 {
+			t.Errorf("a response of %d bytes: %d, %v", ccid.MaxMessageLength-10, len(resp), err)
 		}
 	})
 }

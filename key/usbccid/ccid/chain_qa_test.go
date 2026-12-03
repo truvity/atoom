@@ -249,7 +249,7 @@ func TestQAChainLastBlockAnsweredWithAnAcknowledgement(t *testing.T) {
 // At short APDU level a command over the short limit is refused before anything is sent, whatever message length the reader declares,
 // and a command of the limit goes out as one message with level 0.
 func TestQAShortLevelRefusesALongCommand(t *testing.T) {
-	for _, maxMsg := range []uint32{271, 1000, 65536, 1 << 20} {
+	for _, maxMsg := range []uint32{271, 1000, 65535, 65536} {
 		t.Run(fmt.Sprint(maxMsg), func(t *testing.T) {
 			f := newFake(descSpec{features: featuresShort, maxMsg: maxMsg, mpsIn: 512, mpsOut: 512}, cardHandler(func([]byte) []byte { return []byte{0x90, 0} }))
 			r, err := Open(f, Options{Clock: frozenClock()})

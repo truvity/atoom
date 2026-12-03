@@ -119,6 +119,9 @@ func TestQADescriptorRefusals(t *testing.T) {
 		{"message length 0", patched(def, func(b []byte) { setClass32(b, 44, 0) }), nil, ErrBadClass},
 		{"message length 10", patched(def, func(b []byte) { setClass32(b, 44, 10) }), nil, ErrBadClass},
 		{"message length 270", descSpec{maxMsg: 270}.build(), nil, ErrBadClass},
+		{"message length 65537", descSpec{maxMsg: 65537}.build(), nil, ErrBadClass},
+		{"message length 70000", descSpec{maxMsg: 70000}.build(), nil, ErrBadClass},
+		{"message length 4 GiB less one", descSpec{maxMsg: 0xFFFFFFFF}.build(), nil, ErrBadClass},
 		// The descriptors as a whole.
 		{"nil", nil, nil, usbccid.ErrBadDescriptors},
 		{"17 bytes", def.build()[:17], nil, usbccid.ErrBadDescriptors},
@@ -192,7 +195,6 @@ func TestQADescriptorShapesThatAreAccepted(t *testing.T) {
 		{"voltage 0xFF", patched(descSpec{}, func(b []byte) { b[classAt(b)+5] = 0xFF }), nil, def},
 		{"message length 272", descSpec{maxMsg: 272}.build(), nil, with(def, func(w *want) { w.msg = 272 })},
 		{"message length 65536", descSpec{maxMsg: 65536}.build(), nil, with(def, func(w *want) { w.msg = 65536 })},
-		{"message length 4 GiB less one, held to 64 KiB", descSpec{maxMsg: 0xFFFFFFFF}.build(), nil, with(def, func(w *want) { w.msg = 65536 })},
 		{"packet size 8", descSpec{mpsIn: 8, mpsOut: 8}.build(), nil, with(def, func(w *want) { w.mpsIn, w.mpsOut = 8, 8 })},
 		{"packet size 512", descSpec{mpsIn: 512, mpsOut: 512}.build(), nil, with(def, func(w *want) { w.mpsIn, w.mpsOut = 512, 512 })},
 		{"packet size 1024", descSpec{mpsIn: 1024, mpsOut: 1024}.build(), nil, with(def, func(w *want) { w.mpsIn, w.mpsOut = 1024, 1024 })},

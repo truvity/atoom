@@ -57,8 +57,9 @@ const (
 	// (CCID 1.1 requires at least this at short APDU level). A reader that declares less contradicts its exchange level.
 	MinMessageLength = 10 + MaxShortCommandAPDU
 
-	// MaxMessageLength is the largest CCID message this layer sends or reads: the limit of one transfer of the Port (64 KiB). A
-	// reader that declares a larger dwMaxCCIDMessageLength is held to this one; a long command is then sent in more blocks.
+	// MaxMessageLength is the largest CCID message this layer sends or reads, and the largest dwMaxCCIDMessageLength it accepts: the
+	// limit of one transfer of the Port (64 KiB). A reader that declares more is refused at Open (ErrBadClass): it may send a message
+	// that long, which one transfer cannot read, and the host cannot make it send shorter ones.
 	MaxMessageLength = 64 << 10
 )
 
@@ -128,8 +129,8 @@ type Info struct {
 	MaxPacketOut, MaxPacketIn int
 	// ExtendedAPDU is true for a reader at extended APDU level, false for one at short APDU level.
 	ExtendedAPDU bool
-	// MaxMessageLength is the size of the largest CCID message the reader sends or reads: dwMaxCCIDMessageLength, held to
-	// MaxMessageLength.
+	// MaxMessageLength is the size of the largest CCID message the reader sends or reads: dwMaxCCIDMessageLength, which Open
+	// accepts from MinMessageLength to MaxMessageLength.
 	MaxMessageLength int
 	// MaxCommandAPDU is the largest command APDU this reader takes: MaxShortCommandAPDU or MaxCommandAPDU.
 	MaxCommandAPDU int
@@ -223,7 +224,8 @@ func open(p usbccid.Port, o Options) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The length is declared by the device: take the minimum in uint32, and only then convert (a 32-bit int would turn 0x80000000 negative).
+	// The length is declared by the device, and parseDescriptors refused one above MaxMessageLength. The minimum is still taken in uint32
+	// before the conversion (a 32-bit int would turn 0x80000000 negative), so that the buffers never depend on that check alone.
 	maxMsg := int(min(l.class.maxMessageLength, uint32(MaxMessageLength)))
 	r := &Reader{port: p, lay: *l, xfer: xfer, clock: o.Clock, maxMsg: maxMsg, limit: MaxShortCommandAPDU}
 	if l.class.extended() {
