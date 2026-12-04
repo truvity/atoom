@@ -1,6 +1,6 @@
 [package]
 name = "atoom-blocks-state"
-description = "The state block (record 0028): items of declared kinds kept in the store port per storage class, the registry of kinds each consumer declares and the host merges, the generic checks of every call, the host's hooks (rules, values, config set, events), signed config typed by each kind's Protobuf message and secrets read by derived names (record 0032), the typed client State<K> and the conformance kit, and the thin main block-state for a host that is not Rust. Its contract is atoom.state.v1alpha1.StateService."
+description = "The state block (record 0028): items of declared kinds kept in the store port per storage class, the registry of kinds each consumer declares and the host merges, the generic checks of every call, the host's hooks (rules, values, config set, events), signed config typed by each kind's Protobuf message and secrets read by derived names (record 0032), counters kept by their TTL and added to by Count (record 0041), the typed client State<K> and the conformance kit, and the thin main block-state for a host that is not Rust. Its contract is atoom.state.v1alpha1.StateService."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

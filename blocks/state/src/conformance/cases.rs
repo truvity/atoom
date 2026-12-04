@@ -47,6 +47,9 @@ const TICKET_MAX: Duration = Duration::from_secs(600);
 /// The TTLs of the kit's watchable temp kinds (`signal`, `claim`).
 const SIGNAL_DEFAULT: Duration = Duration::from_secs(600);
 const SIGNAL_MAX: Duration = Duration::from_secs(3600);
+/// The TTLs of the kit's counter kind with a lifetime (`hits`).
+pub(super) const HITS_DEFAULT: Duration = Duration::from_secs(60);
+pub(super) const HITS_MAX: Duration = Duration::from_secs(600);
 
 fn pb(d: Duration) -> PbDuration {
     PbDuration {
@@ -73,7 +76,8 @@ pub(super) const KIT_DESCRIPTORS: &[u8] = include_bytes!("../../testdata/kit/kit
 /// watchable), a durable kind of the scope (`setting`), a sealed durable kind (`vault`), a temp kind (`ticket`), a watchable config kind
 /// with no message (`plan`), a config kind typed by the message `atoom.statekit.v1.Rate` (`rate`, record 0032), an opaque config kind
 /// (`notice`), a secret kind (`token`), a watchable temp kind of the scope (`signal`), a self-scoped one (`claim`) and a watchable
-/// durable kind of either scope (`wrap`, record 0030), written in a tenant or with none.
+/// durable kind of either scope (`wrap`, record 0030), written in a tenant or with none; and two counter kinds (record 0041): `hits`, of
+/// a tenant, with a TTL, so kept in the temp store, and `total`, of the scope, with none, so kept in the durable store.
 #[must_use]
 pub fn declaration() -> Declaration {
     let mut note = kind_decl("Note", "note", Class::CLASS_DURABLE, Scope::SCOPE_TENANT);
@@ -111,10 +115,15 @@ pub fn declaration() -> Declaration {
     claim.indexes = vec!["by-holder".into()];
     let mut wrap = kind_decl("Wrap", "wrap", Class::CLASS_DURABLE, Scope::SCOPE_EITHER);
     wrap.watchable = true;
+    let mut hits = kind_decl("Hits", "hits", Class::CLASS_COUNTER, Scope::SCOPE_TENANT);
+    hits.ttl_default = pb(HITS_DEFAULT).into();
+    hits.ttl_max = pb(HITS_MAX).into();
+    let total = kind_decl("Total", "total", Class::CLASS_COUNTER, Scope::SCOPE_SCOPE);
     Declaration {
         name: "state-kit".into(),
         kinds: vec![
-            note, setting, vault, ticket, plan, rate, notice, token, signal, claim, wrap,
+            note, setting, vault, ticket, plan, rate, notice, token, signal, claim, wrap, hits,
+            total,
         ],
         ..Declaration::default()
     }
@@ -434,6 +443,7 @@ pub async fn suite(store: Client) -> Vec<Case> {
     ];
     cases.extend(Box::pin(super::list_watch::suite(&store)).await);
     cases.extend(Box::pin(config_secrets::suite(&store)).await);
+    cases.extend(Box::pin(super::counters::suite(&store)).await);
     cases
 }
 

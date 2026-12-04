@@ -23,7 +23,7 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use crate::address::valid_part;
-use crate::atoom::state::v1alpha1::Declaration;
+use crate::atoom::state::v1alpha1::{Class, Declaration};
 use crate::hooks::{Allow, Call, Event, Events, Refusal, Rules, Verb};
 use crate::registry::Registry;
 
@@ -186,6 +186,7 @@ fn verb_of(word: &str) -> Option<Verb> {
         "apply" => Verb::Apply,
         "watch" => Verb::Watch,
         "describe" => Verb::Describe,
+        "count" => Verb::Count,
         _ => return None,
     })
 }
@@ -207,8 +208,10 @@ fn verb_of(word: &str) -> Option<Verb> {
 ///   and a uid are each given once. A call from a uid the file does not name is refused (`permission_denied`, reason `rule`), even
 ///   when the guard admitted it.
 /// - A rule names a caller of the file, a kind by its name (`AuditLog`) and the verbs it allows: `get` (also `GetSignedConfig`),
-///   `list`, `watch`, `create`, `update`, `delete`, `apply`; `describe` is a rule with no kind. `own_ids` narrows the rule to the
-///   caller's own ids ([`Allow::OwnIds`], record 0031). A caller, kind and verb is allowed by one rule at most.
+///   `list`, `watch`, `create`, `update`, `delete`, `apply`, `count`; `describe` is a rule with no kind. `own_ids` narrows the rule to
+///   the caller's own ids ([`Allow::OwnIds`], record 0031). A caller, kind and verb is allowed by one rule at most. A counter kind takes
+///   `get`, `list`, `delete` and `count`, and only a counter kind takes `count` (record 0041); [`RulesFile::check`] holds the file to
+///   it.
 /// - Everything else is refused, `permission_denied` with the rule [`RULE`]. The rules do not read a write's `authorization`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesFile {
@@ -251,7 +254,7 @@ impl RulesFile {
             for (j, w) in r.verbs.iter().enumerate() {
                 let Some(verb) = verb_of(w) else {
                     return fail(format!(
-                        "rules[{i}].verbs[{j}]: not get, list, watch, create, update, delete, apply or describe"
+                        "rules[{i}].verbs[{j}]: not get, list, watch, create, update, delete, apply, count or describe"
                     ));
                 };
                 if (verb == Verb::Describe) != r.kind.is_none() {
@@ -276,18 +279,28 @@ impl RulesFile {
         Ok(Self { callers, allows })
     }
 
-    /// Checks the file against the registry in force: every kind a rule names is declared.
+    /// Checks the file against the registry in force: every kind a rule names is declared, `count` is a rule of a counter kind only,
+    /// and a counter kind is allowed nothing but `get`, `list`, `delete` and `count` (record 0041).
     ///
     /// # Errors
     ///
-    /// The first rule whose kind is not declared.
+    /// The first rule whose kind is not declared, or whose verb the kind does not take.
     pub fn check(&self, registry: &Registry) -> Result<(), FileError> {
         for (caller, kind, verb) in self.allows.keys() {
-            if let Some(kind) = kind
-                && !registry.kinds().iter().any(|k| &k.name == kind)
-            {
+            let Some(kind) = kind else { continue };
+            let Some(k) = registry.kinds().iter().find(|k| &k.name == kind) else {
                 return fail(format!(
                     "the rule of {caller} to {verb} names a kind that is not declared"
+                ));
+            };
+            let takes = if k.class == Class::CLASS_COUNTER {
+                matches!(*verb, "get" | "list" | "delete" | "count")
+            } else {
+                *verb != "count"
+            };
+            if !takes {
+                return fail(format!(
+                    "the rule of {caller} to {verb} names a kind that does not take it: a counter kind takes get, list, delete and count, and only a counter kind count"
                 ));
             }
         }
@@ -603,6 +616,35 @@ mod tests {
         ] {
             assert!(RulesFile::parse(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn count_is_a_rule_of_a_counter_kind_which_takes_nothing_but_reads_deletes_and_counts() {
+        let rule = |kind: &str, verb: &str| {
+            RulesFile::parse(
+                format!(
+                    r#"{{"callers": [{{"name": "w", "uid": 1}}], "rules": [{{"caller": "w", "kind": "{kind}", "verbs": ["{verb}"]}}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        let reg = registry();
+        for verb in ["get", "list", "delete", "count"] {
+            rule("Hits", verb).check(&reg).unwrap();
+        }
+        for verb in ["create", "update", "apply", "watch"] {
+            assert!(
+                rule("Hits", verb).check(&reg).is_err(),
+                "{verb} on a counter"
+            );
+        }
+        assert!(
+            rule("Note", "count").check(&reg).is_err(),
+            "count on a durable kind"
+        );
+        let f = rule("Hits", "count");
+        assert_eq!(f.allows("w", Some("Hits"), Verb::Count), Some(Allow::Any));
     }
 
     #[test]

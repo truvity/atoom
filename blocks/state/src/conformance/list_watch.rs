@@ -393,7 +393,7 @@ fn path(e: &ConnectError) -> String {
 }
 
 /// The refusal of a call that opens a watch must have this code and reason.
-fn watch_refused(
+pub(super) fn watch_refused(
     r: Result<Watcher, ConnectError>,
     code: ErrorCode,
     why: &str,
@@ -413,13 +413,19 @@ fn watch_refused(
     }
 }
 
-/// A host whose stores are a rig in front of the kit's store, and the rig.
-async fn rigged(store: &Client, every: Duration) -> anyhow::Result<(Host, Arc<Rig>)> {
+/// A rig in front of the kit's store, and a client of it to bind the block to.
+pub(super) fn rig(store: &Client) -> (Client, Arc<Rig>) {
     let rig = Arc::new(Rig::new(store));
     let binding = atoom_socket::in_process_with(
         Arc::clone(&rig).register(Router::new()),
         atoom_socket::InProcessConfig::new().with_default_deadline(Duration::from_secs(600)),
     );
+    (binding, rig)
+}
+
+/// A host whose stores are a rig in front of the kit's store, and the rig.
+async fn rigged(store: &Client, every: Duration) -> anyhow::Result<(Host, Arc<Rig>)> {
+    let (binding, rig) = self::rig(store);
     let h = Host::start_with(
         store,
         Setup {
@@ -448,10 +454,14 @@ struct Knobs {
     weak_lag: u64,
     /// The tail shows no row above this sequence until it is released (a replica that has not shown the last rows).
     hold_above: Option<u64>,
+    /// `Capabilities` says the driver serves no counter (record 0041).
+    no_counter: bool,
+    /// `Add` answers `unimplemented`, whatever `Capabilities` says.
+    add_unimplemented: bool,
 }
 
 /// An item service in front of the kit's store: it forwards every call, and misbehaves as it is told to.
-struct Rig {
+pub(super) struct Rig {
     inner: ItemServiceClient<Transport>,
     knobs: Arc<Mutex<Knobs>>,
 }
@@ -517,6 +527,16 @@ impl Rig {
     fn set_weak_lag(&self, lag: u64) {
         self.knobs().weak_lag = lag;
     }
+
+    /// `Capabilities` says the driver serves no counter.
+    pub(super) fn set_no_counter(&self) {
+        self.knobs().no_counter = true;
+    }
+
+    /// `Add` answers `unimplemented`.
+    pub(super) fn set_add_unimplemented(&self) {
+        self.knobs().add_unimplemented = true;
+    }
 }
 
 #[allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; the concrete type is fine
@@ -526,12 +546,15 @@ impl ItemService for Rig {
         _ctx: RequestContext,
         request: ServiceRequest<'_, CapabilitiesRequest>,
     ) -> ServiceResult<CapabilitiesResponse> {
-        Response::ok(
-            self.inner
-                .capabilities(request.to_owned_message())
-                .await?
-                .into_owned(),
-        )
+        let mut c = self
+            .inner
+            .capabilities(request.to_owned_message())
+            .await?
+            .into_owned();
+        if self.knobs().no_counter {
+            c.counter = false;
+        }
+        Response::ok(c)
     }
 
     async fn get(
@@ -589,6 +612,12 @@ impl ItemService for Rig {
         request: ServiceRequest<'_, AddRequest>,
     ) -> ServiceResult<AddResponse> {
         self.down()?;
+        if self.knobs().add_unimplemented {
+            return Err(ConnectError::new(
+                ErrorCode::Unimplemented,
+                "the driver serves no counter",
+            ));
+        }
         Response::ok(
             self.inner
                 .add(request.to_owned_message())

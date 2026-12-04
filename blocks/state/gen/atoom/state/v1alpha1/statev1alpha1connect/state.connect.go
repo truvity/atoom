@@ -52,6 +52,8 @@ const (
 	StateServiceGetSignedConfigProcedure = "/atoom.state.v1alpha1.StateService/GetSignedConfig"
 	// StateServiceDescribeProcedure is the fully-qualified name of the StateService's Describe RPC.
 	StateServiceDescribeProcedure = "/atoom.state.v1alpha1.StateService/Describe"
+	// StateServiceCountProcedure is the fully-qualified name of the StateService's Count RPC.
+	StateServiceCountProcedure = "/atoom.state.v1alpha1.StateService/Count"
 )
 
 // StateServiceClient is a client for the atoom.state.v1alpha1.StateService service.
@@ -62,6 +64,7 @@ type StateServiceClient interface {
 	Watch(context.Context, *connect.Request[v1alpha1.WatchRequest]) (*connect.ServerStreamForClient[v1alpha1.WatchResponse], error)
 	GetSignedConfig(context.Context, *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error)
 	Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error)
+	Count(context.Context, *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error)
 }
 
 // NewStateServiceClient constructs a client for the atoom.state.v1alpha1.StateService service. By
@@ -111,6 +114,12 @@ func NewStateServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(stateServiceMethods.ByName("Describe")),
 			connect.WithClientOptions(opts...),
 		),
+		count: connect.NewClient[v1alpha1.CountRequest, v1alpha1.CountResponse](
+			httpClient,
+			baseURL+StateServiceCountProcedure,
+			connect.WithSchema(stateServiceMethods.ByName("Count")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -122,6 +131,7 @@ type stateServiceClient struct {
 	watch           *connect.Client[v1alpha1.WatchRequest, v1alpha1.WatchResponse]
 	getSignedConfig *connect.Client[v1alpha1.GetSignedConfigRequest, v1alpha1.GetSignedConfigResponse]
 	describe        *connect.Client[v1alpha1.DescribeRequest, v1alpha1.DescribeResponse]
+	count           *connect.Client[v1alpha1.CountRequest, v1alpha1.CountResponse]
 }
 
 // Get calls atoom.state.v1alpha1.StateService.Get.
@@ -154,6 +164,11 @@ func (c *stateServiceClient) Describe(ctx context.Context, req *connect.Request[
 	return c.describe.CallUnary(ctx, req)
 }
 
+// Count calls atoom.state.v1alpha1.StateService.Count.
+func (c *stateServiceClient) Count(ctx context.Context, req *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error) {
+	return c.count.CallUnary(ctx, req)
+}
+
 // StateServiceHandler is an implementation of the atoom.state.v1alpha1.StateService service.
 type StateServiceHandler interface {
 	Get(context.Context, *connect.Request[v1alpha1.GetRequest]) (*connect.Response[v1alpha1.GetResponse], error)
@@ -162,6 +177,7 @@ type StateServiceHandler interface {
 	Watch(context.Context, *connect.Request[v1alpha1.WatchRequest], *connect.ServerStream[v1alpha1.WatchResponse]) error
 	GetSignedConfig(context.Context, *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error)
 	Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error)
+	Count(context.Context, *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error)
 }
 
 // NewStateServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -207,6 +223,12 @@ func NewStateServiceHandler(svc StateServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(stateServiceMethods.ByName("Describe")),
 		connect.WithHandlerOptions(opts...),
 	)
+	stateServiceCountHandler := connect.NewUnaryHandler(
+		StateServiceCountProcedure,
+		svc.Count,
+		connect.WithSchema(stateServiceMethods.ByName("Count")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/atoom.state.v1alpha1.StateService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case StateServiceGetProcedure:
@@ -221,6 +243,8 @@ func NewStateServiceHandler(svc StateServiceHandler, opts ...connect.HandlerOpti
 			stateServiceGetSignedConfigHandler.ServeHTTP(w, r)
 		case StateServiceDescribeProcedure:
 			stateServiceDescribeHandler.ServeHTTP(w, r)
+		case StateServiceCountProcedure:
+			stateServiceCountHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -252,4 +276,8 @@ func (UnimplementedStateServiceHandler) GetSignedConfig(context.Context, *connec
 
 func (UnimplementedStateServiceHandler) Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.state.v1alpha1.StateService.Describe is not implemented"))
+}
+
+func (UnimplementedStateServiceHandler) Count(context.Context, *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.state.v1alpha1.StateService.Count is not implemented"))
 }

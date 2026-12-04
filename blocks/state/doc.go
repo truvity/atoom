@@ -5,6 +5,6 @@
 // host). A Go consumer reaches it over a socket. The client binds a kind by its segment and its Protobuf message; the declaration of the
 // kind describes it. A call names no caller (the host learns it from the transport) and no scope (the instance's).
 //
-// The client has Get, List and the writes. It has no Watch: a Go consumer that follows a kind lists it again, and the list-watch loop
+// The client has Get, List, the writes and, for a counter kind, Count (record 0041). It has no Watch: a Go consumer that follows a kind lists it again, and the list-watch loop
 // is the Rust client's (atoom_blocks_state::client::watch).
 package state

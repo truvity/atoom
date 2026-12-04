@@ -19,6 +19,7 @@ service StateService {
   rpc Watch(WatchRequest) returns (stream WatchResponse);   // the changes of a kind from a resume point
   rpc GetSignedConfig(GetSignedConfigRequest) returns (GetSignedConfigResponse);  // the signed bytes of a config kind
   rpc Describe(DescribeRequest) returns (DescribeResponse); // the registry in force: its kinds and who declared each
+  rpc Count(CountRequest) returns (CountResponse);          // adds to a counter of a counter kind, up to a ceiling, in one conditional write
 }
 
 // Address names an item: the text form at a store driver is <scope>/<tenant | ->/<kind>/<id>, and the scope is the instance's, never a
@@ -39,6 +40,7 @@ message Item {
   bytes value = 3;
   google.protobuf.Timestamp expires_at = 4;                // set by the block when the kind has a TTL
   repeated atoom.common.v1alpha1.IndexEntry indexes = 5;   // the declared indexes, computed by the writer
+  int64 counter = 6;                                       // a counter kind: the counter, as Count left it (record 0041); 0 for any other kind
 }
 
 // Consistency is the read guarantee a Get or a List asks for. Left unset it differs: a Get is linearizable, a List is not
@@ -59,7 +61,7 @@ enum Layer {
   TENANT = 4;             // the tenant's items
 }
 
-// Verb is what a write operation does.
+// Verb is what a write operation does. A counter kind takes DELETE only; its counter changes through Count.
 enum Verb {
   VERB_UNSPECIFIED = 0;  // not set
   CREATE = 1;            // the item, only if the address is free
@@ -166,6 +168,24 @@ message WatchResponse {
   bool caught_up = 5;
 }
 
+// CountRequest adds delta to the counter of one item of a counter kind (record 0041), as one conditional write in the store: the sum
+// is at most ceiling, or nothing is written. An absent or expired item starts from 0. A counter only grows; there is no refund.
+message CountRequest {
+  Address address = 1;               // the item of a counter kind
+  int64 delta = 2;                   // what to add: 1 or more
+  int64 ceiling = 3;                 // the most the counter may hold after the add: 0 or more; a caller with no ceiling passes the largest value
+  // Optional: the lifetime of an item the call makes, within the kind's ttl_max; absent, the kind's default. A counter kind with no TTL
+  // takes none. An item that is live keeps its expiry, whatever a later call passes.
+  google.protobuf.Duration ttl = 4;
+  bytes authorization = 5;           // opaque to the block: the host's rules hook reads it, as for a write
+}
+
+// CountResponse is the counter after the add. A call refused at the ceiling (resource_exhausted, reason ceiling) carries no value.
+message CountResponse {
+  int64 counter = 1;   // the counter after the add
+  uint64 version = 2;  // the item's version after the add
+}
+
 // GetSignedConfigRequest asks for the signed document of one config kind.
 message GetSignedConfigRequest {
   string kind = 1;  // the kind's segment; a config kind the caller may read
@@ -207,10 +227,10 @@ message KindDeclaration {
   Class class = 3;                                // which storage class holds it
   Scope scope = 4;                                // whether an address of the kind names a tenant
   Treatment treatment = 5;                        // how the value is kept
-  google.protobuf.Duration ttl_default = 6;       // the lifetime of an item written with no TTL; a temp kind declares a TTL
+  google.protobuf.Duration ttl_default = 6;       // the lifetime of an item written with no TTL; a temp kind declares a TTL; a counter kind with one is kept in the temp store
   google.protobuf.Duration ttl_max = 7;           // the longest lifetime a writer may ask for; unset, the default is the maximum
-  repeated string indexes = 8;                    // the names of the declared indexes, each a part of an address
-  bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log
+  repeated string indexes = 8;                    // the names of the declared indexes, each a part of an address; none for a counter kind
+  bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log; never a counter kind
   bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
   PayloadForm payload = 11;                       // a config kind: the form of its signed document's payload
   // Retired by record 0032: a config kind declares its Protobuf message (message_descriptors, message), and a declaration that sets
@@ -231,6 +251,9 @@ enum Class {
   CLASS_SECRET = 2;       // values of a secret source, read only: the item <id> of a kind is the source name <segment>--<id> (record 0032)
   CLASS_DURABLE = 3;      // items of the durable store: a binding that declares strict durability
   CLASS_TEMP = 4;         // items of the temp store, each with a lifetime
+  // Counters (record 0041): items with no value, each a number that Count adds to; read by Get and List, removed by a DELETE. A kind
+  // with a TTL is kept in the temp store, one with none in the durable store. Never watchable, with no index.
+  CLASS_COUNTER = 5;
 }
 
 // Scope says whether an address of a kind names a tenant.

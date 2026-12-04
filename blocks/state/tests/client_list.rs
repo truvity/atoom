@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use atoom_blocks_state::atoom::state::v1alpha1::{
-    Address, Consistency, DescribeRequest, DescribeResponse, GetRequest, GetResponse,
-    GetSignedConfigRequest, GetSignedConfigResponse, Item as WireItem, ListRequest, ListResponse,
-    Provenance, StateService, StateServiceExt, Verb, WatchRequest, WatchResponse, WriteRequest,
-    WriteResponse,
+    Address, Consistency, CountRequest, CountResponse, DescribeRequest, DescribeResponse,
+    GetRequest, GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item as WireItem,
+    ListRequest, ListResponse, Provenance, StateService, StateServiceExt, Verb, WatchRequest,
+    WatchResponse, WriteRequest, WriteResponse,
 };
 use atoom_blocks_state::client::{Error, Kind, State, WriteOpts};
 use atoom_common::refusal::new as refusal;
@@ -164,6 +164,14 @@ impl StateService for Mem {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, DescribeRequest>,
     ) -> ServiceResult<DescribeResponse> {
+        Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
+    }
+
+    async fn count(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, CountRequest>,
+    ) -> ServiceResult<CountResponse> {
         Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
     }
 }

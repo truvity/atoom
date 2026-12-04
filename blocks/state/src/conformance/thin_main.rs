@@ -20,7 +20,8 @@ use super::config_secrets::{KitConfig, RATE_BYTES, SECRET};
 use super::list_watch::{id_of, kind_of, list, listing, watch_in};
 use super::{Case, run_case};
 use crate::atoom::state::v1alpha1::{
-    ChangeType, DescribeRequest, GetSignedConfigRequest, StateServiceClient, Verb as WireVerb,
+    ChangeType, CountRequest, DescribeRequest, GetSignedConfigRequest, StateServiceClient,
+    Verb as WireVerb,
 };
 use crate::files::RULE;
 
@@ -30,7 +31,8 @@ const CALLER: &str = "writer";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The kit's rules file for the caller `name` of the uid `uid`: every verb on `Note`; `get` and `create` on `Setting`, its own ids
-/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; and `Describe`. Nothing on any other kind.
+/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; `get`, `list` and `count` on the counter kind `Hits`; and
+/// `Describe`. Nothing on any other kind.
 fn rules(name: &str, uid: u32) -> serde_json::Value {
     serde_json::json!({
         "callers": [{"name": name, "uid": uid}],
@@ -40,6 +42,7 @@ fn rules(name: &str, uid: u32) -> serde_json::Value {
             {"caller": name, "kind": "Plan", "verbs": ["get", "list"]},
             {"caller": name, "kind": "Rate", "verbs": ["get"]},
             {"caller": name, "kind": "Token", "verbs": ["get"]},
+            {"caller": name, "kind": "Hits", "verbs": ["get", "list", "count"]},
             {"caller": name, "verbs": ["describe"]},
         ],
     })
@@ -50,6 +53,14 @@ fn write_undeclared(rig: &Rig) -> anyhow::Result<()> {
     let mut undeclared = rules(CALLER, rig.uid);
     undeclared["rules"][0]["kind"] = "Nope".into();
     write_json(&rig.path("undeclared.json"), &undeclared)
+}
+
+/// The kit's rules with a rule that writes a counter kind (record 0041), written as `counter-write.json`.
+fn write_counter_write(rig: &Rig) -> anyhow::Result<()> {
+    let mut bad = rules(CALLER, rig.uid);
+    ensure!(bad["rules"][5]["kind"] == "Hits", "the rule of Hits moved");
+    bad["rules"][5]["verbs"] = serde_json::json!(["get", "create"]);
+    write_json(&rig.path("counter-write.json"), &bad)
 }
 
 /// A thin main that runs: stopped and reaped when dropped.
@@ -267,6 +278,7 @@ pub async fn thin_main(binary: &Path, store: &Path) -> Vec<Case> {
         run_case("thin_main_verbs_and_versions", verbs(&served)).await,
         run_case("thin_main_deny_by_default", deny_by_default(&served)).await,
         run_case("thin_main_own_ids", own_ids(&served)).await,
+        run_case("thin_main_count", count(&served)).await,
         run_case("thin_main_watch_over_its_socket", Box::pin(watch(&served))).await,
         run_case(
             "thin_main_config_and_secrets",
@@ -360,6 +372,53 @@ async fn deny_by_default(s: &Served) -> anyhow::Result<()> {
         "",
     )
     .context("a verb with no rule")
+}
+
+/// The verb `count` of the rules file (record 0041): a counter kind the rules allow is counted and read over the socket; one they do
+/// not, and a verb they do not name on it, are refused with the rule `rules_file`.
+async fn count(s: &Served) -> anyhow::Result<()> {
+    let c = s.rpc();
+    let req = |a, delta| CountRequest {
+        address: a,
+        delta,
+        ceiling: 10,
+        ..CountRequest::default()
+    };
+    let r = c
+        .count(req(addr("t1", "hits", "a").into(), 4))
+        .await?
+        .into_owned();
+    ensure!(r.counter == 4, "count: {}", r.counter);
+    let got = get(&c, addr("t1", "hits", "a")).await?;
+    ensure!(
+        got.item.as_option().map(|i| i.counter) == Some(4),
+        "get shows no counter"
+    );
+    refused(
+        c.count(req(addr("t1", "hits", "a").into(), 7)).await,
+        ErrorCode::ResourceExhausted,
+        "ceiling",
+        "ceiling",
+    )?;
+    refused(
+        c.count(req(addr("", "total", "a").into(), 1)).await,
+        ErrorCode::PermissionDenied,
+        RULE,
+        "",
+    )
+    .context("a counter kind with no rule")?;
+    refused(
+        write(
+            &c,
+            vec![op(WireVerb::DELETE, addr("t1", "hits", "a"), b"", 0)],
+            "",
+        )
+        .await,
+        ErrorCode::PermissionDenied,
+        RULE,
+        "",
+    )
+    .context("a delete with no rule")
 }
 
 /// A rule with `own_ids` narrows the caller to the ids under its name.
@@ -482,6 +541,14 @@ async fn start_refusals(rig: &Rig) -> anyhow::Result<()> {
         code == 1,
         "a rule of a kind not declared: exit {code}; want 1"
     );
+    write_counter_write(rig)?;
+    let code = rig
+        .exit_code(&rig.serve_args("w", "counter-write.json", true))
+        .await?;
+    ensure!(
+        code == 1,
+        "a rule that writes a counter kind: exit {code}; want 1"
+    );
     let mut no_scope = rig.serve_args("m", "rules.json", true);
     let at = no_scope
         .iter()
@@ -491,7 +558,7 @@ async fn start_refusals(rig: &Rig) -> anyhow::Result<()> {
     let code = rig.exit_code(&no_scope).await?;
     ensure!(code == 2, "no --scope: exit {code}; want 2");
     ensure!(
-        !rig.path("l").exists() && !rig.path("n").exists(),
+        !rig.path("l").exists() && !rig.path("n").exists() && !rig.path("w").exists(),
         "a refused start made its socket"
     );
     Ok(())
@@ -523,6 +590,12 @@ async fn check(rig: &Rig) -> anyhow::Result<()> {
     ensure!(
         code == 3,
         "a rule of a kind not declared: exit {code}; want 3"
+    );
+    write_counter_write(rig)?;
+    let code = rig.exit_code(&args("counter-write.json", "docs")).await?;
+    ensure!(
+        code == 3,
+        "a rule that writes a counter kind: exit {code}; want 3"
     );
     std::fs::create_dir_all(rig.path("spoiled"))?;
     for segment in ["plan", "rate", "notice"] {
