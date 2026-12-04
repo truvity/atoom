@@ -543,6 +543,7 @@ func (c *capture) has(value string) bool {
 	return false
 }
 
+// A refused state directory is a *Problems error that names the state directory and not its path; the path is in the log (#68).
 func TestARefusedStateDirectoryIsAProblemsError(t *testing.T) {
 	base := shortDir(t)
 	state := filepath.Join(base, "state")
@@ -554,13 +555,28 @@ func TestARefusedStateDirectoryIsAProblemsError(t *testing.T) {
 	}
 	served := false
 	host := software.Host{Serve: func(context.Context, string, http.Handler) error { served = true; return nil }}
-	err := software.Run(context.Background(), software.Options{StateDir: state, Purposes: purpose.Reference()}, host)
+	mine := &logRecorder{}
+	err := software.Run(context.Background(), software.Options{StateDir: state, Purposes: purpose.Reference(), Logger: slog.New(mine)}, host)
 	var pe *software.Problems
-	if !errors.As(err, &pe) || !strings.Contains(err.Error(), state) || served {
+	if !errors.As(err, &pe) || !slices.Equal(pe.Problems, []string{"state directory: mode 0755, want 0700"}) || served {
 		t.Fatalf("0755 state directory: err=%v served=%v", err, served)
 	}
-	if err := software.Check(state, purpose.Reference()); !errors.As(err, &pe) {
+	if strings.Contains(err.Error(), state) {
+		t.Errorf("the error names the path: %v", err)
+	}
+	line := mine.line(t, "state refused")
+	wantLine(t, line, slog.LevelWarn, "path", "problem")
+	if line.attrs[0].Value.String() != state {
+		t.Errorf("the log line names %q, want the state directory %q", line.attrs[0].Value.String(), state)
+	}
+	theDefault := &logRecorder{}
+	asDefaultLogger(t, theDefault)
+	err = software.Check(state, purpose.Reference())
+	if !errors.As(err, &pe) || strings.Contains(err.Error(), state) {
 		t.Fatalf("Check of a 0755 state directory: %v", err)
+	}
+	if l := theDefault.line(t, "state refused"); l.attrs[0].Value.String() != state {
+		t.Errorf("the line of Check names %q, want the state directory %q", l.attrs[0].Value.String(), state)
 	}
 }
 
@@ -619,8 +635,11 @@ func TestTheKeyIDIsTheFingerprintOfThePublicKey(t *testing.T) {
 
 // Two hosts on one state directory (#68): the one that loses the race to make a key answers Ensure with the key that won, created false,
 // and not with an internal failure of the store; a key file of another kind placed by another writer is the refusal of the port for an
-// existing key of another algorithm (failed_precondition, algorithm).
+// existing key of another algorithm (failed_precondition, algorithm), and any other file that the start would refuse is already_exists,
+// reason taken: a lost race, which a host tells from a fault of the store. Neither answer names a path; the journal does.
 func TestEnsureAfterALostRaceAnswersTheKeyThatWon(t *testing.T) {
+	journal := &logRecorder{}
+	asDefaultLogger(t, journal)
 	r := start(t)
 	ensure(t, r.client, "audit-log", "ES256") // the store is open and made its directory
 	other, err := software.New(software.Options{StateDir: r.state, Purposes: purpose.Reference()})
@@ -659,4 +678,44 @@ func TestEnsureAfterALostRaceAnswersTheKeyThatWon(t *testing.T) {
 	}
 	_, err = r.client.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "pin-release", Algorithm: "ES384"}))
 	wantRefused(t, err, connect.CodeFailedPrecondition, "algorithm")
+
+	// a key of the right kind in a file that the start would refuse (mode 0644), placed by another writer: a lost race, not a fault
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if der, err = x509.MarshalPKCS8PrivateKey(p384); err != nil {
+		t.Fatal(err)
+	}
+	refused := filepath.Join(r.state, "ssh-host.p8")
+	if err := os.WriteFile(refused, der, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(refused, 0o644); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	_, err = r.client.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "ssh-host", Algorithm: "ES384"}))
+	wantRefused(t, err, connect.CodeAlreadyExists, "taken")
+	if field, _ := refusal.FieldPath(err); field != "purpose" {
+		t.Errorf("field path %q, want purpose", field)
+	}
+	if strings.Contains(err.Error(), r.state) {
+		t.Errorf("the answer names a path: %v", err)
+	}
+	named := false
+	for _, l := range journal.got() {
+		if l.msg == "store failed" {
+			t.Errorf("a lost race was journaled as a failure of the store: %v", l.attrs)
+		}
+		if l.msg == "key file of another writer refused" {
+			wantLine(t, l, slog.LevelWarn, "purpose", "path", "problem")
+			named = named || l.attrs[1].Value.String() == refused
+		}
+	}
+	if !named {
+		t.Errorf("no journal line names the file %s: %v", refused, journal.messages())
+	}
+	if after, err := os.ReadFile(refused); err != nil || !bytes.Equal(after, der) { //nolint:gosec // a path of the test's own directory
+		t.Errorf("the file of the other writer was replaced: %v", err)
+	}
 }

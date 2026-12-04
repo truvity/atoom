@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -56,8 +57,9 @@ func curveOf(algorithm string) elliptic.Curve {
 	return elliptic.P384()
 }
 
-// ProblemsError is a state directory or a key file that the driver refuses. Each problem names a path and what is
-// wrong with it, never a byte of a key.
+// ProblemsError is a state directory or a key file that the driver refuses. Each problem names what it is about, the state directory
+// or the key file of a purpose, and what is wrong with it: never a path and never a byte of a key. A host may show the problems to
+// people or send them on as they are; the paths are in the log, one line for each problem (#68).
 type ProblemsError struct{ Problems []string }
 
 func (e *ProblemsError) Error() string { return "state refused: " + strings.Join(e.Problems, "; ") }
@@ -68,29 +70,71 @@ var (
 	ErrAlgorithm = errors.New("keystore: the key has another algorithm")
 	ErrPeer      = errors.New("keystore: the peer public key is not a P-384 point")
 	ErrDigest    = errors.New("keystore: the digest has the wrong length for the algorithm")
+	// ErrLostRace is an Ensure that lost the race to place the key file of its purpose: another writer (a second process on the same
+	// state directory) placed it after Open, and the store cannot take that file. A file with a key of another kind is ErrAlgorithm
+	// as well; any other file that Open would refuse is ErrLostRace alone. A lost race to a file that Open accepts is no error.
+	ErrLostRace = errors.New("keystore: another writer placed the key file of the purpose first")
 )
+
+// problem is one thing that the driver refuses: the path, for the log, and the text without the path, for the error.
+type problem struct{ path, text string }
+
+// logTo is the logger of the store: the host's, or slog.Default() read now when the host gave none.
+func logTo(l *slog.Logger) *slog.Logger {
+	if l != nil {
+		return l
+	}
+	return slog.Default()
+}
+
+// withoutPath is err without the path that an *fs.PathError adds to it; errors.Is still sees the cause.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
+}
+
+// keyFile is the subject of a problem of the key file of a purpose.
+func keyFile(name string) string { return fmt.Sprintf("key file of purpose %q", name) }
 
 // Store is the set of keys of one state directory. It is safe for concurrent use by one process.
 type Store struct {
 	dir      string
 	purposes *purpose.Set
+	log      *slog.Logger // nil means slog.Default(), read at each line
 	mu       sync.Mutex
 	keys     map[string]crypto.Signer // an *ecdsa.PrivateKey or, for an RS256 purpose, an *rsa.PrivateKey
 }
 
 // Check verifies the state directory and the key files in it against the host's purposes, and returns the keys it read. It writes
-// nothing. The problems are paths with a reason; a directory or file that is not owned by this process's user, or that
-// is not mode 0700 (directory) or 0600 (file), is a problem, and so is a key file of a purpose the host did not declare, or whose key is
-// not of the algorithm the host declared.
-func Check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []string) {
-	var problems []string
+// nothing. A directory or file that is not owned by this process's user, or that is not mode 0700 (directory) or 0600 (file), is a
+// problem, and so is a key file of a purpose the host did not declare, or whose key is not of the algorithm the host declared. A
+// problem names the state directory or the purpose of a key file and never a path; each one is also a line of the log (log, or
+// slog.Default() when it is nil) with the path.
+func Check(dir string, purposes *purpose.Set, log *slog.Logger) (map[string]crypto.Signer, []string) {
+	keys, found := check(dir, purposes)
+	if len(found) == 0 {
+		return keys, nil
+	}
+	texts := make([]string, 0, len(found))
+	for _, p := range found {
+		logTo(log).Warn("state refused", "path", p.path, "problem", p.text)
+		texts = append(texts, p.text)
+	}
+	return nil, texts
+}
+
+func check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []problem) {
 	if p := checkDir(dir); p != "" {
-		return nil, []string{p}
+		return nil, []problem{{dir, "state directory: " + p}}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, []string{fmt.Sprintf("%s: cannot be listed", dir)}
+		return nil, []problem{{dir, "state directory: cannot be listed"}}
 	}
+	var problems []problem
 	keys := make(map[string]crypto.Signer)
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
@@ -99,17 +143,17 @@ func Check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []strin
 		case strings.HasPrefix(e.Name(), tempMark):
 			continue // a write that did not finish; Open removes it
 		case !isKey:
-			problems = append(problems, path+": not a key file")
+			problems = append(problems, problem{path, "a file in the state directory: not a key file"})
 			continue
 		}
 		decl, ok := purposes.Lookup(name)
 		if !ok {
-			problems = append(problems, path+": not the file of a declared purpose")
+			problems = append(problems, problem{path, "a key file in the state directory: not the file of a declared purpose"})
 			continue
 		}
 		k, p, _ := readKey(path, decl.Algorithm)
 		if p != "" {
-			problems = append(problems, p)
+			problems = append(problems, problem{path, keyFile(name) + ": " + p})
 			continue
 		}
 		keys[name] = k
@@ -121,17 +165,20 @@ func Check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []strin
 }
 
 // Open creates the state directory when it is absent (its parent must exist), removes the leftovers of an
-// unfinished write, and loads the keys. It refuses a directory or a file that Check refuses.
-func Open(dir string, purposes *purpose.Set) (*Store, error) {
+// unfinished write, and loads the keys. It refuses a directory or a file that Check refuses. The store writes its lines to log, or
+// to slog.Default() read at each line when log is nil. No error it returns names a path: the paths are in the log.
+func Open(dir string, purposes *purpose.Set, log *slog.Logger) (*Store, error) {
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		if err := os.Mkdir(dir, dirMode); err != nil {
-			return nil, fmt.Errorf("keystore: create %s: %w", dir, err)
+			logTo(log).Error("state directory cannot be created", "path", dir, "error", err.Error())
+			return nil, fmt.Errorf("keystore: the state directory cannot be created: %w", withoutPath(err))
 		}
 		if err := os.Chmod(dir, dirMode); err != nil { // the umask may have narrowed it
-			return nil, fmt.Errorf("keystore: chmod %s: %w", dir, err)
+			logTo(log).Error("state directory cannot be given its mode", "path", dir, "error", err.Error())
+			return nil, fmt.Errorf("keystore: the state directory cannot be given its mode: %w", withoutPath(err))
 		}
 	}
-	keys, problems := Check(dir, purposes)
+	keys, problems := Check(dir, purposes, log)
 	if len(problems) > 0 {
 		return nil, &ProblemsError{Problems: problems}
 	}
@@ -142,7 +189,7 @@ func Open(dir string, purposes *purpose.Set) (*Store, error) {
 			}
 		}
 	}
-	return &Store{dir: dir, purposes: purposes, keys: keys}, nil
+	return &Store{dir: dir, purposes: purposes, log: log, keys: keys}, nil
 }
 
 // Present returns the purposes that have a key, sorted.
@@ -162,8 +209,8 @@ func (s *Store) Present() []string {
 //
 // A key file that another writer placed after Open (a second process on the same state directory) makes the link of the new key fail.
 // That is a lost race and not a fault: the key exists now, so Ensure reads that file with the checks of Open and returns its key with
-// created false, as for a key it already held. A file there that Open would refuse is ErrAlgorithm when its key is of another kind than
-// the purpose's (the key is never replaced), and an error of the store otherwise.
+// created false, as for a key it already held. A file there that Open would refuse is ErrLostRace: with ErrAlgorithm as well when its
+// key is of another kind than the purpose's (the key is never replaced). The error names the purpose; the path is in the log.
 func (s *Store) Ensure(name, algorithm string) (spki []byte, created bool, err error) {
 	decl, ok := s.purposes.Lookup(name)
 	if !ok || algorithm != decl.Algorithm {
@@ -184,12 +231,16 @@ func (s *Store) Ensure(name, algorithm string) (spki []byte, created bool, err e
 			return nil, false, err
 		}
 		// Another writer made the key first: take its key, never replace it.
-		theirs, problem, wrongKind := readKey(filepath.Join(s.dir, name+fileExt), decl.Algorithm)
+		path := filepath.Join(s.dir, name+fileExt)
+		theirs, p, wrongKind := readKey(path, decl.Algorithm)
+		if p != "" {
+			logTo(s.log).Warn("key file of another writer refused", "purpose", name, "path", path, "problem", p)
+		}
 		switch {
 		case wrongKind:
-			return nil, false, fmt.Errorf("%w: %s", ErrAlgorithm, problem)
-		case problem != "":
-			return nil, false, fmt.Errorf("keystore: another writer placed the key file first, and it is refused: %s", problem)
+			return nil, false, fmt.Errorf("%w: %w: %s: %s", ErrLostRace, ErrAlgorithm, keyFile(name), p)
+		case p != "":
+			return nil, false, fmt.Errorf("%w: %s: %s", ErrLostRace, keyFile(name), p)
 		}
 		s.keys[name] = theirs
 		spki, err = marshalPublic(theirs)
@@ -363,64 +414,64 @@ func generate(algorithm string) (crypto.Signer, error) {
 	return ecdsa.GenerateKey(curveOf(algorithm), rand.Reader)
 }
 
-// checkDir returns the problem of the state directory, or "".
+// checkDir returns the problem of the state directory, without its path, or "".
 func checkDir(dir string) string {
 	fi, err := os.Lstat(dir)
 	switch {
 	case err != nil:
-		return dir + ": cannot be read"
+		return "cannot be read"
 	case !fi.IsDir():
-		return dir + ": not a directory"
+		return "not a directory"
 	case fi.Mode()&modeMask != dirMode:
-		return fmt.Sprintf("%s: mode %04o, want %04o", dir, uint32(fi.Mode()&modeMask), dirMode)
+		return fmt.Sprintf("mode %04o, want %04o", uint32(fi.Mode()&modeMask), dirMode)
 	case !ownedByMe(fi):
-		return dir + ": not owned by the user of this process"
+		return "not owned by the user of this process"
 	}
 	return ""
 }
 
-// readKey reads and parses one key file, after it checks the file. It returns the problem, or "", and whether the problem is a key of
-// another kind than the purpose's. A key of
+// readKey reads and parses one key file, after it checks the file. It returns the problem, without the path, or "", and whether the
+// problem is a key of another kind than the purpose's. A key of
 // another kind than the purpose's is refused, never replaced: a key that an earlier declaration made as a
 // P-384 key for a purpose that is now ES256 must be removed by the person, because a new key changes the verifier key of everything it
 // signed. The RS256 key must be RSA-2048 with the exponent 65537, the only RSA key the port knows.
 func readKey(path, algorithm string) (crypto.Signer, string, bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // a path in the state directory
 	if err != nil {
-		return nil, path + ": cannot be opened", false
+		return nil, "cannot be opened", false
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	switch {
 	case err != nil:
-		return nil, path + ": cannot be read", false
+		return nil, "cannot be read", false
 	case !fi.Mode().IsRegular():
-		return nil, path + ": not a regular file", false
+		return nil, "not a regular file", false
 	case fi.Mode()&modeMask != fileMode:
-		return nil, fmt.Sprintf("%s: mode %04o, want %04o", path, uint32(fi.Mode()&modeMask), fileMode), false
+		return nil, fmt.Sprintf("mode %04o, want %04o", uint32(fi.Mode()&modeMask), fileMode), false
 	case !ownedByMe(fi):
-		return nil, path + ": not owned by the user of this process", false
+		return nil, "not owned by the user of this process", false
 	}
 	der, err := io.ReadAll(io.LimitReader(f, maxKeyFile)) // a P-384 key is about 185 bytes, an RSA-2048 key about 1220
 	if err != nil {
-		return nil, path + ": cannot be read", false
+		return nil, "cannot be read", false
 	}
 	defer clear(der)
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	if err != nil {
-		return nil, path + ": not a PKCS#8 private key", false
+		return nil, "not a PKCS#8 private key", false
 	}
 	if algorithm == RS256 {
 		k, ok := parsed.(*rsa.PrivateKey)
 		if !ok || k.N.BitLen() != rsaBits || k.E != rsaExponent {
-			return nil, path + ": not an RSA-2048 key with the exponent 65537; the purpose needs one, and a key is never re-made in place", true
+			return nil, "not an RSA-2048 key with the exponent 65537; the purpose needs one, and a key is never re-made in place", true
 		}
 		return k, "", false
 	}
 	curve := curveOf(algorithm)
 	k, ok := parsed.(*ecdsa.PrivateKey)
 	if !ok || k.Curve != curve {
-		return nil, fmt.Sprintf("%s: not a %s key; the purpose needs one, and a key is never re-made in place", path, curve.Params().Name), true
+		return nil, fmt.Sprintf("not a %s key; the purpose needs one, and a key is never re-made in place", curve.Params().Name), true
 	}
 	return k, "", false
 }

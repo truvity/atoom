@@ -76,6 +76,7 @@ A refusal is a Connect error whose detail is `atoom.common.v1alpha1.Refusal`: a 
 | `digest` | `invalid_argument` | the digest has the wrong length for the algorithm |
 | `peer_public` | `invalid_argument` | the peer's key is not a point on P-384 |
 | `absent` | `not_found` | the purpose is known and the key has not been made |
+| `taken` | `already_exists` | `Ensure` lost the race to make the key to another writer, and the key that writer placed cannot be used (the software driver: a key file that its start would refuse); the key is not replaced, and the journal says why |
 | `locked` | `failed_precondition` | the store holds no PIN yet (a card before an administrator unlocked it) |
 | `busy`, `canceled` | `resource_exhausted`, `canceled` | a card is doing the RSA signatures it queues; the caller went while its signature waited |
 | `card`, `store` | `unavailable`, `failed_precondition`, `internal` | the card or the store failed; the journal says how, the answer does not |

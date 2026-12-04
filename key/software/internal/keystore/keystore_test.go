@@ -1,6 +1,7 @@
 package keystore_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,6 +11,8 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"errors"
+	"io/fs"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -48,7 +51,7 @@ func problems(t *testing.T, err error) []string {
 
 func TestEnsureSignVerifyAndPersist(t *testing.T) {
 	dir := stateDir(t)
-	s, err := keystore.Open(dir, refSet)
+	s, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +103,7 @@ func TestEnsureSignVerifyAndPersist(t *testing.T) {
 	}
 
 	// A new process reads the same key.
-	s2, err := keystore.Open(dir, refSet)
+	s2, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +118,7 @@ func TestEnsureSignVerifyAndPersist(t *testing.T) {
 
 func TestOpenCreatesTheDirectoryWith0700(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "new")
-	if _, err := keystore.Open(dir, refSet); err != nil {
+	if _, err := keystore.Open(dir, refSet, nil); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(dir)
@@ -130,15 +133,15 @@ func TestPermissionsAreRefused(t *testing.T) {
 		if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // the point of the test
 			t.Fatal(err)
 		}
-		_, err := keystore.Open(dir, refSet)
+		_, err := keystore.Open(dir, refSet, nil)
 		p := problems(t, err)
-		if len(p) != 1 || !strings.HasPrefix(p[0], dir+": mode 0755") {
+		if len(p) != 1 || p[0] != "state directory: mode 0755, want 0700" {
 			t.Fatalf("problems = %v", p)
 		}
 	})
 	t.Run("key file 0644", func(t *testing.T) {
 		dir := stateDir(t)
-		s, err := keystore.Open(dir, refSet)
+		s, err := keystore.Open(dir, refSet, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,9 +152,9 @@ func TestPermissionsAreRefused(t *testing.T) {
 		if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // the point of the test
 			t.Fatal(err)
 		}
-		_, err = keystore.Open(dir, refSet)
+		_, err = keystore.Open(dir, refSet, nil)
 		p := problems(t, err)
-		if len(p) != 1 || !strings.HasPrefix(p[0], path+": mode 0644") {
+		if len(p) != 1 || p[0] != `key file of purpose "token-signing": mode 0644, want 0600` {
 			t.Fatalf("problems = %v", p)
 		}
 	})
@@ -161,7 +164,7 @@ func TestPermissionsAreRefused(t *testing.T) {
 		if err := os.Symlink(dir, link); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := keystore.Open(link, refSet); err == nil {
+		if _, err := keystore.Open(link, refSet, nil); err == nil {
 			t.Fatal("a symlink was accepted")
 		}
 	})
@@ -174,7 +177,7 @@ func TestPermissionsAreRefused(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(dir, "token-signing.p8")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := keystore.Open(dir, refSet); err == nil {
+		if _, err := keystore.Open(dir, refSet, nil); err == nil {
 			t.Fatal("a symlink was accepted")
 		}
 	})
@@ -192,7 +195,7 @@ func TestBadContentIsRefusedWithoutShowingIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "nonsense.p8"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := keystore.Open(dir, refSet)
+	_, err := keystore.Open(dir, refSet, nil)
 	p := problems(t, err)
 	if len(p) != 3 {
 		t.Fatalf("problems = %v", p)
@@ -215,7 +218,7 @@ func TestAKeyOfAnotherCurveIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "token-signing.p8"), der, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keystore.Open(dir, refSet); err == nil {
+	if _, err := keystore.Open(dir, refSet, nil); err == nil {
 		t.Fatal("a P-256 key was accepted")
 	}
 }
@@ -223,7 +226,7 @@ func TestAKeyOfAnotherCurveIsRefused(t *testing.T) {
 // The audit-log key is P-256 and signs SHA-256 (ADR 0006, "Named exceptions"; D-25), the one exception to P-384.
 func TestAuditLogKeyIsP256AndSignsSHA256(t *testing.T) {
 	dir := stateDir(t)
-	s, err := keystore.Open(dir, refSet)
+	s, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +255,7 @@ func TestAuditLogKeyIsP256AndSignsSHA256(t *testing.T) {
 		t.Fatalf("Sign with a SHA-384 digest: %v", err)
 	}
 	// It persists as P-256 and every other purpose stays P-384.
-	again, err := keystore.Open(dir, refSet)
+	again, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,10 +288,10 @@ func TestAnOldP384AuditLogKeyIsRefused(t *testing.T) {
 	if err := os.WriteFile(path, der, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = keystore.Open(dir, refSet)
+	_, err = keystore.Open(dir, refSet, nil)
 	var pe *keystore.ProblemsError
-	if !errors.As(err, &pe) || len(pe.Problems) != 1 || !strings.Contains(pe.Problems[0], "audit-log.p8: not a P-256 key") {
-		t.Fatalf("want one problem that names audit-log.p8 and P-256, got %v", err)
+	if !errors.As(err, &pe) || len(pe.Problems) != 1 || !strings.HasPrefix(pe.Problems[0], `key file of purpose "audit-log": not a P-256 key`) {
+		t.Fatalf("want one problem that names the purpose audit-log and P-256, got %v", err)
 	}
 	got, rerr := os.ReadFile(path) //nolint:gosec // a path in the test directory
 	if rerr != nil || !slices.Equal(got, der) {
@@ -302,7 +305,7 @@ func TestLeftoverTemporaryFilesAreRemoved(t *testing.T) {
 	if err := os.WriteFile(tmp, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keystore.Open(dir, refSet); err != nil {
+	if _, err := keystore.Open(dir, refSet, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
@@ -311,7 +314,7 @@ func TestLeftoverTemporaryFilesAreRemoved(t *testing.T) {
 }
 
 func TestAlgorithmPerPurpose(t *testing.T) {
-	s, err := keystore.Open(stateDir(t), refSet)
+	s, err := keystore.Open(stateDir(t), refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +352,7 @@ func TestAlgorithmPerPurpose(t *testing.T) {
 // with PKCS#1 v1.5 and reads the same key after a restart.
 func TestTheRS256KeyIsRSA2048AndPersists(t *testing.T) {
 	dir := stateDir(t)
-	s, err := keystore.Open(dir, refSet)
+	s, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +386,7 @@ func TestTheRS256KeyIsRSA2048AndPersists(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("key file: %v, %v", fi, err)
 	}
-	s2, err := keystore.Open(dir, refSet)
+	s2, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatalf("a restart refused the key it wrote: %v", err)
 	}
@@ -444,7 +447,7 @@ func TestAKeyOfAnotherKindIsRefusedForThePurpose(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, c.file), der, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, err = keystore.Open(dir, refSet)
+			_, err = keystore.Open(dir, refSet, nil)
 			if c.want != (err == nil) {
 				t.Fatalf("Open = %v, accepted should be %v", err, c.want)
 			}
@@ -482,7 +485,7 @@ func rsaWithExponent(t *testing.T, exp int) *rsa.PrivateKey {
 // with the key that won, created false, and keeps it; the key it made is not placed.
 func TestEnsureAfterALostRaceReturnsTheKeyThatWon(t *testing.T) {
 	dir := stateDir(t)
-	s, err := keystore.Open(dir, refSet)
+	s, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +495,7 @@ func TestEnsureAfterALostRaceReturnsTheKeyThatWon(t *testing.T) {
 		t.Fatalf("Ensure with no other writer: created=%v err=%v", created, err)
 	}
 	// another writer on the same directory makes the key of another purpose first
-	other, err := keystore.Open(dir, refSet)
+	other, err := keystore.Open(dir, refSet, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,8 +538,9 @@ func TestEnsureAfterALostRaceReturnsTheKeyThatWon(t *testing.T) {
 	}
 }
 
-// A key file of another kind that another writer placed after Open is ErrAlgorithm (the key is never replaced), and one that Open would
-// refuse for another reason is an error of the store; neither is replaced, and neither is taken.
+// A key file of another kind that another writer placed after Open is ErrLostRace and ErrAlgorithm (the key is never replaced), and one
+// that Open would refuse for another reason is ErrLostRace alone; neither is replaced, and neither is taken. The error names the purpose
+// and no path; the log has the path (#68).
 func TestEnsureAfterALostRaceToAFileOpenWouldRefuse(t *testing.T) {
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -555,7 +559,8 @@ func TestEnsureAfterALostRaceToAFileOpenWouldRefuse(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := stateDir(t)
-			s, err := keystore.Open(dir, refSet)
+			var log bytes.Buffer
+			s, err := keystore.Open(dir, refSet, slog.New(slog.NewTextHandler(&log, nil)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -567,8 +572,14 @@ func TestEnsureAfterALostRaceToAFileOpenWouldRefuse(t *testing.T) {
 				t.Fatal(err)
 			}
 			spki, created, err := s.Ensure("token-signing", keystore.ES384)
-			if err == nil || spki != nil || created || errors.Is(err, keystore.ErrAlgorithm) != c.wantAlg {
-				t.Fatalf("Ensure: created=%v err=%v, want an error (ErrAlgorithm: %v)", created, err, c.wantAlg)
+			if err == nil || spki != nil || created || !errors.Is(err, keystore.ErrLostRace) || errors.Is(err, keystore.ErrAlgorithm) != c.wantAlg {
+				t.Fatalf("Ensure: created=%v err=%v, want ErrLostRace (and ErrAlgorithm: %v)", created, err, c.wantAlg)
+			}
+			if strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), `purpose "token-signing"`) {
+				t.Errorf("the error names a path or not the purpose: %v", err)
+			}
+			if !strings.Contains(log.String(), path) {
+				t.Errorf("the log does not name the path of the file: %s", log.String())
 			}
 			after, err := os.ReadFile(path) //nolint:gosec // a path of the test's own directory
 			if err != nil || !slices.Equal(after, der) {
@@ -578,5 +589,86 @@ func TestEnsureAfterALostRaceToAFileOpenWouldRefuse(t *testing.T) {
 				t.Errorf("the store took the refused key: %v", err)
 			}
 		})
+	}
+}
+
+// The problems of a refused state directory name the state directory or the purpose of a key file and never a path, so that a host may
+// show them or send them on as they are; each path is in the log, on the line of its problem (#68, Q94 C).
+func TestProblemsNameNoPathAndTheLogHasThePaths(t *testing.T) {
+	dir := stateDir(t)
+	s, err := keystore.Open(dir, refSet, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Ensure("token-signing", keystore.ES384); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(dir, "token-signing.p8")
+	if err := os.Chmod(bad, 0o644); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	stray, undeclared := filepath.Join(dir, "stray.txt"), filepath.Join(dir, "nonsense.p8")
+	for _, p := range []string{stray, undeclared} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var log bytes.Buffer
+	_, err = keystore.Open(dir, refSet, slog.New(slog.NewTextHandler(&log, nil)))
+	p := problems(t, err)
+	want := []string{
+		`key file of purpose "token-signing": mode 0644, want 0600`,
+		"a key file in the state directory: not the file of a declared purpose",
+		"a file in the state directory: not a key file",
+	}
+	for _, w := range want {
+		if !slices.Contains(p, w) {
+			t.Errorf("no problem %q in %q", w, p)
+		}
+	}
+	if len(p) != len(want) {
+		t.Errorf("problems = %q, want %d", p, len(want))
+	}
+	for _, text := range append(p, err.Error()) {
+		if strings.Contains(text, dir) || strings.Contains(text, "/") {
+			t.Errorf("a problem names a path: %q", text)
+		}
+	}
+	for _, path := range []string{bad, stray, undeclared} {
+		if !strings.Contains(log.String(), path) {
+			t.Errorf("the log does not name %s: %s", path, log.String())
+		}
+	}
+	if n := strings.Count(log.String(), "msg=\"state refused\""); n != len(want) {
+		t.Errorf("%d lines \"state refused\", want one for each problem: %s", n, log.String())
+	}
+
+	// the state directory itself
+	if err := os.Chmod(dir, 0o755); err != nil { //nolint:gosec // the point of the test
+		t.Fatal(err)
+	}
+	log.Reset()
+	_, p = keystore.Check(dir, refSet, slog.New(slog.NewTextHandler(&log, nil)))
+	if len(p) != 1 || p[0] != "state directory: mode 0755, want 0700" {
+		t.Errorf("problems of a 0755 directory = %q", p)
+	}
+	if !strings.Contains(log.String(), dir) {
+		t.Errorf("the log does not name the state directory: %s", log.String())
+	}
+}
+
+// A state directory that cannot be created is an error that names no path and keeps its cause; the path is in the log.
+func TestAStateDirectoryThatCannotBeMadeNamesNoPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "absent", "state")
+	var log bytes.Buffer
+	_, err := keystore.Open(dir, refSet, slog.New(slog.NewTextHandler(&log, nil)))
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Open under an absent parent: %v, want fs.ErrNotExist", err)
+	}
+	if strings.Contains(err.Error(), "/") {
+		t.Errorf("the error names a path: %v", err)
+	}
+	if !strings.Contains(log.String(), dir) {
+		t.Errorf("the log does not name the state directory: %s", log.String())
 	}
 }

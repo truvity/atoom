@@ -30,7 +30,9 @@ import (
 	"github.com/truvity/atoom/key/software/internal/keystore"
 )
 
-// Problems is a state directory or a key file that the driver refuses. Each problem is a path and a word, never a byte of a key.
+// Problems is a state directory or a key file that the driver refuses. Each problem names the state directory or the purpose of a key
+// file, and a word: never a path and never a byte of a key, so that a host may show it to people or send it on as it is. The paths are
+// in the log (Options.Logger), one line "state refused" for each problem, with the path and the problem.
 type Problems = keystore.ProblemsError
 
 // Options are what the driver needs.
@@ -56,13 +58,14 @@ type Host struct {
 	HandlerOptions []connect.HandlerOption
 }
 
-// New opens the state directory and returns the service. A refused state directory is a *Problems error.
+// New opens the state directory and returns the service. A refused state directory is a *Problems error. No error of New names a path:
+// the paths are in the log.
 func New(opts Options) (*Service, error) {
 	set, err := purpose.New(opts.Purposes)
 	if err != nil {
 		return nil, err
 	}
-	st, err := keystore.Open(opts.StateDir, set)
+	st, err := keystore.Open(opts.StateDir, set, opts.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -92,13 +95,13 @@ func Run(ctx context.Context, opts Options, host Host) error {
 }
 
 // Check verifies the state directory and the keys in it against the host's purposes. It reads, and writes nothing. A problem is a
-// *Problems error; purposes that are not a declaration are a *purpose.Error.
+// *Problems error, and a line of slog.Default() with its path; purposes that are not a declaration are a *purpose.Error.
 func Check(dir string, purposes []purpose.Declaration) error {
 	set, err := purpose.New(purposes)
 	if err != nil {
 		return err
 	}
-	if _, problems := keystore.Check(dir, set); len(problems) > 0 {
+	if _, problems := keystore.Check(dir, set, nil); len(problems) > 0 {
 		return &Problems{Problems: problems}
 	}
 	return nil
@@ -128,6 +131,7 @@ const (
 	reasonDigest    = "digest"
 	reasonPeer      = "peer_public"
 	reasonAbsent    = "absent"
+	reasonTaken     = "taken"
 	reasonStore     = "store"
 )
 
@@ -242,6 +246,10 @@ func (s *Service) failed(ctx context.Context, method string, err error) *connect
 		return s.refuse(ctx, method, connect.CodeInvalidArgument, reasonDigest, "digest")
 	case errors.Is(err, keystore.ErrPeer):
 		return s.refuse(ctx, method, connect.CodeInvalidArgument, reasonPeer, "peer_public")
+	case errors.Is(err, keystore.ErrLostRace):
+		// Another writer placed the key file of the purpose first, and its file cannot be used: the key exists and is not this
+		// store's to replace. The journal line of the store has the path and the problem.
+		return s.refuse(ctx, method, connect.CodeAlreadyExists, reasonTaken, "purpose")
 	}
 	s.log().Error("store failed", "method", method, "error", err.Error())
 	return refusal.New(connect.CodeInternal, reasonStore, "")
