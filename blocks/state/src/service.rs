@@ -14,7 +14,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use atoom_store::atoom::common::v1alpha1::IndexEntry as StoreIndexEntry;
 use atoom_store::atoom::store::v1alpha1::__buffa::oneof::condition::Expect;
 use atoom_store::atoom::store::v1alpha1::{
-    Condition, Delete, DriverItem, Durability, Put, QueryRequest, TransactRequest, TransactResponse,
+    AddRequest, Condition, Delete, DriverItem, Durability, Put, QueryRequest, TransactRequest,
+    TransactResponse,
 };
 use buffa_types::google::protobuf::Timestamp;
 use connectrpc::error::ErrorCode;
@@ -25,16 +26,16 @@ use connectrpc::{
 use crate::address::{self, valid_part};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
-    Address, ChangeType, Class, Consistency, Declaration, DescribeRequest, DescribeResponse,
-    GetRequest, GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item, ListRequest,
-    ListResponse, Scope, StateService, StateServiceExt, Treatment, Verb as WireVerb, WatchRequest,
-    WatchResponse, WriteRequest, WriteResponse,
+    Address, ChangeType, Class, Consistency, CountRequest, CountResponse, Declaration,
+    DescribeRequest, DescribeResponse, GetRequest, GetResponse, GetSignedConfigRequest,
+    GetSignedConfigResponse, Item, ListRequest, ListResponse, Scope, StateService, StateServiceExt,
+    Treatment, Verb as WireVerb, WatchRequest, WatchResponse, WriteRequest, WriteResponse,
 };
 use crate::config::{Config, ConfigBinding, ConfigError, Reloader, Snap};
 use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
 use crate::secret::{SecretError, Secrets, secret_name};
-use crate::store::{Binding, Store, StoreError};
+use crate::store::{AddError, Binding, Store, StoreError};
 use crate::watch::{self, LogWatch, Slots};
 
 /// A write batch holds at most this many operations.
@@ -195,6 +196,16 @@ pub enum StartError {
         /// What it declares: `lossy` or `none`.
         declared: &'static str,
     },
+    /// A counter kind is bound to a store driver that does not serve counters (the store port's `Add`, `Capabilities.counter`;
+    /// record 0041).
+    Counter {
+        /// The class of the binding that holds the kind: `durable` or `temp`.
+        class: &'static str,
+        /// The first counter kind of that binding.
+        kind: String,
+        /// The store as the driver names itself; empty for a driver that names none.
+        store: String,
+    },
     /// A store driver did not answer at the start.
     Store {
         /// The class of its binding.
@@ -216,6 +227,10 @@ impl fmt::Display for StartError {
             StartError::Durability { store, declared } => write!(
                 f,
                 "the durable class needs a strict store; the store {store:?} declares {declared}"
+            ),
+            StartError::Counter { class, kind, store } => write!(
+                f,
+                "the counter kind {kind:?} is kept by the {class} binding, whose store {store:?} does not serve counters"
             ),
             StartError::Store { class } => {
                 write!(f, "the store of the {class} class did not answer")
@@ -250,7 +265,8 @@ pub struct StateBlock {
 /// # Errors
 ///
 /// A [`StartError`]: a scope that is not a part, a declaration that is refused, a kind with no binding for its class, a durable
-/// binding that is not `strict`, a driver that does not answer, or config that does not load.
+/// binding that is not `strict`, a counter kind bound to a driver that does not serve counters, a driver that does not answer, or
+/// config that does not load.
 pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     if !valid_part(&o.scope) {
         return Err(StartError::Scope);
@@ -262,7 +278,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
         (Class::CLASS_CONFIG, "config", o.config.is_some()),
         (Class::CLASS_SECRET, "secret", o.secrets.is_some()),
     ] {
-        if let Some(k) = registry.kinds().iter().find(|k| k.class == class)
+        // A counter kind is held by the binding its TTL names (record 0041).
+        if let Some(k) = registry.kinds().iter().find(|k| k.store_class() == class)
             && !bound
         {
             return Err(StartError::Unbound {
@@ -272,6 +289,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
         }
     }
     let mut names = (None, None);
+    // What each store says of the counter call, with its name.
+    let mut counters: [Option<(bool, String)>; 2] = [None, None];
     let durable = match &o.durable {
         Some(b) => {
             let s = Store::new(b, "durable");
@@ -294,6 +313,7 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
                     },
                 });
             }
+            counters[0] = Some((d.counter, d.store.clone()));
             names.0 = Some(d.store);
             Some(s)
         }
@@ -306,11 +326,33 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
                 .declared()
                 .await
                 .map_err(|_| StartError::Store { class: "temp" })?;
+            counters[1] = Some((d.counter, d.store.clone()));
             names.1 = Some(d.store);
             Some(s)
         }
         None => None,
     };
+    // A counter kind needs a store that serves counters, each as one conditional write: the block never counts with a read and a
+    // compare-and-set (records 0028 and 0041).
+    for (i, class, name) in [
+        (0, Class::CLASS_DURABLE, "durable"),
+        (1, Class::CLASS_TEMP, "temp"),
+    ] {
+        if let Some(k) = registry
+            .kinds()
+            .iter()
+            .find(|k| k.class == Class::CLASS_COUNTER && k.store_class() == class)
+        {
+            let (serves, store) = counters[i].clone().unwrap_or_default();
+            if !serves {
+                return Err(StartError::Counter {
+                    class: name,
+                    kind: k.name.clone(),
+                    store,
+                });
+            }
+        }
+    }
     // Every config kind is loaded now: the block never serves a config kind without its document.
     let config = match &o.config {
         Some(b)
@@ -463,7 +505,8 @@ fn ttl_of(kind: &Kind, given: Option<Duration>) -> Result<Option<Duration>, ()> 
     } else {
         kind.ttl_max
     };
-    let temp = kind.class == Class::CLASS_TEMP;
+    // A counter kind with a TTL lives in the temp store, and takes a lifetime as a temp kind does (record 0041).
+    let temp = kind.store_class() == Class::CLASS_TEMP;
     if max.is_zero() {
         return if given.is_some() || temp {
             Err(())
@@ -494,6 +537,7 @@ pub(crate) fn wire_item(address: Address, item: &DriverItem) -> Item {
                 ..IndexEntry::default()
             })
             .collect(),
+        counter: item.counter,
         ..Item::default()
     }
 }
@@ -560,6 +604,7 @@ impl StateBlock {
         (self.clock)()
     }
 
+    /// The store of a storage class: the durable or the temp binding ([`Kind::store_class`] names a kind's).
     fn store(&self, class: Class) -> Res<&Store> {
         match class {
             Class::CLASS_DURABLE => self.durable.as_ref(),
@@ -694,11 +739,11 @@ impl StateBlock {
         };
         Self::own_id_check(allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
         let item = match t.kind.class {
-            Class::CLASS_DURABLE | Class::CLASS_TEMP => {
+            Class::CLASS_DURABLE | Class::CLASS_TEMP | Class::CLASS_COUNTER => {
                 let key = address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id);
                 let linearizable = req.consistency.as_known() != Some(Consistency::FOLLOWER);
                 let found = self
-                    .store(t.kind.class)
+                    .store(t.kind.store_class())
                     .map_err(blame)?
                     .get(key, linearizable)
                     .await
@@ -788,10 +833,23 @@ impl StateBlock {
             };
             if !matches!(t.kind.class, Class::CLASS_DURABLE | Class::CLASS_TEMP) {
                 // Config and secret kinds are read only.
-                return Err(blame(
-                    refuse(ErrorCode::PermissionDenied, "rule", ""),
-                    Some(verb),
-                ));
+                if t.kind.class != Class::CLASS_COUNTER {
+                    return Err(blame(
+                        refuse(ErrorCode::PermissionDenied, "rule", ""),
+                        Some(verb),
+                    ));
+                }
+                // A counter changes through Count only; a write removes it, and puts nothing (record 0041).
+                if verb != Verb::Delete {
+                    return Err(blame(
+                        refuse(
+                            ErrorCode::PermissionDenied,
+                            "rule",
+                            format!("operations[{i}].verb"),
+                        ),
+                        Some(verb),
+                    ));
+                }
             }
             let allow = self
                 .authorise(Call {
@@ -815,8 +873,10 @@ impl StateBlock {
             planned.push((i, op, t, verb, key, addr));
         }
         // One store takes the whole batch: all or none holds inside one store only.
-        let class = planned[0].2.kind.class;
-        if let Some((i, _, t, verb, _, _)) = planned.iter().find(|p| p.2.kind.class != class) {
+        let class = planned[0].2.kind.store_class();
+        if let Some((i, _, t, verb, _, _)) =
+            planned.iter().find(|p| p.2.kind.store_class() != class)
+        {
             let mut r = refuse(
                 ErrorCode::InvalidArgument,
                 "batch",
@@ -1099,7 +1159,7 @@ impl StateBlock {
         let inner = self.open_token(binding, &req.page_token).map_err(blame)?;
 
         match kind.class {
-            Class::CLASS_DURABLE | Class::CLASS_TEMP => {
+            Class::CLASS_DURABLE | Class::CLASS_TEMP | Class::CLASS_COUNTER => {
                 let prefix = address::prefix(&self.scope, &req.tenant, &kind.segment, &id_prefix);
                 // The first page's position is the one of the listing: it travels in the token, so that every page names the same
                 // resume point and a watch from it misses nothing the listing shows. The position is the pair of the epoch of the log
@@ -1124,7 +1184,7 @@ impl StateBlock {
                     ..QueryRequest::default()
                 };
                 let resp = self
-                    .store(kind.class)
+                    .store(kind.store_class())
                     .map_err(blame)?
                     .query(q)
                     .await
@@ -1272,7 +1332,7 @@ impl StateBlock {
             .watches
             .take(caller)
             .ok_or_else(|| blame(refuse(ErrorCode::ResourceExhausted, "watch_limit", "")))?;
-        let store = self.store(kind.class).map_err(blame)?.clone();
+        let store = self.store(kind.store_class()).map_err(blame)?.clone();
         let prefix = address::prefix(&self.scope, &req.tenant, &kind.segment, &id_prefix);
         // The head of the log and its epoch, read linearizably when the stream opens: a weaker read can lag a write that was
         // acknowledged before the call, and the stream says "caught up" up to this head (`watch.rs`), so a head that lagged would let
@@ -1340,6 +1400,86 @@ impl StateBlock {
                 }
             }
         })))
+    }
+
+    // ---- Count ----
+
+    /// Adds to the counter of an item of a counter kind (record 0041): the address, the rules hook with the request's authorization,
+    /// the shape, then one `Add` of the store that holds the kind. A sum past the ceiling is `resource_exhausted`/`ceiling`, and the
+    /// refusal carries no value of the counter.
+    async fn count_inner(&self, caller: &str, req: CountRequest) -> Res<CountResponse> {
+        let addr = req.address.as_option().cloned().unwrap_or_default();
+        let t = self.target("address", &addr)?;
+        let blame = |mut r: Refuse| {
+            r.kind = Some(t.kind.name.clone());
+            r.verb = Some(Verb::Count);
+            r
+        };
+        // Like a watch of a kind that is not watchable, a fact of the kind, judged before the rules.
+        if t.kind.class != Class::CLASS_COUNTER {
+            return Err(blame(refuse(
+                ErrorCode::InvalidArgument,
+                "address",
+                "address.kind",
+            )));
+        }
+        let allow = self
+            .authorise(Call {
+                caller,
+                verb: Verb::Count,
+                kind: Some(t.kind),
+                tenant: &t.tenant,
+                id: Some(&t.id),
+                authorization: &req.authorization,
+            })
+            .await?;
+        Self::own_id_check(allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
+        if req.delta < 1 {
+            return Err(blame(refuse(
+                ErrorCode::InvalidArgument,
+                "counter",
+                "delta",
+            )));
+        }
+        if req.ceiling < 0 {
+            return Err(blame(refuse(
+                ErrorCode::InvalidArgument,
+                "counter",
+                "ceiling",
+            )));
+        }
+        let bad_ttl = || blame(refuse(ErrorCode::InvalidArgument, "ttl", "ttl"));
+        let given = req
+            .ttl
+            .as_option()
+            .map(|d| duration_of(d).ok_or_else(bad_ttl))
+            .transpose()?;
+        let ttl = ttl_of(t.kind, given).map_err(|()| bad_ttl())?;
+        let expires = ttl.and_then(|d| self.now().checked_add(d));
+        let store = self.store(t.kind.store_class()).map_err(blame)?;
+        let added = store
+            .add(AddRequest {
+                key: address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id),
+                delta: req.delta,
+                ceiling: req.ceiling,
+                expires_at: expires.map(to_timestamp).into(),
+                ..AddRequest::default()
+            })
+            .await
+            .map_err(|e| {
+                blame(match e {
+                    AddError::Ceiling => refuse(ErrorCode::ResourceExhausted, "ceiling", "ceiling"),
+                    // `start` refuses a store that says it serves no counter; one that says it does and then answers so is refused
+                    // here, never counted with a read and a compare-and-set.
+                    AddError::Unimplemented => refuse(ErrorCode::Unimplemented, "counter", ""),
+                    AddError::Unavailable => engine_down(),
+                })
+            })?;
+        Ok(CountResponse {
+            counter: added.counter,
+            version: added.version,
+            ..CountResponse::default()
+        })
     }
 
     // ---- GetSignedConfig ----
@@ -1608,6 +1748,16 @@ impl StateService for StateBlock {
         let r = self.describe_inner(&who).await;
         self.answer(&who, r).await
     }
+
+    async fn count(
+        &self,
+        ctx: RequestContext,
+        request: ServiceRequest<'_, CountRequest>,
+    ) -> ServiceResult<CountResponse> {
+        let who = self.caller(&ctx).await?;
+        let r = self.count_inner(&who, request.to_owned_message()).await;
+        self.answer(&who, r).await
+    }
 }
 
 #[cfg(test)]
@@ -1667,6 +1817,22 @@ mod tests {
         let temp_default_only = kind(Class::CLASS_TEMP, 30, 0);
         assert_eq!(ttl_of(&temp_default_only, Some(S(30))), Ok(Some(S(30))));
         assert_eq!(ttl_of(&temp_default_only, Some(S(31))), Err(()));
+    }
+
+    // A counter kind takes a lifetime by its TTL (record 0041): with one, as a temp kind; with none, never.
+    #[test]
+    fn the_ttl_of_a_count() {
+        let durable = kind(Class::CLASS_COUNTER, 0, 0);
+        assert_eq!(ttl_of(&durable, None), Ok(None));
+        assert_eq!(ttl_of(&durable, Some(S(5))), Err(()));
+        let temp = kind(Class::CLASS_COUNTER, 60, 3600);
+        assert_eq!(ttl_of(&temp, None), Ok(Some(S(60))));
+        assert_eq!(ttl_of(&temp, Some(S(3600))), Ok(Some(S(3600))));
+        assert_eq!(ttl_of(&temp, Some(S(3601))), Err(()));
+        assert_eq!(ttl_of(&temp, Some(Duration::ZERO)), Err(()));
+        let max_only = kind(Class::CLASS_COUNTER, 0, 3600);
+        assert_eq!(ttl_of(&max_only, None), Err(()));
+        assert_eq!(ttl_of(&max_only, Some(S(10))), Ok(Some(S(10))));
     }
 
     #[test]

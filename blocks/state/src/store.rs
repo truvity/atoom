@@ -5,8 +5,9 @@ use std::future::Future;
 
 use atoom_socket::{Client, Transport};
 use atoom_store::atoom::store::v1alpha1::{
-    CapabilitiesRequest, DriverItem, Durability, ItemGetRequest, ItemServiceClient, QueryRequest,
-    QueryResponse, TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
+    AddRequest, AddResponse, CapabilitiesRequest, DriverItem, Durability, ItemGetRequest,
+    ItemServiceClient, QueryRequest, QueryResponse, TailLogRequest, TailLogResponse,
+    TransactRequest, TransactResponse,
 };
 use connectrpc::error::ErrorCode;
 
@@ -53,6 +54,17 @@ pub(crate) enum StoreError {
     SequenceExpired,
 }
 
+/// Why an `Add` gave no counter.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AddError {
+    /// The sum would pass the ceiling: nothing was written.
+    Ceiling,
+    /// The driver does not serve `Add` (record 0041): it answered `unimplemented`.
+    Unimplemented,
+    /// The driver is down, slow or answered something outside its contract.
+    Unavailable,
+}
+
 /// The rows of the change log as a task reads them from the driver: bounded, so a slow consumer stops the read and the driver's stream
 /// waits (flow control is the only buffer). The channel closing without an error is a driver that ended its stream.
 pub(crate) type LogRows = tokio::sync::mpsc::Receiver<Result<TailLogResponse, StoreError>>;
@@ -82,6 +94,9 @@ pub(crate) struct Declared {
     /// The engine behind the driver, as it names itself; empty for a driver that does not serve `Capabilities`.
     pub(crate) store: String,
     pub(crate) durability: Durability,
+    /// Whether the driver serves `Add`, each as one conditional write. A driver that does not serve `Capabilities` predates the
+    /// counter call, and is taken to serve none (record 0041).
+    pub(crate) counter: bool,
 }
 
 /// The store of one class.
@@ -133,11 +148,13 @@ impl Store {
                         .durability
                         .as_known()
                         .unwrap_or(Durability::DURABILITY_UNSPECIFIED),
+                    counter: c.counter,
                 })
             }
             Err(e) if e.code == ErrorCode::Unimplemented => Ok(Declared {
                 store: String::new(),
                 durability: Durability::DURABILITY_UNSPECIFIED,
+                counter: false,
             }),
             Err(e) => Err(self.down(&e)),
         }
@@ -183,6 +200,27 @@ impl Store {
                 ))
             }
             Err(e) => Err(self.down(&e)),
+        }
+    }
+
+    /// Adds to the counter of a key, in one conditional write of the driver.
+    pub(crate) async fn add(&self, request: AddRequest) -> Result<AddResponse, AddError> {
+        match self.client.add(request).await {
+            Ok(r) => Ok(r.into_owned()),
+            Err(e)
+                if e.code == ErrorCode::ResourceExhausted
+                    && atoom_common::refusal::reason(&e).as_deref() == Some("ceiling") =>
+            {
+                Err(AddError::Ceiling)
+            }
+            Err(e) if e.code == ErrorCode::Unimplemented => {
+                tracing::warn!(class = self.class, "the store driver does not serve Add");
+                Err(AddError::Unimplemented)
+            }
+            Err(e) => {
+                self.down(&e);
+                Err(AddError::Unavailable)
+            }
         }
     }
 

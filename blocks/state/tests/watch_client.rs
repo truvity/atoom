@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 
 use atoom_blocks_state::atoom::state::v1alpha1::Address;
 use atoom_blocks_state::atoom::state::v1alpha1::{
-    ChangeType, DescribeRequest, DescribeResponse, GetRequest, GetResponse, GetSignedConfigRequest,
-    GetSignedConfigResponse, Item as WireItem, ListRequest, ListResponse, Provenance, StateService,
-    StateServiceExt, WatchRequest, WatchResponse, WriteRequest, WriteResponse,
+    ChangeType, CountRequest, CountResponse, DescribeRequest, DescribeResponse, GetRequest,
+    GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item as WireItem, ListRequest,
+    ListResponse, Provenance, StateService, StateServiceExt, WatchRequest, WatchResponse,
+    WriteRequest, WriteResponse,
 };
 use atoom_blocks_state::client::{
     Backoff, Error, Event, Kind, ResumePoint, ResyncCause, State, Watch, WatchOpts,
@@ -266,6 +267,14 @@ impl StateService for Script {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, DescribeRequest>,
     ) -> ServiceResult<DescribeResponse> {
+        Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
+    }
+
+    async fn count(
+        &self,
+        _ctx: RequestContext,
+        _request: ServiceRequest<'_, CountRequest>,
+    ) -> ServiceResult<CountResponse> {
         Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
     }
 

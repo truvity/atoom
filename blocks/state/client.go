@@ -23,6 +23,9 @@ var (
 	ErrExists    = errors.New("state: already exists")              // already_exists: a Create found the address taken
 	ErrVersion   = errors.New("state: version has moved")           // aborted: an Update or Delete named an old version
 	ErrUnchanged = errors.New("state: unchanged since the version") // a Get with IfNoneMatch found the same version
+	// resource_exhausted with the reason ceiling: a Count would pass its ceiling, and nothing was added. The refusal carries no value
+	// of the counter.
+	ErrCeiling = errors.New("state: the count would pass its ceiling")
 )
 
 // MaxBatch is the most operations a write carries.
@@ -34,6 +37,7 @@ type Item[T proto.Message] struct {
 	Version    uint64
 	Value      T
 	ExpiresAt  time.Time // zero when the kind has no TTL
+	Counter    int64     // the counter of an item of a counter kind (record 0041); 0 for any other kind
 }
 
 // Client is the client of one kind.
@@ -80,6 +84,7 @@ func (c *Client[T]) decode(it *statev1alpha1.Item) (Item[T], error) {
 		ID:      it.GetAddress().GetId(),
 		Version: it.GetVersion(),
 		Value:   v,
+		Counter: it.GetCounter(),
 	}
 	if it.GetExpiresAt() != nil {
 		out.ExpiresAt = it.GetExpiresAt().AsTime()
@@ -100,6 +105,10 @@ func mapErr(op string, err error) error {
 		sentinel = ErrExists
 	case connect.CodeAborted:
 		sentinel = ErrVersion
+	case connect.CodeResourceExhausted:
+		if r, _ := refusal.Reason(err); r == "ceiling" {
+			sentinel = ErrCeiling
+		}
 	}
 	if sentinel != nil {
 		return fmt.Errorf("state %s: %w: %w", op, sentinel, err)
@@ -359,4 +368,37 @@ func (c *Client[T]) Delete(ctx context.Context, tenant, id string, ifVersion uin
 	var zero T
 	_, err := c.write(ctx, "delete", statev1alpha1.Verb_DELETE, tenant, id, zero, false, ifVersion, opts)
 	return err
+}
+
+// Counted is a counter after a Count.
+type Counted struct {
+	Counter int64  // the counter after the add
+	Version uint64 // the item's version after the add
+}
+
+// Count adds delta (1 or more) to the counter of an item of a counter kind, only if the sum is at most ceiling (0 or more; a caller
+// with no ceiling passes math.MaxInt64), in one conditional write of the store (record 0041). An absent or expired item starts from 0.
+// A sum past the ceiling is ErrCeiling, and nothing is added. WithAuthorization and WithTTL apply (a TTL sets the lifetime of an item
+// the call makes; a live item keeps its expiry); a counter kind declares no index, and WithIndex is refused before the call.
+func (c *Client[T]) Count(ctx context.Context, tenant, id string, delta, ceiling int64, opts ...WriteOption) (Counted, error) {
+	addr, err := c.address(tenant, id)
+	if err != nil {
+		return Counted{}, describe("count", err)
+	}
+	o := applyWriteOptions(opts)
+	if len(o.indexes) > 0 {
+		return Counted{}, describe("count", refusal.New(connect.CodeInvalidArgument, "index", "indexes"))
+	}
+	req := &statev1alpha1.CountRequest{Address: addr, Delta: delta, Ceiling: ceiling, Authorization: o.authorization}
+	if o.ttl != 0 {
+		if o.ttl < 0 {
+			return Counted{}, describe("count", refusal.New(connect.CodeInvalidArgument, "ttl", "ttl"))
+		}
+		req.Ttl = durationpb.New(o.ttl)
+	}
+	res, err := c.c.Count(ctx, connect.NewRequest(req))
+	if err != nil {
+		return Counted{}, mapErr("count", err)
+	}
+	return Counted{Counter: res.Msg.GetCounter(), Version: res.Msg.GetVersion()}, nil
 }

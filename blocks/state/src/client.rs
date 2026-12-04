@@ -3,8 +3,8 @@
 //! The client binds the kind; the declaration describes it. It names no caller (the host learns it from the transport) and no scope (the
 //! instance's).
 //!
-//! It has `get`, `list` and the writes, and [`watch`] follows a kind: the list-watch loop with its resume point, resyncs, reconnects and
-//! the confirmation that the stream is caught up.
+//! It has `get`, `list`, the writes and, for a counter kind, `count` (record 0041), and [`watch`] follows a kind: the list-watch loop
+//! with its resume point, resyncs, reconnects and the confirmation that the stream is caught up.
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
@@ -18,8 +18,8 @@ use connectrpc::error::ErrorCode;
 use crate::address::{invalid_id_part, valid_part};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
-    Address, Consistency, GetRequest, Item as WireItem, ListRequest, Operation, StateServiceClient,
-    Verb, WriteRequest,
+    Address, Consistency, CountRequest, GetRequest, Item as WireItem, ListRequest, Operation,
+    StateServiceClient, Verb, WriteRequest,
 };
 use crate::service::from_timestamp;
 
@@ -47,6 +47,8 @@ pub struct Item<K: Kind> {
     pub value: K::Value,
     /// When the item expires, for a kind with a TTL.
     pub expires_at: Option<SystemTime>,
+    /// The counter of an item of a counter kind (record 0041); 0 for any other kind.
+    pub counter: i64,
 }
 
 impl<K: Kind> fmt::Debug for Item<K>
@@ -60,6 +62,7 @@ where
             .field("version", &self.version)
             .field("value", &self.value)
             .field("expires_at", &self.expires_at)
+            .field("counter", &self.counter)
             .finish()
     }
 }
@@ -75,6 +78,25 @@ pub struct WriteOpts {
     pub indexes: Vec<(String, Vec<u8>)>,
 }
 
+/// What a `count` may carry.
+#[derive(Clone, Debug, Default)]
+pub struct CountOpts {
+    /// The host's authorization (`CountRequest.authorization`), passed as it is.
+    pub authorization: Vec<u8>,
+    /// The lifetime of an item the call makes, within the kind's maximum; without it the kind's default applies. A live item keeps
+    /// its expiry.
+    pub ttl: Option<Duration>,
+}
+
+/// A counter after a `count`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Counted {
+    /// The counter after the add.
+    pub counter: i64,
+    /// The item's version after the add.
+    pub version: u64,
+}
+
 /// Why a call did not give an item.
 #[derive(Debug)]
 pub enum Error {
@@ -84,6 +106,9 @@ pub enum Error {
     Exists,
     /// An update or delete named a version that is no longer current (`aborted`).
     Version,
+    /// A count would pass its ceiling (`resource_exhausted`, reason `ceiling`): nothing was added. The refusal carries no value of the
+    /// counter.
+    Ceiling,
     /// A get with `if_none_match` found the item still at that version.
     Unchanged,
     /// The address is not well formed; the string is a field path, never the value.
@@ -108,6 +133,7 @@ impl fmt::Display for Error {
             Error::NotFound => write!(f, "not found"),
             Error::Exists => write!(f, "already exists"),
             Error::Version => write!(f, "version moved"),
+            Error::Ceiling => write!(f, "the count would pass its ceiling"),
             Error::Unchanged => write!(f, "unchanged since the version"),
             Error::Address(p) => write!(f, "address: {p}"),
             Error::Decode => write!(f, "the stored value is not the kind's message"),
@@ -128,6 +154,11 @@ impl From<ConnectError> for Error {
             ErrorCode::NotFound => Error::NotFound,
             ErrorCode::AlreadyExists => Error::Exists,
             ErrorCode::Aborted => Error::Version,
+            ErrorCode::ResourceExhausted
+                if atoom_common::refusal::reason(&e).as_deref() == Some("ceiling") =>
+            {
+                Error::Ceiling
+            }
             _ => {
                 let reason = atoom_common::refusal::reason(&e);
                 Error::Rpc(e, reason)
@@ -212,6 +243,7 @@ impl<K: Kind> State<K> {
             version: w.version,
             value,
             expires_at: w.expires_at.as_option().and_then(from_timestamp),
+            counter: w.counter,
         })
     }
 
@@ -354,6 +386,18 @@ impl<K: Kind> State<K> {
         })
     }
 
+    /// A TTL as the wire's duration.
+    fn wire_ttl(ttl: Option<Duration>) -> Result<Option<PbDuration>, Error> {
+        ttl.map(|d| {
+            Ok(PbDuration {
+                seconds: i64::try_from(d.as_secs()).map_err(|_| Error::Address("ttl".into()))?,
+                nanos: i32::try_from(d.subsec_nanos()).unwrap_or(0),
+                ..PbDuration::default()
+            })
+        })
+        .transpose()
+    }
+
     fn operation(
         verb: Verb,
         tenant: &str,
@@ -362,14 +406,7 @@ impl<K: Kind> State<K> {
         if_version: u64,
         opts: &WriteOpts,
     ) -> Result<Operation, Error> {
-        let ttl = match opts.ttl {
-            None => None,
-            Some(d) => Some(PbDuration {
-                seconds: i64::try_from(d.as_secs()).map_err(|_| Error::Address("ttl".into()))?,
-                nanos: i32::try_from(d.subsec_nanos()).unwrap_or(0),
-                ..PbDuration::default()
-            }),
-        };
+        let ttl = Self::wire_ttl(opts.ttl)?;
         Ok(Operation {
             verb: verb.into(),
             address: Self::address(tenant, id)?.into(),
@@ -480,5 +517,35 @@ impl<K: Kind> State<K> {
     ) -> Result<(), Error> {
         let op = Self::operation(Verb::DELETE, tenant, id, None, if_version, opts)?;
         self.write_one(op, opts).await.map(|_| ())
+    }
+
+    /// Adds `delta` (1 or more) to the counter of an item of a counter kind, only if the sum is at most `ceiling` (0 or more; a caller
+    /// with no ceiling passes `i64::MAX`), in one conditional write of the store (record 0041). An absent or expired item starts from
+    /// 0. A sum past the ceiling is [`Error::Ceiling`], and nothing is added.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Ceiling`], [`Error::Address`], or the block's refusal.
+    pub async fn count(
+        &self,
+        tenant: &str,
+        id: &str,
+        delta: i64,
+        ceiling: i64,
+        opts: &CountOpts,
+    ) -> Result<Counted, Error> {
+        let req = CountRequest {
+            address: Self::address(tenant, id)?.into(),
+            delta,
+            ceiling,
+            ttl: Self::wire_ttl(opts.ttl)?.into(),
+            authorization: opts.authorization.clone(),
+            ..CountRequest::default()
+        };
+        let resp = self.client.count(req).await?.into_owned();
+        Ok(Counted {
+            counter: resp.counter,
+            version: resp.version,
+        })
     }
 }

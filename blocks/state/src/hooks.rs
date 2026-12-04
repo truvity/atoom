@@ -17,8 +17,10 @@ use futures::future::BoxFuture;
 
 use crate::registry::Kind;
 
-/// What a call does, as the rules hook sees it. A write names the verb of each operation.
+/// What a call does, as the rules hook sees it. A write names the verb of each operation. A verb may be added (as `Count` was, record
+/// 0041), so a host matches it with a wildcard arm that refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Verb {
     /// `Get`, and `GetSignedConfig` (which reads the whole document of a config kind, with no id).
     Get,
@@ -36,10 +38,12 @@ pub enum Verb {
     Watch,
     /// `Describe`: no kind.
     Describe,
+    /// `Count`: an add to the counter of an item of a counter kind (record 0041).
+    Count,
 }
 
 impl Verb {
-    /// The verb as a word: `get`, `list`, `create`, `update`, `delete`, `apply`, `watch`, `describe`.
+    /// The verb as a word: `get`, `list`, `create`, `update`, `delete`, `apply`, `watch`, `describe`, `count`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -51,15 +55,16 @@ impl Verb {
             Verb::Apply => "apply",
             Verb::Watch => "watch",
             Verb::Describe => "describe",
+            Verb::Count => "count",
         }
     }
 
-    /// Whether the verb changes data.
+    /// Whether the verb changes data: the operations of a write, and `Count`.
     #[must_use]
     pub fn writes(self) -> bool {
         matches!(
             self,
-            Verb::Create | Verb::Update | Verb::Delete | Verb::Apply
+            Verb::Create | Verb::Update | Verb::Delete | Verb::Apply | Verb::Count
         )
     }
 }
@@ -78,7 +83,8 @@ pub struct Call<'a> {
     pub tenant: &'a str,
     /// The id of the address; None for a call that names none (`List`, `Watch`, `GetSignedConfig`, `Describe`).
     pub id: Option<&'a str>,
-    /// `WriteRequest.authorization`, as the caller sent it; empty for every call but a write. The block never reads it.
+    /// `WriteRequest.authorization` or `CountRequest.authorization`, as the caller sent it; empty for every other call. The block never
+    /// reads it.
     pub authorization: &'a [u8],
 }
 
@@ -211,7 +217,8 @@ pub enum Event {
         /// The Connect code.
         code: ErrorCode,
         /// The reason: the block's (`address`, `batch`, `ttl`, `index`, `schema`, `version`, `taken`, `absent`, `engine`,
-        /// `resume_point_expired`, `watch_limit`, and `rule` for a call the block refuses itself) or the rule the host's hook named. A
+        /// `resume_point_expired`, `watch_limit`, `counter`, `ceiling`, and `rule` for a call the block refuses itself) or the rule the
+        /// host's hook named. A
         /// watch stream that ends in an error is heard too, after its call returned.
         reason: String,
     },

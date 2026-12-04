@@ -65,10 +65,11 @@ func TestTheVectorsOfTheAddressEncoding(t *testing.T) {
 // fake is a block over a map, with the refusals of the real one for the cases the client meets.
 type fake struct {
 	statev1alpha1connect.UnimplementedStateServiceHandler
-	mu    sync.Mutex
-	items map[string]*statev1alpha1.Item
-	last  *statev1alpha1.WriteRequest
-	lists []*statev1alpha1.ListRequest
+	mu     sync.Mutex
+	items  map[string]*statev1alpha1.Item
+	last   *statev1alpha1.WriteRequest
+	lists  []*statev1alpha1.ListRequest
+	counts []*statev1alpha1.CountRequest
 }
 
 func key(a *statev1alpha1.Address) string { return a.GetTenant() + "/" + a.GetKind() + "/" + a.GetId() }
@@ -121,6 +122,20 @@ func (f *fake) Write(_ context.Context, r *connect.Request[statev1alpha1.WriteRe
 	}
 	f.items = next
 	return connect.NewResponse(&statev1alpha1.WriteResponse{Items: out}), nil
+}
+
+func (f *fake) Count(_ context.Context, r *connect.Request[statev1alpha1.CountRequest]) (*connect.Response[statev1alpha1.CountResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counts = append(f.counts, r.Msg)
+	k := key(r.Msg.GetAddress())
+	cur := f.items[k]
+	if cur.GetCounter()+r.Msg.GetDelta() > r.Msg.GetCeiling() {
+		return nil, refusal.New(connect.CodeResourceExhausted, "ceiling", "ceiling")
+	}
+	it := &statev1alpha1.Item{Address: r.Msg.GetAddress(), Version: cur.GetVersion() + 1, Counter: cur.GetCounter() + r.Msg.GetDelta()}
+	f.items[k] = it
+	return connect.NewResponse(&statev1alpha1.CountResponse{Counter: it.GetCounter(), Version: it.GetVersion()}), nil
 }
 
 func (f *fake) List(_ context.Context, r *connect.Request[statev1alpha1.ListRequest]) (*connect.Response[statev1alpha1.ListResponse], error) {
@@ -361,5 +376,48 @@ func TestAnEitherKindIsUsedWithAndWithoutATenant(t *testing.T) {
 		if got := f.lists[len(f.lists)-1].GetTenant(); got != tenant {
 			t.Fatalf("the wire tenant of a List = %q, want %q", got, tenant)
 		}
+	}
+}
+
+// Count adds to a counter, sends the authorization and the TTL, reads the counter back on Get and List, and maps the refusal at the
+// ceiling to ErrCeiling (record 0041).
+func TestTheClientCountsAndReadsTheCounter(t *testing.T) {
+	ctx := context.Background()
+	c, f := newClient(t)
+	got, err := c.Count(ctx, "acme", "hits/a", 3, 5, state.WithAuthorization([]byte("auth")), state.WithTTL(time.Minute))
+	if err != nil || got != (state.Counted{Counter: 3, Version: 1}) {
+		t.Fatalf("count: %+v %v", got, err)
+	}
+	sent := f.counts[0]
+	if string(sent.GetAuthorization()) != "auth" || sent.GetTtl().AsDuration() != time.Minute || sent.GetAddress().GetKind() != "setting" || sent.GetDelta() != 3 || sent.GetCeiling() != 5 {
+		t.Errorf("the count sent: %v", sent)
+	}
+	if got, err = c.Count(ctx, "acme", "hits/a", 2, 5); err != nil || got.Counter != 5 {
+		t.Fatalf("count to the ceiling: %+v %v", got, err)
+	}
+	if _, err := c.Count(ctx, "acme", "hits/a", 1, 5); !errors.Is(err, state.ErrCeiling) {
+		t.Errorf("a count past the ceiling: %v", err)
+	}
+	item, err := c.Get(ctx, "acme", "hits/a")
+	if err != nil || item.Counter != 5 || item.Version != 2 {
+		t.Fatalf("get: %+v %v", item, err)
+	}
+	items, _, err := c.List(ctx, "acme")
+	if err != nil || len(items) != 1 || items[0].Counter != 5 {
+		t.Fatalf("list: %+v %v", items, err)
+	}
+	n := len(f.counts)
+	for _, bad := range []func() error{
+		func() error { _, err := c.Count(ctx, "Acme", "x", 1, 5); return err },
+		func() error { _, err := c.Count(ctx, "acme", "a//b", 1, 5); return err },
+		func() error { _, err := c.Count(ctx, "acme", "x", 1, 5, state.WithIndex("i", nil)); return err },
+		func() error { _, err := c.Count(ctx, "acme", "x", 1, 5, state.WithTTL(-time.Second)); return err },
+	} {
+		if bad() == nil {
+			t.Error("a bad count was sent")
+		}
+	}
+	if len(f.counts) != n {
+		t.Error("a bad count reached the block")
 	}
 }

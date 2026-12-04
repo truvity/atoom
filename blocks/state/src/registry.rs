@@ -4,8 +4,9 @@
 //!
 //! What the registry holds is what the block itself needs: the kind's name and segment, its storage class, its scope, its treatment, its
 //! TTL, its index names, whether it may be watched or is self-scoped, and for a config kind the form of its payload and, optionally, the
-//! Protobuf message of its items with the message's protovalidate rules (record 0032). Who may read or write a kind is each host's rules
-//! hook ([`crate::hooks::Rules`]), not the registry.
+//! Protobuf message of its items with the message's protovalidate rules (record 0032). A counter kind (record 0041) is kept in the temp
+//! store when it has a TTL and in the durable store when it has none ([`Kind::store_class`]); it is never watchable, declares no index
+//! and is not sealed. Who may read or write a kind is each host's rules hook ([`crate::hooks::Rules`]), not the registry.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -60,6 +61,19 @@ impl Kind {
     #[must_use]
     pub fn declaration(&self) -> &KindDeclaration {
         &self.declared
+    }
+
+    /// The storage class whose binding holds the kind's items: a counter kind's is the temp class when it declares a TTL and the
+    /// durable class when it declares none (record 0041); every other kind's is its own class.
+    #[must_use]
+    pub fn store_class(&self) -> Class {
+        match self.class {
+            Class::CLASS_COUNTER if self.ttl_default.is_zero() && self.ttl_max.is_zero() => {
+                Class::CLASS_DURABLE
+            }
+            Class::CLASS_COUNTER => Class::CLASS_TEMP,
+            c => c,
+        }
     }
 
     /// The full name of the Protobuf message of a config kind's items, when it declares one (record 0032).
@@ -185,7 +199,7 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
         Some(c) if c != Class::CLASS_UNSPECIFIED => c,
         _ => {
             return Err(bad(
-                "the class is not one of config, secret, durable or temp",
+                "the class is not one of config, secret, durable, temp or counter",
             ));
         }
     };
@@ -203,9 +217,12 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
     };
     let ttl_default = ttl(k.ttl_default.as_option(), "ttl_default")?;
     let ttl_max = ttl(k.ttl_max.as_option(), "ttl_max")?;
-    let items = matches!(class, Class::CLASS_DURABLE | Class::CLASS_TEMP);
+    let items = matches!(
+        class,
+        Class::CLASS_DURABLE | Class::CLASS_TEMP | Class::CLASS_COUNTER
+    );
     if !items && (!ttl_default.is_zero() || !ttl_max.is_zero()) {
-        return Err(bad("only a durable or temp kind has a TTL"));
+        return Err(bad("only a durable, temp or counter kind has a TTL"));
     }
     if class == Class::CLASS_TEMP && ttl_default.is_zero() && ttl_max.is_zero() {
         return Err(bad("a temp kind declares a TTL"));
@@ -248,6 +265,18 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
     }
     if class == Class::CLASS_SECRET && (k.watchable || k.self_scoped) {
         return Err(bad("a secret kind is neither watchable nor self-scoped"));
+    }
+    // A counter changes through Count, which writes no change-log row, and its items have no value to index or to seal (record 0041).
+    if class == Class::CLASS_COUNTER {
+        if k.watchable {
+            return Err(bad("a counter kind is not watchable"));
+        }
+        if !k.indexes.is_empty() {
+            return Err(bad("a counter kind declares no index"));
+        }
+        if treatment == Treatment::TREATMENT_SEALED {
+            return Err(bad("a counter kind has no value to seal"));
+        }
     }
     let typed = match (k.message.is_empty(), k.message_descriptors.is_empty()) {
         (true, true) => None,
@@ -595,6 +624,61 @@ mod tests {
             "a config kind with a TTL"
         );
         assert!(Registry::merge(&[decl("one", vec![base])]).is_ok());
+    }
+
+    #[test]
+    fn a_counter_kind_is_kept_by_its_ttl_and_is_never_watched_indexed_or_sealed() {
+        let durable = kind("Total", "total", Class::CLASS_COUNTER);
+        let mut temp = kind("Hits", "hits", Class::CLASS_COUNTER);
+        temp.ttl_default = PbDuration {
+            seconds: 60,
+            ..PbDuration::default()
+        }
+        .into();
+        let mut max_only = kind("Burst", "burst", Class::CLASS_COUNTER);
+        max_only.ttl_max = PbDuration {
+            seconds: 60,
+            ..PbDuration::default()
+        }
+        .into();
+        let r =
+            Registry::merge(&[decl("one", vec![durable.clone(), temp, max_only])]).expect("merge");
+        let class = |s: &str| r.by_segment(s).map(Kind::store_class);
+        assert_eq!(class("total"), Some(Class::CLASS_DURABLE));
+        assert_eq!(class("hits"), Some(Class::CLASS_TEMP));
+        assert_eq!(class("burst"), Some(Class::CLASS_TEMP));
+        assert_eq!(
+            r.by_segment("total").map(|k| k.class),
+            Some(Class::CLASS_COUNTER)
+        );
+        let cases: Vec<(&str, Change)> = vec![
+            ("a watchable counter", Box::new(|k| k.watchable = true)),
+            (
+                "a counter with an index",
+                Box::new(|k| k.indexes = vec!["by-owner".into()]),
+            ),
+            (
+                "a sealed counter",
+                Box::new(|k| k.treatment = Treatment::TREATMENT_SEALED.into()),
+            ),
+            (
+                "a counter with a payload form",
+                Box::new(|k| k.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into()),
+            ),
+        ];
+        for (what, change) in cases {
+            let mut k = durable.clone();
+            change(&mut k);
+            assert!(
+                Registry::merge(&[decl("one", vec![k])]).is_err(),
+                "{what} was accepted"
+            );
+        }
+        let mut hashed = durable;
+        hashed.treatment = Treatment::TREATMENT_HASHED.into();
+        hashed.self_scoped = true;
+        hashed.scope = Scope::SCOPE_EITHER.into();
+        assert!(Registry::merge(&[decl("one", vec![hashed])]).is_ok());
     }
 
     /// The descriptor set of the kit's typed config kind (`blocks/state/testdata/kit`).

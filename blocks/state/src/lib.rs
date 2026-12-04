@@ -15,7 +15,8 @@
 //! The first three slices of the block are built: `Get`, `Write` and `Describe`, then `List` and `Watch`, over the store port; then the
 //! signed config and the secrets over the source port ([`config`], [`secret`]; record 0032): the documents verified with
 //! `atoom-signed`, their items typed and validated by each kind's Protobuf message, `GetSignedConfig`, and secrets read by the name
-//! derived from their kind and id.
+//! derived from their kind and id. Then the counters (record 0041): a counter kind kept in the temp or the durable store by its TTL, and
+//! `Count`, one conditional `Add` of the store per call.
 
 #[allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 mod generated {
