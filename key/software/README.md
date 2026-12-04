@@ -19,7 +19,7 @@ A software key can be read by anyone who can read its volume. That is the accept
 svc, err := software.New(software.Options{StateDir: "/var/lib/keys", Purposes: []purpose.Declaration{
 	{Name: "client-assertion", Algorithm: purpose.ES256, Operations: []purpose.Operation{purpose.Sign}},
 }})
-if err != nil { /* a *software.Problems error names the paths that the driver refuses */ }
+if err != nil { /* a *software.Problems error names what the driver refuses (the state directory, the key file of a purpose), never a path; the log has the paths */ }
 mux := http.NewServeMux()
 mux.Handle(svc.Handler()) // or mount it on an in-memory transport
 client := keyv1alpha1connect.NewKeyStoreServiceClient(httpClient, baseURL)

@@ -27,21 +27,21 @@ A key is generated in memory with the system's random source and written straigh
 |---|---|
 | Directory | Mode 0700, owned by the user of the driver's process. The driver creates it when it is absent (its parent must exist). |
 | Key file | `<name of the purpose>.p8` (a declared name is 1 to 64 characters of `a-z`, `0-9` and `-`, so it is always a safe file name): one PKCS#8 DER private key (RFC 5208), mode 0600, owned by the same user, a regular file (a symbolic link is refused), at most 4096 bytes. A P-384 key is about 185 bytes and an RSA-2048 key about 1220. |
-| Writing | A temporary file `.tmp-<random>` made with `O_EXCL`, synced, then linked to its name. The link fails when the name is taken, so a key is never replaced. The directory is synced after. A name that another writer took after the start (a second process on the same state directory) is a lost race, not a fault: `Ensure` reads that file with the checks of the start and returns its key with `created` false; a file there of another kind of key is refused as `failed_precondition`, reason `algorithm`, and any other file the start would refuse is the reason `store`. |
+| Writing | A temporary file `.tmp-<random>` made with `O_EXCL`, synced, then linked to its name. The link fails when the name is taken, so a key is never replaced. The directory is synced after. A name that another writer took after the start (a second process on the same state directory) is a lost race, not a fault: `Ensure` reads that file with the checks of the start and returns its key with `created` false; a file there of another kind of key is refused as `failed_precondition`, reason `algorithm`, and any other file the start would refuse is `already_exists`, reason `taken`, field `purpose` (the journal line `key file of another writer refused` has the path and the problem). The key is never replaced. |
 | Unfinished write | A leftover `.tmp-` file is removed when the driver opens the directory. |
 | Time | `created_at` of `Ensure` is the modification time of the key file, which is written once. |
 
 ## What it refuses
 
-The driver refuses to start on a state directory or a file that does not follow the rules above. Each problem is a path and a word, never a byte of a key. The refusals are:
+The driver refuses to start on a state directory or a file that does not follow the rules above. Each problem of the `*software.Problems` error names what it is about and a word: `state directory: mode 0755, want 0700`, `key file of purpose "audit-log": not a P-256 key; …`, `a file in the state directory: not a key file`. It never names a path and never holds a byte of a key, so that a host may show the problems to people or send them on as they are. The paths are in the log: one line `state refused` for each problem, with `path` and `problem` (decision Q94 C, #68). An error of the start that is not a problem (a state directory that cannot be created) names no path either, and the log has it. The refusals are:
 
 - a directory or file with another mode or another owner;
 - a file that is not a regular file, is not PKCS#8, or is not named after a purpose that the host declared (a host that stops declaring a purpose must move its key file away on purpose, so that no key is lost unseen);
 - a key of another kind than its purpose needs (an `audit-log` key made as P-384 by an older version, or a purpose whose declared algorithm changed, for example). The key is never re-made in place, because a new key changes the verifier key of whatever it signs. A person removes the file.
 
-`software check --state-dir DIR --purposes FILE` runs the same checks, reads and writes nothing, and lists the problems.
+`software check --state-dir DIR --purposes FILE` runs the same checks, reads and writes nothing, and lists the problems; the log lines with the paths go to the standard error before them.
 
-A call is refused with a reason from the port's list: `purpose`, `algorithm`, `digest` (wrong length: 48 octets for `ES384`, 32 for `ES256` and `RS256`), `peer_public` (not a point on P-384), `absent` (the key is not made) and `store` (an I/O error; the journal has the cause, the answer does not). `Attest` and `VerifyAttestation` are refused with `no_attestation`, and the three calls of the PIN release with `unlocked` or `no_pin`: a software store has no PIN and is never locked.
+A call is refused with a reason from the port's list: `purpose`, `algorithm`, `digest` (wrong length: 48 octets for `ES384`, 32 for `ES256` and `RS256`), `peer_public` (not a point on P-384), `absent` (the key is not made), `taken` (`already_exists`: `Ensure` lost the race to another writer whose key file cannot be used, above) and `store` (an I/O error; the journal has the cause, the answer does not). `Attest` and `VerifyAttestation` are refused with `no_attestation`, and the three calls of the PIN release with `unlocked` or `no_pin`: a software store has no PIN and is never locked.
 
 ## Options
 
