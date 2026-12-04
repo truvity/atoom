@@ -111,6 +111,7 @@ func (c *state) verify(cmd *command) reply {
 	}
 	c.pin.left = c.pin.max
 	c.verified = true
+	c.justPIN = true // what the next command takes when its key's PIN policy is "always" (assumed: R41)
 	return status(swOK)
 }
 

@@ -17,6 +17,10 @@ const (
 	insGetVersion  = 0xFD
 	insGetSerial   = 0xF8
 	insGetMetadata = 0xF7
+	insGenAuth     = 0x87 // GENERAL AUTHENTICATE: the management key, a signature, a key agreement
+	insGenerate    = 0x47 // GENERATE ASYMMETRIC KEY PAIR
+	insAttest      = 0xF9 // the vendor's ATTEST
+	insSetMgmtKey  = 0xFF // the vendor's SET MANAGEMENT KEY
 
 	insReset      = 0xFB // reset of the application
 	insSetRetries = 0xFA // set the retry counters of the PIN and the PUK
@@ -29,6 +33,7 @@ const (
 	swMore          = 0x6100 // 61xx: xx bytes more, to be read with GET RESPONSE
 	swTriesLeft     = 0x63C0 // 63Cx: wrong value, x tries left
 	swWrongLength   = 0x6700
+	swSecurity      = 0x6982 // security status not satisfied: no PIN, no management key, no touch, a wrong management key
 	swBlocked       = 0x6983
 	swNotAllowed    = 0x6985 // conditions of use not satisfied
 	swWrongData     = 0x6A80
@@ -85,6 +90,20 @@ type Options struct {
 	MaxPINTries byte // 1 to 15; zero: 3
 	MaxPUKTries byte // 1 to 15; zero: 3
 
+	// ManagementKey is the management key: 16, 24 or 32 bytes for AES-128, AES-192 and AES-256 (ManagementKeyAlgorithm). Empty: the
+	// factory key DefaultManagementKey, and the card says it is the default. Like the PIN, it is the caller's input in the clear.
+	ManagementKey []byte
+	// ManagementKeyAlgorithm is the algorithm of the management key: AlgAES128, AlgAES192 or AlgAES256. Zero: AlgAES192, the factory
+	// type from firmware 5.7. Triple-DES, the factory type before 5.7, is not part of this card: New panics.
+	ManagementKeyAlgorithm byte
+	// ManagementKeyTouch makes the management key one that needs a touch.
+	ManagementKeyTouch bool
+
+	// Attest makes the certificate that ATTEST returns for the key of a slot, from what the card states of it: the test's PKI signs it
+	// with the key of the card's attestation certificate (which the test seeds as ObjectAttestation). Nil: the card has no attestation
+	// key, and ATTEST answers 6A82. pivtest builds no certificate itself.
+	Attest func(Statement) []byte
+
 	ResponseMode   ResponseMode
 	NoExtendedAPDU bool // extended APDUs are answered 6700; by default they are accepted
 }
@@ -127,6 +146,12 @@ type state struct {
 	pin     reference
 	puk     reference
 	objects map[uint32][]byte
+	mgmt    mgmtKey
+	slots   map[byte]*slotKey
+	made    uint32 // the keys made so far, part of the seed of the next one
+	drawn   uint32 // the witnesses and challenges made so far
+	attest  func(Statement) []byte
+	touches []touchAnswer
 
 	// options
 	mode       ResponseMode
@@ -138,6 +163,9 @@ type state struct {
 	verified bool
 	chain    *chain
 	pending  []byte
+	justPIN  bool   // the command before this one was a VERIFY that the card accepted: what a key with the PIN policy "always" needs
+	authed   bool   // the management key is authenticated in this session
+	witness  []byte // the witness of a management-key authentication in progress
 
 	// instrumentation
 	log       []Entry
@@ -161,6 +189,9 @@ func New(o Options) *Card {
 	}
 	c.pin = newReference("PIN", o.PIN, DefaultPIN, o.MaxPINTries)
 	c.puk = newReference("PUK", o.PUK, DefaultPUK, o.MaxPUKTries)
+	c.mgmt = newMgmtKey(o.ManagementKey, o.ManagementKeyAlgorithm, o.ManagementKeyTouch)
+	c.slots = map[byte]*slotKey{}
+	c.attest = o.Attest
 	if o.ResponseMode != Extended && o.ResponseMode != Short61xx {
 		panic(fmt.Sprintf("pivtest: unknown response mode %d", o.ResponseMode))
 	}
@@ -170,8 +201,8 @@ func New(o Options) *Card {
 // Format prints the options with the PIN and the PUK left out, for every verb: a test that prints its options leaks neither.
 func (o Options) Format(f fmt.State, _ rune) {
 	_, _ = f.Write(fmt.Appendf(nil,
-		"pivtest.Options{firmware %d.%d.%d, serial %d, PIN %s, PUK %s, max tries %d and %d, mode %d, no extended APDU %t}",
-		o.Firmware[0], o.Firmware[1], o.Firmware[2], o.Serial, given(o.PIN), given(o.PUK),
+		"pivtest.Options{firmware %d.%d.%d, serial %d, PIN %s, PUK %s, management key %s, max tries %d and %d, mode %d, no extended APDU %t}",
+		o.Firmware[0], o.Firmware[1], o.Firmware[2], o.Serial, given(o.PIN), given(o.PUK), given(string(o.ManagementKey)),
 		o.MaxPINTries, o.MaxPUKTries, o.ResponseMode, o.NoExtendedAPDU))
 }
 
@@ -231,11 +262,12 @@ func (card *Card) PowerOff() {
 
 func (c *state) endSession() {
 	c.selected, c.verified, c.chain, c.pending = false, false, nil, nil
+	c.justPIN, c.authed, c.witness = false, false, nil
 }
 
 // Exchange takes one command APDU and returns one response APDU (the data, then SW1 SW2) and the time the card makes the reader wait
-// before it answers, which is always zero in this part. A card that is not powered on answers nothing: the response is nil. A command
-// that is shorter than four bytes or whose lengths do not match its size is answered 6700.
+// before it answers: zero, except for a command that waits for a touch (see Touch). A card that is not powered on answers nothing: the
+// response is nil. A command that is shorter than four bytes or whose lengths do not match its size is answered 6700.
 func (card *Card) Exchange(apdu []byte) (resp []byte, wait time.Duration) {
 	c := card.st()
 	c.mu.Lock()
@@ -256,7 +288,7 @@ func (card *Card) Exchange(apdu []byte) (resp []byte, wait time.Duration) {
 		r = status(swWrongLength)
 	}
 	c.record(&cmd, sent, !ok, r.sw)
-	return r.bytes(), 0
+	return r.bytes(), r.wait
 }
 
 // run answers one well-formed command.
@@ -282,10 +314,14 @@ func (c *state) run(cmd *command) reply {
 	if !c.complete(cmd) {
 		return status(swWrongLength) // assumed: R21
 	}
-	return c.shape(cmd, c.dispatch(cmd))
+	// A key with the PIN policy "always" takes the VERIFY of the command right before, and nothing else (assumed: R41); a management-key
+	// authentication is two commands in a row (assumed: R43).
+	justPIN, witness := c.justPIN, c.witness
+	c.justPIN, c.witness = false, nil
+	return c.shape(cmd, c.dispatch(cmd, justPIN, witness))
 }
 
-func (c *state) dispatch(cmd *command) reply {
+func (c *state) dispatch(cmd *command, justPIN bool, witness []byte) reply {
 	switch cmd.ins {
 	case insSelect:
 		return c.selectApplication(cmd)
@@ -303,6 +339,14 @@ func (c *state) dispatch(cmd *command) reply {
 		return c.getData(cmd)
 	case insGetResponse:
 		return c.getResponse(cmd)
+	case insGenAuth:
+		return c.generalAuthenticate(cmd, justPIN, witness)
+	case insGenerate:
+		return c.generate(cmd)
+	case insAttest:
+		return c.attestSlot(cmd)
+	case insSetMgmtKey:
+		return c.setManagementKey(cmd)
 	}
 	// Includes the three instructions of the tripwire: they are recorded in Forbidden and answered as an instruction the card does not know.
 	return status(swInsNotAllowed)
@@ -329,7 +373,7 @@ func (c *state) selectApplication(cmd *command) reply {
 	if string(cmd.data) != string(aidShort) && string(cmd.data) != string(aidFull) {
 		return status(swNotFound)
 	}
-	c.selected, c.verified = true, false // assumed: R2
+	c.selected, c.verified, c.authed = true, false, false // assumed: R2
 	return reply{data: selectResponse, sw: swOK}
 }
 

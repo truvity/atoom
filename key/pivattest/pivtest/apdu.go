@@ -1,6 +1,9 @@
 package pivtest
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"time"
+)
 
 // The command and response APDUs of ISO 7816-4: parsing of the short and extended forms, the length of an answer (Le), the status words
 // 61xx and GET RESPONSE, and command chaining.
@@ -95,6 +98,7 @@ func extendedLe(hi, lo byte) int {
 type reply struct {
 	data []byte
 	sw   uint16
+	wait time.Duration // how long the card makes the reader wait before this answer (a touch)
 }
 
 func status(sw uint16) reply { return reply{sw: sw} }
@@ -122,20 +126,17 @@ func (c *state) limit(cmd *command) int {
 // how much is left: 61 followed by the number of bytes, 00 for 256 or more. An Le shorter than the answer is always cut and followed by
 // 61xx, never answered 6Cxx, which ISO 7816-4 also allows (assumed: R24).
 func (c *state) shape(cmd *command, r reply) reply {
-	if r.sw != swOK {
+	if r.sw != swOK || len(r.data) <= c.limit(cmd) {
 		return r
 	}
 	n := c.limit(cmd)
-	if len(r.data) <= n {
-		return r
-	}
 	rest := r.data[n:] // the answer is cut, and followed by 61xx, never 6Cxx (assumed: R24)
 	c.pending = append([]byte(nil), rest...)
 	left := len(rest)
 	if left >= maxShortLe {
 		left = 0
 	}
-	return reply{data: r.data[:n], sw: swMore | uint16(left)}
+	return reply{data: r.data[:n], sw: swMore | uint16(left), wait: r.wait}
 }
 
 // getResponse gives the next part of an answer that did not fit. With nothing pending it answers 6A86 (assumed: R10).

@@ -135,10 +135,13 @@ func (x *CapabilitiesResponse) GetPurposes() []*PurposeInfo {
 
 // PurposeInfo is one purpose of the host's declaration, as the store serves it.
 type PurposeInfo struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`             // the purpose
-	Algorithm     string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`   // its algorithm, for life: "ES384", "ES256", "RS256" or "ECDH-P384"
-	Operations    []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"` // what the host allows: "sign" (Sign) and "agree" (Ecdh); none for a key that is only made and read
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Name       string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`             // the purpose
+	Algorithm  string                 `protobuf:"bytes,2,opt,name=algorithm,proto3" json:"algorithm,omitempty"`   // its algorithm, for life: "ES384", "ES256", "RS256" or "ECDH-P384"
+	Operations []string               `protobuf:"bytes,3,rep,name=operations,proto3" json:"operations,omitempty"` // what the host allows: "sign" (Sign) and "agree" (Ecdh); none for a key that is only made and read
+	// True when every use of the key waits for a person to touch the card (the touch policy "always" of a card key), so that the host can
+	// ask the person before it calls. Only a card driver sets it (key/yubikey); false for every other store.
+	Touch         bool `protobuf:"varint,4,opt,name=touch,proto3" json:"touch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -192,6 +195,13 @@ func (x *PurposeInfo) GetOperations() []string {
 		return x.Operations
 	}
 	return nil
+}
+
+func (x *PurposeInfo) GetTouch() bool {
+	if x != nil {
+		return x.Touch
+	}
+	return false
 }
 
 // EnsureRequest creates the key of a purpose if it is absent.
@@ -1197,13 +1207,14 @@ const file_atoom_key_v1alpha1_keystore_proto_rawDesc = "" +
 	"\n" +
 	"algorithms\x18\x03 \x03(\tR\n" +
 	"algorithms\x12;\n" +
-	"\bpurposes\x18\x04 \x03(\v2\x1f.atoom.key.v1alpha1.PurposeInfoR\bpurposes\"_\n" +
+	"\bpurposes\x18\x04 \x03(\v2\x1f.atoom.key.v1alpha1.PurposeInfoR\bpurposes\"u\n" +
 	"\vPurposeInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
 	"\talgorithm\x18\x02 \x01(\tR\talgorithm\x12\x1e\n" +
 	"\n" +
 	"operations\x18\x03 \x03(\tR\n" +
-	"operations\"G\n" +
+	"operations\x12\x14\n" +
+	"\x05touch\x18\x04 \x01(\bR\x05touch\"G\n" +
 	"\rEnsureRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x1c\n" +
 	"\talgorithm\x18\x02 \x01(\tR\talgorithm\"\x80\x01\n" +

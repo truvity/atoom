@@ -21,6 +21,7 @@ use (
 	./key/slotplan
 	./key/software
 	./key/usbccid
+	./key/yubikey
 	./key/yubikeypiv
 	./policy
 	./signed
@@ -69,6 +70,8 @@ replace github.com/truvity/atoom/key/slotplan v0.15.0 => ./key/slotplan
 replace github.com/truvity/atoom/key/software v0.15.0 => ./key/software
 
 replace github.com/truvity/atoom/key/usbccid v0.15.0 => ./key/usbccid
+
+replace github.com/truvity/atoom/key/yubikey v0.15.0 => ./key/yubikey
 
 replace github.com/truvity/atoom/key/yubikeypiv v0.15.0 => ./key/yubikeypiv
 

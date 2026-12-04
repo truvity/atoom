@@ -159,3 +159,48 @@ func TestDigestLen(t *testing.T) {
 		}
 	}
 }
+
+func TestTheCardPoliciesAreHeldToTheirWords(t *testing.T) {
+	good := []Declaration{
+		{Name: "a", Algorithm: ES384, Operations: []Operation{Sign}, Slot: "90", PINPolicy: PolicyAlways, TouchPolicy: PolicyAlways},
+		{Name: "b", Algorithm: ES256, Operations: []Operation{Sign}, Slot: "91", PINPolicy: PolicyNever, TouchPolicy: PolicyNever},
+		{Name: "c", Algorithm: ES256, Operations: []Operation{Sign}, Slot: "92", PINPolicy: PolicyOnce},
+		{Name: "d", Algorithm: ES256, Operations: []Operation{Sign}},
+	}
+	s, err := New(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Lookup("a"); d.PINPolicy != PolicyAlways || d.TouchPolicy != PolicyAlways {
+		t.Errorf("policies not kept: %+v", d)
+	}
+	for _, bad := range []Declaration{
+		{Name: "a", Algorithm: ES384, PINPolicy: "sometimes"},
+		{Name: "a", Algorithm: ES384, PINPolicy: "Always"},
+		{Name: "a", Algorithm: ES384, TouchPolicy: "cached"},
+		{Name: "a", Algorithm: ES384, TouchPolicy: PolicyOnce},
+	} {
+		_, err := New([]Declaration{bad})
+		var pe *Error
+		if !errors.As(err, &pe) {
+			t.Fatalf("%+v: %v", bad, err)
+		}
+		if strings.Contains(err.Error(), "sometimes") || strings.Contains(err.Error(), "cached") || strings.Contains(err.Error(), "Always") {
+			t.Errorf("the refusal repeats a value: %v", err)
+		}
+	}
+	raw, err := Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Parse(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := again.Lookup("a"); d.PINPolicy != PolicyAlways || d.TouchPolicy != PolicyAlways {
+		t.Errorf("the JSON form lost the policies: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"pin_policy": "always"`) || strings.Contains(string(raw), `"pin_policy": ""`) {
+		t.Errorf("the JSON form: %s", raw)
+	}
+}

@@ -13,7 +13,7 @@ The port has these calls:
 | `Ecdh` | key agreement with a peer's public key, for a purpose declared for agreement |
 | `Attest`, `VerifyAttestation` | the attestation of a key, and the reading of another card's attestation against the store's own anchors |
 | `BeginPinRelease`, `SealPin`, `FinishPinRelease` | the PIN release between two cards (below) |
-| `UnlockService.Status`, `UnlockService.Unlock` | the locked start of a card, on a local admin socket |
+| `UnlockService.Status`, `UnlockService.Unlock`, `UnlockService.Lock` | the locked start of a card, and its lock, on a local admin socket |
 
 The store never decides who may ask. The host that serves it decides that (a socket's permissions, [the socket guard](../../docs/socket-guard.md), a rule of its own) and audits what it asks for. A driver has no audit emitter.
 
@@ -36,7 +36,7 @@ The store never decides who may ask. The host that serves it decides that (a soc
 
 - `store`: the name of the store (`software`, `yubikey-piv`, `aws-kms`);
 - `algorithms`: the algorithms the store supports, whether or not a purpose uses them (a card holds all four, so does the software store and KMS);
-- `purposes`: the purposes the host declared and the store serves, each with its algorithm and operations, and the only names that the other calls accept;
+- `purposes`: the purposes the host declared and the store serves, each with its algorithm and operations, and the only names that the other calls accept; a card driver also says `touch`, that every use of the key waits for a person to touch the card, so that a caller can tell the person;
 - `attests`: whether the store can attest where a key lives ([what a store can prove](what-a-store-can-prove.md)).
 
 A call the store does not offer answers `unimplemented` or a refusal that names the reason (`Attest` on a software store: `no_attestation`). A case of the kit that needs an algorithm or attestation is skipped for a store that does not declare it. The kit never fails a driver for what it did not declare, and never passes it for it either. It does fail a driver that lists an algorithm and does not serve the purposes of the kit's own declaration, which says that the host started it with another one ([the kit](../conformance/README.md)).
@@ -51,6 +51,8 @@ A host declares its purposes to a driver in one list. Each entry is:
 | `algorithm` | `ES256`, `ES384`, `RS256` or `ECDH-P384`: the algorithm of the key for the life of the purpose |
 | `operations` | `["sign"]` for `ES256`, `ES384` and `RS256`; `["agree"]` for `ECDH-P384`; `[]` for a key that is made and read and never used |
 | `slot` | the card driver only, and required there: the PIV slot (two lower-case hex digits). No slot is taken from the reference map ([slotplan](../slotplan/README.md), `Reference`; [record 0021](../../docs/decisions/0021-drivers-know-no-deployment-shapes.md)); `purpose.Reference()` carries its slots, and `pin-release` takes its own, `87`. Other drivers ignore it |
+| `pin_policy` | the card driver only: when the card asks for the PIN before the key is used. `never`; `once` (the default), once for the session of the card; `always`, right before each use. Other drivers ignore it |
+| `touch_policy` | the card driver only: `never` (the default) or `always`, a touch of the card before each use. Other drivers ignore it |
 
 ```json
 {"purposes": [
@@ -60,6 +62,7 @@ A host declares its purposes to a driver in one list. Each entry is:
 ]}
 ```
 
+- **A card key is made with the policies declared and adopted only with them.** The card driver makes a key with exactly the declared `pin_policy` and `touch_policy` and serves a key that the card holds only when its attestation states the same slot, the same policies, the card's serial and a firmware at or above the floor; a key that differs in any of them is refused, never adjusted.
 - **It is checked before anything is opened.** A bad name, a name twice, an unknown algorithm, operations that the algorithm cannot do or that are listed twice, a file with no purpose and a file with a field it does not know are refused with a path and a word and never a value. The card driver adds the rules of its slot plan: two purposes in one slot, a slot that is no slot of a board, a purpose with no slot at all and an algorithm that a card does not hold are refused before the card is opened.
 - **A purpose keeps its algorithm.** A host that changes the algorithm of a declared purpose meets the old key: the software driver refuses a state directory whose key is of another algorithm (a key is never re-made in place), KMS refuses a key of another spec, a card refuses a slot that holds another curve. Dropping a purpose from the declaration leaves its key where it is; the software driver refuses to start with a key file of a purpose that is no longer declared, so that nobody loses a key unseen.
 - **`pin-release` is the one name the port gives a meaning.** On a card the purpose `pin-release` is the key of the [PIN release](#the-pin-release): it must be `ES384` and lives in slot 87, it is generated with PIN policy never, and it signs nothing for a caller whatever its declaration allowed (`Capabilities` shows it with no operation). Elsewhere it is an ordinary name.
@@ -81,6 +84,9 @@ A refusal is a Connect error whose detail is `atoom.common.v1alpha1.Refusal`: a 
 | `busy`, `canceled` | `resource_exhausted`, `canceled` | a card is doing the RSA signatures it queues; the caller went while its signature waited |
 | `card`, `store` | `unavailable`, `failed_precondition`, `internal` | the card or the store failed; the journal says how, the answer does not |
 | `caller` | `permission_denied` | the [socket guard](../../docs/socket-guard.md) refused the caller |
+| `interface_busy` | `unavailable` | `key/yubikey`: the card was not found among the cards nobody holds, and another process holds a CCID interface; the driver does not retry |
+| `touch` | `failed_precondition` | `key/yubikey`: the card gave up waiting for a touch (about 15 seconds); a PIN held for the session is kept, a PIN for one operation is spent |
+| `pin_session` | `failed_precondition` | `key/yubikey`: `Unlock` asked for `PIN_HOLD_SESSION` while a declared key has PIN policy always and touch policy never |
 
 ## The PIN release
 
@@ -96,12 +102,15 @@ The texts and the sealing are [pinrelease](../pinrelease/README.md). The driver 
 
 `UnlockService` is served on a local admin socket that only an administrator reaches, never on the store's own socket. `Status` says whether the driver holds a PIN and how many attempts the card allows; `Unlock` delivers the PIN, which the driver tries once and never again. It is a card's service: a software store has none.
 
+`Unlock` says how long the PIN serves a key with PIN policy always (`hold`). `PIN_HOLD_OPERATION`, the default, serves one operation, and the PIN is wiped after it: each use is a new unlock. `PIN_HOLD_SESSION` keeps it for the session of the card, until `Lock`, the card is lost, or no operation used it for the idle time (15 minutes by default); `key/yubikey` allows it only when every key with PIN policy always also needs a touch, so that a person still acts before each use, and refuses it otherwise with `pin_session`. A key with PIN policy once is served by the verified PIN for the session in both forms. `Lock` wipes the PIN and ends the card's verification of it.
+
 ## Drivers
 
 | Driver | Backend | Attests | Where it fits |
 | --- | --- | --- | --- |
 | [key/software](../software/README.md) | keys in files (P-256, P-384, RSA-2048) | no | development, tests, CI, a local installation |
 | [key/yubikeypiv](../yubikeypiv/README.md) | a YubiKey 5 over PIV and PC/SC (build tag `atoom_card`) | yes | a host with a card: one card, one reader |
+| [key/yubikey](../yubikey/README.md) | a YubiKey 5 (firmware 5.7 or later) over PIV and direct USB, pure Go, Linux; no RSA and no PIN release yet | yes | a host with a card, found by its serial, that declares the PIN and touch policy of each key |
 | [key/awskms](../awskms/README.md) | AWS KMS asymmetric keys | no | AWS: Lambda, Kubernetes, EC2 |
 
 The stores that could become drivers, and what each can prove, are in [key stores](key-stores.md).

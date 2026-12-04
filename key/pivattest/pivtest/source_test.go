@@ -20,8 +20,19 @@ import (
 // functions (Sprintf, Appendf) and the State that Format is given (not Print*, Fprint*, Scan*, which touch a stream), of sync only the Mutex (not WaitGroup,
 // whose Go starts a goroutine with no go statement), and of time only the duration (not Now, Sleep, After, Since, Until, NewTimer, Tick,
 // LoadLocation and the type Time).
+//
+// The cryptography of the card (the management key, the keys of the slots) is the standard library's and reaches nothing outside the
+// process: AES for the management key, ECDSA and ECDH over P-256 and P-384, SHA-256 for the seeds of the keys and the witnesses. Of
+// ecdsa, SignASN1 draws its nonce from the system itself (Go 1.26), which decides no outcome of the card; nothing else here reads
+// randomness, and crypto/rand stays off the list.
 var allowedIdentifiers = map[string][]string{
-	"bytes":           {"Equal", "TrimRight"},
+	"bytes":           {"Clone", "Equal", "Join", "TrimRight"},
+	"crypto":          {"PublicKey"},
+	"crypto/aes":      {"BlockSize", "NewCipher"},
+	"crypto/ecdh":     {"P256", "P384"},
+	"crypto/ecdsa":    {"ParseRawPrivateKey", "PrivateKey", "PublicKey", "SignASN1"},
+	"crypto/elliptic": {"P256", "P384"},
+	"crypto/sha256":   {"Sum256"},
 	"encoding/binary": {"BigEndian"},
 	"fmt":             {"Appendf", "Sprintf", "State"},
 	"sync":            {"Mutex"},

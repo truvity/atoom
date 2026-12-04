@@ -297,9 +297,13 @@ func TestMetadataOfPINAndPUK(t *testing.T) {
 	if want := []byte{0x01, 0x01, 0xFF, 0x05, 0x01, 0x01, 0x06, 0x02, 0x03, 0x02}; !bytes.Equal(data, want) { // assumed: R14
 		t.Errorf("after a wrong PIN = %x, want %x", data, want)
 	}
-	for _, ref := range []byte{0x00, 0x9A, 0x9B, 0x9C, 0x82, 0xF9} {
+	for _, ref := range []byte{0x00, 0x01, 0x7F, 0x96, 0x9F, 0xF9} {
 		_, sw := send(t, c, metadataCmd(ref))
 		wantSW(t, "reference", sw, swRefNotFound)
+	}
+	for _, ref := range []byte{0x9A, 0x9C, 0x9D, 0x9E, 0x82, 0x95} { // a key slot with no key (assumed: R42)
+		_, sw := send(t, c, metadataCmd(ref))
+		wantSW(t, "empty slot", sw, swNotFound)
 	}
 	t.Run("options", func(t *testing.T) {
 		c := newSelected(t, Options{PIN: "7654321", MaxPINTries: 5, MaxPUKTries: 4})
@@ -747,7 +751,7 @@ func TestWrongCLAAndINS(t *testing.T) {
 		_, sw := send(t, c, []byte{cla, insGetVersion, 0, 0})
 		wantSW(t, "CLA", sw, swClaNotAllowed)
 	}
-	for _, ins := range []byte{0x00, 0x01, 0x2C, 0xDB, 0xF9, 0xFC, 0xFF} {
+	for _, ins := range []byte{0x00, 0x01, 0x2C, 0xDB, 0xF6, 0xF2, 0xFC} {
 		_, sw := send(t, c, []byte{0, ins, 0, 0})
 		wantSW(t, "INS", sw, swInsNotAllowed)
 	}

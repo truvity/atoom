@@ -59,7 +59,20 @@ type Declaration struct {
 	// Slot is the PIV slot of the purpose on a card, two lower-case hex digits. The card driver requires it (record 0021: no slot is
 	// taken from a reference map), except for pin-release, whose slot is the PIN release's own, 87; the others ignore it.
 	Slot string `json:"slot,omitempty"`
+	// PINPolicy and TouchPolicy are the policies of the key of the purpose on a card (record 0026): the PIN policy "never", "once" or
+	// "always", and the touch policy "never" or "always". The card driver key/yubikey makes a key with exactly these policies and adopts
+	// a key only when its attestation states them; empty is "once" and "never". pin-release keeps its own, "never" and "never". The
+	// other drivers ignore them.
+	PINPolicy   string `json:"pin_policy,omitempty"`
+	TouchPolicy string `json:"touch_policy,omitempty"`
 }
+
+// The policies of a card key (Declaration.PINPolicy, Declaration.TouchPolicy).
+const (
+	PolicyNever  = "never"
+	PolicyOnce   = "once"
+	PolicyAlways = "always"
+)
 
 // Allows says whether the declaration allows the operation.
 func (d Declaration) Allows(op Operation) bool { return slices.Contains(d.Operations, op) }
@@ -122,6 +135,7 @@ func New(decls []Declaration) (*Set, error) {
 			problems = append(problems, where+".name: declared twice")
 		}
 		problems = append(problems, checkAlgorithm(where, d)...)
+		problems = append(problems, checkPolicies(where, d)...)
 		d.Operations = slices.Clone(d.Operations)
 		slices.Sort(d.Operations)
 		s.byName[d.Name] = len(s.list)
@@ -153,6 +167,23 @@ func checkAlgorithm(where string, d Declaration) []string {
 			problems = append(problems, fmt.Sprintf("%s.operations[%d]: listed twice", where, j))
 		}
 		seen[op] = true
+	}
+	return problems
+}
+
+// checkPolicies holds the card policies to their words: a PIN policy of never, once or always, a touch policy of never or always, or
+// none.
+func checkPolicies(where string, d Declaration) []string {
+	var problems []string
+	switch d.PINPolicy {
+	case "", PolicyNever, PolicyOnce, PolicyAlways:
+	default:
+		problems = append(problems, where+".pin_policy: not never, once or always")
+	}
+	switch d.TouchPolicy {
+	case "", PolicyNever, PolicyAlways:
+	default:
+		problems = append(problems, where+".touch_policy: not never or always")
 	}
 	return problems
 }
