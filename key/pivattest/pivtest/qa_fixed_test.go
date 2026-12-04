@@ -626,7 +626,7 @@ var _ sync.Mutex`,
 		}
 	}
 	// The list of the allowed is the list that the doc of the check says, and nothing more.
-	if strings.Join(allowedImports, " ") != "bytes encoding/binary fmt sync time" {
+	if strings.Join(allowedImports, " ") != "bytes crypto crypto/aes crypto/ecdh crypto/ecdsa crypto/elliptic crypto/sha256 encoding/binary fmt sync time" {
 		t.Errorf("allowedImports = %v", allowedImports)
 	}
 	if strings.Join(durationNames, " ") != "Duration Nanosecond Microsecond Millisecond Second Minute Hour" {
@@ -851,7 +851,7 @@ func TestQaAPathInPiecesGetsPastTheStringCheckAndTheImportListStillRefusesAnyWay
 		}
 	}
 	// and the list holds the five packages that cannot open anything, and no other
-	if strings.Join(allowedImports, " ") != "bytes encoding/binary fmt sync time" {
+	if strings.Join(allowedImports, " ") != "bytes crypto crypto/aes crypto/ecdh crypto/ecdsa crypto/elliptic crypto/sha256 encoding/binary fmt sync time" {
 		t.Errorf("allowedImports = %v: this test knows that these five cannot open a file, and nothing else", allowedImports)
 	}
 }

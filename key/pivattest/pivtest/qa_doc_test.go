@@ -356,7 +356,7 @@ func TestQaTheCardStateSurvivesAPowerCycleAndTheSessionStateDoesNot(t *testing.T
 // list that says what is "not part of this card yet".
 func TestQaEveryInstructionAndEveryClassAnswersAsTheDocSays(t *testing.T) {
 	known := map[byte]bool{insSelect: true, insGetVersion: true, insGetSerial: true, insVerify: true, insChange: true, insGetMetadata: true,
-		insGetData: true, insGetResponse: true}
+		insGetData: true, insGetResponse: true, insGenAuth: true, insGenerate: true, insAttest: true, insSetMgmtKey: true}
 	for ins := 0; ins < 256; ins++ {
 		c := New(Options{})
 		c.PowerOn()
@@ -384,8 +384,7 @@ func TestQaEveryInstructionAndEveryClassAnswersAsTheDocSays(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ins  byte
-	}{{"PUT DATA", 0xDB}, {"GENERAL AUTHENTICATE", 0x87}, {"GENERATE ASYMMETRIC KEY PAIR", 0x47}, {"ATTEST", 0xF9}, {"SET MANAGEMENT KEY", 0xFF},
-		{"MOVE KEY", 0xF6}, {"DELETE KEY", 0xF2}, {"IMPORT ASYMMETRIC KEY", 0xFE}} {
+	}{{"PUT DATA", 0xDB}, {"MOVE KEY", 0xF6}, {"DELETE KEY", 0xF2}, {"IMPORT ASYMMETRIC KEY", 0xFE}} {
 		c := newSelected(t, Options{})
 		wantSW(t, tc.name, qaSWOf(t, c, short(0, tc.ins, 0, 0x9A, []byte{1, 2, 3}, -1)), swInsNotAllowed)
 	}
@@ -443,7 +442,14 @@ func TestQaTheRefusalsOfR8SpendNothingAndChangeNothing(t *testing.T) { // assume
 		}
 		if p != refPIN && p != refPUK {
 			refuse("CHANGE P2", short(0, insChange, 0, b, good16, -1), swRefNotFound)
-			refuse("GET METADATA P2", short(0, insGetMetadata, 0, b, nil, 0), swRefNotFound)
+			switch {
+			case p == refMgmt:
+				refuse("GET METADATA of the management key, with data", short(0, insGetMetadata, 0, b, []byte{1}, 0), swWrongLength)
+			case slotObject(b) != 0: // a key slot with no key (assumed: R42)
+				refuse("GET METADATA of an empty slot", short(0, insGetMetadata, 0, b, nil, 0), swNotFound)
+			default:
+				refuse("GET METADATA P2", short(0, insGetMetadata, 0, b, nil, 0), swRefNotFound)
+			}
 		}
 		list := []byte{0x5C, 3, 0x5F, 0xC1, 5}
 		if p != 0x3F {

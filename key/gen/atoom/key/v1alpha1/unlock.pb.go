@@ -24,6 +24,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// PinHold says how long a delivered PIN serves a key whose PIN policy is "always".
+type PinHold int32
+
+const (
+	PinHold_PIN_HOLD_UNSPECIFIED PinHold = 0 // PIN_HOLD_OPERATION
+	PinHold_PIN_HOLD_OPERATION   PinHold = 1 // the PIN serves exactly one operation of such a key and is wiped after it: each operation needs its own unlock
+	// The PIN is held for the session of the card and presented before each operation of such a key, until Lock, the driver's stop, a
+	// new session of the card or an idle time. A driver refuses it (reason "pin_session") when a key with that PIN policy needs no touch.
+	PinHold_PIN_HOLD_SESSION PinHold = 2
+)
+
+// Enum value maps for PinHold.
+var (
+	PinHold_name = map[int32]string{
+		0: "PIN_HOLD_UNSPECIFIED",
+		1: "PIN_HOLD_OPERATION",
+		2: "PIN_HOLD_SESSION",
+	}
+	PinHold_value = map[string]int32{
+		"PIN_HOLD_UNSPECIFIED": 0,
+		"PIN_HOLD_OPERATION":   1,
+		"PIN_HOLD_SESSION":     2,
+	}
+)
+
+func (x PinHold) Enum() *PinHold {
+	p := new(PinHold)
+	*p = x
+	return p
+}
+
+func (x PinHold) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PinHold) Descriptor() protoreflect.EnumDescriptor {
+	return file_atoom_key_v1alpha1_unlock_proto_enumTypes[0].Descriptor()
+}
+
+func (PinHold) Type() protoreflect.EnumType {
+	return &file_atoom_key_v1alpha1_unlock_proto_enumTypes[0]
+}
+
+func (x PinHold) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PinHold.Descriptor instead.
+func (PinHold) EnumDescriptor() ([]byte, []int) {
+	return file_atoom_key_v1alpha1_unlock_proto_rawDescGZIP(), []int{0}
+}
+
 // StatusRequest asks whether the driver holds the PIN.
 type StatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -124,8 +176,11 @@ func (x *StatusResponse) GetPinRetries() int32 {
 
 // UnlockRequest delivers the PIN of the card. The driver tries it once and never again.
 type UnlockRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Pin           []byte                 `protobuf:"bytes,1,opt,name=pin,proto3" json:"pin,omitempty"` // the PIN, 6 to 8 octets; held in locked memory, never written to disk or to a log
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Pin   []byte                 `protobuf:"bytes,1,opt,name=pin,proto3" json:"pin,omitempty"` // the PIN, 6 to 8 octets; held in locked memory, never written to disk or to a log
+	// How long the PIN serves the keys whose PIN policy is "always" (a card of key/yubikey; record 0026). Unspecified is
+	// PIN_HOLD_OPERATION. A driver whose keys have no such policy ignores it.
+	Hold          PinHold `protobuf:"varint,2,opt,name=hold,proto3,enum=atoom.key.v1alpha1.PinHold" json:"hold,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -167,6 +222,13 @@ func (x *UnlockRequest) GetPin() []byte {
 	return nil
 }
 
+func (x *UnlockRequest) GetHold() PinHold {
+	if x != nil {
+		return x.Hold
+	}
+	return PinHold_PIN_HOLD_UNSPECIFIED
+}
+
 // UnlockResponse says the PIN was accepted by the card.
 type UnlockResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -204,6 +266,80 @@ func (*UnlockResponse) Descriptor() ([]byte, []int) {
 	return file_atoom_key_v1alpha1_unlock_proto_rawDescGZIP(), []int{3}
 }
 
+// LockRequest asks the driver to wipe the PIN it holds and to end the card's PIN verification.
+type LockRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LockRequest) Reset() {
+	*x = LockRequest{}
+	mi := &file_atoom_key_v1alpha1_unlock_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LockRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LockRequest) ProtoMessage() {}
+
+func (x *LockRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_key_v1alpha1_unlock_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LockRequest.ProtoReflect.Descriptor instead.
+func (*LockRequest) Descriptor() ([]byte, []int) {
+	return file_atoom_key_v1alpha1_unlock_proto_rawDescGZIP(), []int{4}
+}
+
+// LockResponse says the driver holds no PIN.
+type LockResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LockResponse) Reset() {
+	*x = LockResponse{}
+	mi := &file_atoom_key_v1alpha1_unlock_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LockResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LockResponse) ProtoMessage() {}
+
+func (x *LockResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_key_v1alpha1_unlock_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LockResponse.ProtoReflect.Descriptor instead.
+func (*LockResponse) Descriptor() ([]byte, []int) {
+	return file_atoom_key_v1alpha1_unlock_proto_rawDescGZIP(), []int{5}
+}
+
 var File_atoom_key_v1alpha1_unlock_proto protoreflect.FileDescriptor
 
 const file_atoom_key_v1alpha1_unlock_proto_rawDesc = "" +
@@ -214,13 +350,21 @@ const file_atoom_key_v1alpha1_unlock_proto_rawDesc = "" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12\x16\n" +
 	"\x06locked\x18\x02 \x01(\bR\x06locked\x12\x1f\n" +
 	"\vpin_retries\x18\x03 \x01(\x05R\n" +
-	"pinRetries\"!\n" +
+	"pinRetries\"R\n" +
 	"\rUnlockRequest\x12\x10\n" +
-	"\x03pin\x18\x01 \x01(\fR\x03pin\"\x10\n" +
-	"\x0eUnlockResponse2\xb1\x01\n" +
+	"\x03pin\x18\x01 \x01(\fR\x03pin\x12/\n" +
+	"\x04hold\x18\x02 \x01(\x0e2\x1b.atoom.key.v1alpha1.PinHoldR\x04hold\"\x10\n" +
+	"\x0eUnlockResponse\"\r\n" +
+	"\vLockRequest\"\x0e\n" +
+	"\fLockResponse*Q\n" +
+	"\aPinHold\x12\x18\n" +
+	"\x14PIN_HOLD_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12PIN_HOLD_OPERATION\x10\x01\x12\x14\n" +
+	"\x10PIN_HOLD_SESSION\x10\x022\xfc\x01\n" +
 	"\rUnlockService\x12O\n" +
 	"\x06Status\x12!.atoom.key.v1alpha1.StatusRequest\x1a\".atoom.key.v1alpha1.StatusResponse\x12O\n" +
-	"\x06Unlock\x12!.atoom.key.v1alpha1.UnlockRequest\x1a\".atoom.key.v1alpha1.UnlockResponseB\xd0\x01\n" +
+	"\x06Unlock\x12!.atoom.key.v1alpha1.UnlockRequest\x1a\".atoom.key.v1alpha1.UnlockResponse\x12I\n" +
+	"\x04Lock\x12\x1f.atoom.key.v1alpha1.LockRequest\x1a .atoom.key.v1alpha1.LockResponseB\xd0\x01\n" +
 	"\x16com.atoom.key.v1alpha1B\vUnlockProtoP\x01Z?github.com/truvity/atoom/key/gen/atoom/key/v1alpha1;keyv1alpha1\xa2\x02\x03AKX\xaa\x02\x12Atoom.Key.V1alpha1\xca\x02\x12Atoom\\Key\\V1alpha1\xe2\x02\x1eAtoom\\Key\\V1alpha1\\GPBMetadata\xea\x02\x14Atoom::Key::V1alpha1b\x06proto3"
 
 var (
@@ -235,23 +379,30 @@ func file_atoom_key_v1alpha1_unlock_proto_rawDescGZIP() []byte {
 	return file_atoom_key_v1alpha1_unlock_proto_rawDescData
 }
 
-var file_atoom_key_v1alpha1_unlock_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_atoom_key_v1alpha1_unlock_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_atoom_key_v1alpha1_unlock_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_atoom_key_v1alpha1_unlock_proto_goTypes = []any{
-	(*StatusRequest)(nil),  // 0: atoom.key.v1alpha1.StatusRequest
-	(*StatusResponse)(nil), // 1: atoom.key.v1alpha1.StatusResponse
-	(*UnlockRequest)(nil),  // 2: atoom.key.v1alpha1.UnlockRequest
-	(*UnlockResponse)(nil), // 3: atoom.key.v1alpha1.UnlockResponse
+	(PinHold)(0),           // 0: atoom.key.v1alpha1.PinHold
+	(*StatusRequest)(nil),  // 1: atoom.key.v1alpha1.StatusRequest
+	(*StatusResponse)(nil), // 2: atoom.key.v1alpha1.StatusResponse
+	(*UnlockRequest)(nil),  // 3: atoom.key.v1alpha1.UnlockRequest
+	(*UnlockResponse)(nil), // 4: atoom.key.v1alpha1.UnlockResponse
+	(*LockRequest)(nil),    // 5: atoom.key.v1alpha1.LockRequest
+	(*LockResponse)(nil),   // 6: atoom.key.v1alpha1.LockResponse
 }
 var file_atoom_key_v1alpha1_unlock_proto_depIdxs = []int32{
-	0, // 0: atoom.key.v1alpha1.UnlockService.Status:input_type -> atoom.key.v1alpha1.StatusRequest
-	2, // 1: atoom.key.v1alpha1.UnlockService.Unlock:input_type -> atoom.key.v1alpha1.UnlockRequest
-	1, // 2: atoom.key.v1alpha1.UnlockService.Status:output_type -> atoom.key.v1alpha1.StatusResponse
-	3, // 3: atoom.key.v1alpha1.UnlockService.Unlock:output_type -> atoom.key.v1alpha1.UnlockResponse
-	2, // [2:4] is the sub-list for method output_type
-	0, // [0:2] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	0, // 0: atoom.key.v1alpha1.UnlockRequest.hold:type_name -> atoom.key.v1alpha1.PinHold
+	1, // 1: atoom.key.v1alpha1.UnlockService.Status:input_type -> atoom.key.v1alpha1.StatusRequest
+	3, // 2: atoom.key.v1alpha1.UnlockService.Unlock:input_type -> atoom.key.v1alpha1.UnlockRequest
+	5, // 3: atoom.key.v1alpha1.UnlockService.Lock:input_type -> atoom.key.v1alpha1.LockRequest
+	2, // 4: atoom.key.v1alpha1.UnlockService.Status:output_type -> atoom.key.v1alpha1.StatusResponse
+	4, // 5: atoom.key.v1alpha1.UnlockService.Unlock:output_type -> atoom.key.v1alpha1.UnlockResponse
+	6, // 6: atoom.key.v1alpha1.UnlockService.Lock:output_type -> atoom.key.v1alpha1.LockResponse
+	4, // [4:7] is the sub-list for method output_type
+	1, // [1:4] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_atoom_key_v1alpha1_unlock_proto_init() }
@@ -264,13 +415,14 @@ func file_atoom_key_v1alpha1_unlock_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_key_v1alpha1_unlock_proto_rawDesc), len(file_atoom_key_v1alpha1_unlock_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   4,
+			NumEnums:      1,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_atoom_key_v1alpha1_unlock_proto_goTypes,
 		DependencyIndexes: file_atoom_key_v1alpha1_unlock_proto_depIdxs,
+		EnumInfos:         file_atoom_key_v1alpha1_unlock_proto_enumTypes,
 		MessageInfos:      file_atoom_key_v1alpha1_unlock_proto_msgTypes,
 	}.Build()
 	File_atoom_key_v1alpha1_unlock_proto = out.File

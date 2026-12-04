@@ -189,6 +189,17 @@ The attestation check of the card drivers ([record 0026](decisions/0026-one-yubi
 | `*_test.go` | new | the replay of the corpus, the pin tests, the six differences, `Generated` and `AttestsKey`, the construction refusals and the fuzz targets |
 | `key/yubikeypiv/internal/card/pivattest_diff_test.go` | new | the differential test, behind the build tag `atoom_card`: the library and piv-go's check live on every case of the corpus, on fresh cases and on a fuzz target, and the driver's new path (the library, then `fromEvidence`) against its old one (piv-go, then the old `toAttestation`, kept in the test); with `ATOOM_PIVATTEST_RECORD` it rewrites the corpus's answers from piv-go's check |
 
+### key/yubikey
+
+<a id="key-yubikey"></a>
+
+The card driver of [record 0026](decisions/0026-one-yubikey-driver-over-direct-usb.md) over `key/usbccid` and `key/pivattest`. New code written for atoom, from the PIV commands of NIST SP 800-73-4 and the vendor's public description of its PIV extensions (developers.yubico.com/PIV, the commands GET VERSION, GET SERIAL, GET METADATA and ATTEST, and the AES management key), with one file copied from this repository.
+
+| Here | From | Changed |
+| --- | --- | --- |
+| `pinmem_linux.go`, `pinmem_other.go` | `key/yubikeypiv/pinmem_linux.go`, `pinmem_other.go` of this repository | the package is `yubikey`; the process hardening (`hardenProcess`) is not here, as a library does not set the limits of its host's process |
+| `yubikey.go`, `unlock.go`, `plan.go`, `card.go`, `internal/piv/`, `*_test.go` | new | |
+
 ## store
 
 <a id="store"></a>

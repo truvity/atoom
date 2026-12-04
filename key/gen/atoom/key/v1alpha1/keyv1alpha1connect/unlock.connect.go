@@ -40,12 +40,15 @@ const (
 	UnlockServiceStatusProcedure = "/atoom.key.v1alpha1.UnlockService/Status"
 	// UnlockServiceUnlockProcedure is the fully-qualified name of the UnlockService's Unlock RPC.
 	UnlockServiceUnlockProcedure = "/atoom.key.v1alpha1.UnlockService/Unlock"
+	// UnlockServiceLockProcedure is the fully-qualified name of the UnlockService's Lock RPC.
+	UnlockServiceLockProcedure = "/atoom.key.v1alpha1.UnlockService/Lock"
 )
 
 // UnlockServiceClient is a client for the atoom.key.v1alpha1.UnlockService service.
 type UnlockServiceClient interface {
 	Status(context.Context, *connect.Request[v1alpha1.StatusRequest]) (*connect.Response[v1alpha1.StatusResponse], error)
 	Unlock(context.Context, *connect.Request[v1alpha1.UnlockRequest]) (*connect.Response[v1alpha1.UnlockResponse], error)
+	Lock(context.Context, *connect.Request[v1alpha1.LockRequest]) (*connect.Response[v1alpha1.LockResponse], error)
 }
 
 // NewUnlockServiceClient constructs a client for the atoom.key.v1alpha1.UnlockService service. By
@@ -71,6 +74,12 @@ func NewUnlockServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 			connect.WithSchema(unlockServiceMethods.ByName("Unlock")),
 			connect.WithClientOptions(opts...),
 		),
+		lock: connect.NewClient[v1alpha1.LockRequest, v1alpha1.LockResponse](
+			httpClient,
+			baseURL+UnlockServiceLockProcedure,
+			connect.WithSchema(unlockServiceMethods.ByName("Lock")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -78,6 +87,7 @@ func NewUnlockServiceClient(httpClient connect.HTTPClient, baseURL string, opts 
 type unlockServiceClient struct {
 	status *connect.Client[v1alpha1.StatusRequest, v1alpha1.StatusResponse]
 	unlock *connect.Client[v1alpha1.UnlockRequest, v1alpha1.UnlockResponse]
+	lock   *connect.Client[v1alpha1.LockRequest, v1alpha1.LockResponse]
 }
 
 // Status calls atoom.key.v1alpha1.UnlockService.Status.
@@ -90,10 +100,16 @@ func (c *unlockServiceClient) Unlock(ctx context.Context, req *connect.Request[v
 	return c.unlock.CallUnary(ctx, req)
 }
 
+// Lock calls atoom.key.v1alpha1.UnlockService.Lock.
+func (c *unlockServiceClient) Lock(ctx context.Context, req *connect.Request[v1alpha1.LockRequest]) (*connect.Response[v1alpha1.LockResponse], error) {
+	return c.lock.CallUnary(ctx, req)
+}
+
 // UnlockServiceHandler is an implementation of the atoom.key.v1alpha1.UnlockService service.
 type UnlockServiceHandler interface {
 	Status(context.Context, *connect.Request[v1alpha1.StatusRequest]) (*connect.Response[v1alpha1.StatusResponse], error)
 	Unlock(context.Context, *connect.Request[v1alpha1.UnlockRequest]) (*connect.Response[v1alpha1.UnlockResponse], error)
+	Lock(context.Context, *connect.Request[v1alpha1.LockRequest]) (*connect.Response[v1alpha1.LockResponse], error)
 }
 
 // NewUnlockServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -115,12 +131,20 @@ func NewUnlockServiceHandler(svc UnlockServiceHandler, opts ...connect.HandlerOp
 		connect.WithSchema(unlockServiceMethods.ByName("Unlock")),
 		connect.WithHandlerOptions(opts...),
 	)
+	unlockServiceLockHandler := connect.NewUnaryHandler(
+		UnlockServiceLockProcedure,
+		svc.Lock,
+		connect.WithSchema(unlockServiceMethods.ByName("Lock")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/atoom.key.v1alpha1.UnlockService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case UnlockServiceStatusProcedure:
 			unlockServiceStatusHandler.ServeHTTP(w, r)
 		case UnlockServiceUnlockProcedure:
 			unlockServiceUnlockHandler.ServeHTTP(w, r)
+		case UnlockServiceLockProcedure:
+			unlockServiceLockHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -136,4 +160,8 @@ func (UnimplementedUnlockServiceHandler) Status(context.Context, *connect.Reques
 
 func (UnimplementedUnlockServiceHandler) Unlock(context.Context, *connect.Request[v1alpha1.UnlockRequest]) (*connect.Response[v1alpha1.UnlockResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.UnlockService.Unlock is not implemented"))
+}
+
+func (UnimplementedUnlockServiceHandler) Lock(context.Context, *connect.Request[v1alpha1.LockRequest]) (*connect.Response[v1alpha1.LockResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.UnlockService.Lock is not implemented"))
 }

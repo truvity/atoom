@@ -5,6 +5,14 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **`key/yubikey`: the YubiKey driver over direct USB, first slice** (records [0026](docs/decisions/0026-one-yubikey-driver-over-direct-usb.md) and [0033](docs/decisions/0033-the-card-driver-lives-in-atoom.md), B17). A new Go module, pure Go with no cgo, Linux: a library that serves `KeyStoreService` and `UnlockService` for one YubiKey (firmware 5.7 or later), found by its serial (`Options.Serial`, required) among the cards nobody holds, over `key/usbccid` and `key/pivattest`. It holds `ES256`, `ES384` and `ECDH-P384` in the declared slots; it makes a key (only with `AllowFactoryDefaults`, with the factory management key) with the declared PIN and touch policies and serves a key the card holds only when its attestation states exactly those policies, the slot, the card's serial and a firmware at or above the floor. A lost session wipes the PIN and locks the driver; the next call finds the card again. A bounded queue and a budget on every exchange. Not yet: `CardService`, RSA, the PIN release (`unimplemented`), a thin main. The kit passes over a simulated card (the RS256 cases skipped).
+- **`key`: the PIN and touch policies of a card key, `PinHold` and `Lock`** (record 0026). `purpose.Declaration` gains `pin_policy` (`never`, `once`, `always`) and `touch_policy` (`never`, `always`), checked with the declaration and read by card drivers only. `PurposeInfo` gains `touch`. `UnlockRequest` gains `hold` (`PIN_HOLD_OPERATION`, the default: the PIN serves one operation of a key with PIN policy always; `PIN_HOLD_SESSION`: for the session, refused with `pin_session` when such a key needs no touch), and `UnlockService` gains `Lock`. Additive fields of `v1alpha1`.
+- **`key/pivattest/pivtest`: the management key, keys, signing, agreement, attestation and touch.** The model answers the AES management key (mutual authentication, SET MANAGEMENT KEY, its metadata, an optional touch), GENERATE of P-256 and P-384 keys with their policies, GENERAL AUTHENTICATE that signs and agrees under them, GET METADATA of a key slot and ATTEST through the test's `Options.Attest`; `Touch` and `NoTouch` say what the next wait for a touch gets. The new rules that were guessed are `assumed: R40` to `R46`.
+
 ## 0.15.0 - 2026-12-05
 
 One version for the whole repository: every library is tagged 0.15.0, changed or not.
