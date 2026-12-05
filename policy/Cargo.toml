@@ -19,7 +19,7 @@ atoom-signed = { path = "../signed" }
 atoom-socket = { path = "../socket" }
 atoom-source = { path = "../source" }
 # The reference engine, pinned exactly as sluis pins it (record 0019).
-cedar-policy = "=4.14.1"
+cedar-policy = "=4.15.0"
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
