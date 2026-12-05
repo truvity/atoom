@@ -12,6 +12,7 @@
 mod cases;
 mod config_secrets;
 mod counters;
+mod lease;
 mod list_watch;
 mod thin_main;
 

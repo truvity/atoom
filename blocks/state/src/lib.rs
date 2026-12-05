@@ -16,7 +16,8 @@
 //! signed config and the secrets over the source port ([`config`], [`secret`]; record 0032): the documents verified with
 //! `atoom-signed`, their items typed and validated by each kind's Protobuf message, `GetSignedConfig`, and secrets read by the name
 //! derived from their kind and id. Then the counters (record 0041): a counter kind kept in the temp or the durable store by its TTL, and
-//! `Count`, one conditional `Add` of the store per call.
+//! `Count`, one conditional `Add` of the store per call. Then the lease form (record 0042): a temp kind whose version only grows, kept
+//! after the lease ends for the time its declaration names.
 
 #[allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 mod generated {
@@ -30,6 +31,7 @@ pub mod config;
 pub mod conformance;
 pub mod files;
 pub mod hooks;
+mod lease;
 pub mod registry;
 pub mod secret;
 mod service;

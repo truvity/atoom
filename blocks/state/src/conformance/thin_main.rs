@@ -31,7 +31,7 @@ const CALLER: &str = "writer";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The kit's rules file for the caller `name` of the uid `uid`: every verb on `Note`; `get` and `create` on `Setting`, its own ids
-/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; `get`, `list` and `count` on the counter kind `Hits`; and
+/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; `get`, `list` and `count` on the counter kind `Hits`; every verb but `watch` and `apply` on the lease kind `Lease`; and
 /// `Describe`. Nothing on any other kind.
 fn rules(name: &str, uid: u32) -> serde_json::Value {
     serde_json::json!({
@@ -43,6 +43,7 @@ fn rules(name: &str, uid: u32) -> serde_json::Value {
             {"caller": name, "kind": "Rate", "verbs": ["get"]},
             {"caller": name, "kind": "Token", "verbs": ["get"]},
             {"caller": name, "kind": "Hits", "verbs": ["get", "list", "count"]},
+            {"caller": name, "kind": "Lease", "verbs": ["get", "list", "create", "update", "delete"]},
             {"caller": name, "verbs": ["describe"]},
         ],
     })
@@ -279,6 +280,7 @@ pub async fn thin_main(binary: &Path, store: &Path) -> Vec<Case> {
         run_case("thin_main_deny_by_default", deny_by_default(&served)).await,
         run_case("thin_main_own_ids", own_ids(&served)).await,
         run_case("thin_main_count", count(&served)).await,
+        run_case("thin_main_lease", lease(&served)).await,
         run_case("thin_main_watch_over_its_socket", Box::pin(watch(&served))).await,
         run_case(
             "thin_main_config_and_secrets",
@@ -419,6 +421,23 @@ async fn count(s: &Served) -> anyhow::Result<()> {
         "",
     )
     .context("a delete with no rule")
+}
+
+/// A lease kind declared in a file (`leaseHold`, record 0042) keeps its version across a release, over the socket.
+async fn lease(s: &Served) -> anyhow::Result<()> {
+    let c = s.rpc();
+    let a = addr("", "lease", "adapter/sync");
+    let version =
+        |r: &crate::atoom::state::v1alpha1::WriteResponse| r.items.first().map(|i| i.version);
+    let first = write(&c, vec![op(WireVerb::CREATE, a.clone(), b"a", 0)], "").await?;
+    let v1 = version(&first).context("no item")?;
+    write(&c, vec![op(WireVerb::DELETE, a.clone(), b"", v1)], "")
+        .await
+        .context("the release")?;
+    let second = write(&c, vec![op(WireVerb::CREATE, a, b"b", 0)], "").await?;
+    let v2 = version(&second).context("no item")?;
+    ensure!(v2 > v1, "the token {v2} is not above {v1}");
+    Ok(())
 }
 
 /// A rule with `own_ids` narrows the caller to the ids under its name.

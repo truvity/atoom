@@ -75,6 +75,8 @@ const KIND_KEYS: &[&str] = &[
     "messageDescriptors",
     "message_descriptors",
     "message",
+    "leaseHold",
+    "lease_hold",
 ];
 
 fn known_keys(v: &serde_json::Value, keys: &[&str], at: &str) -> Result<(), FileError> {
@@ -443,11 +445,16 @@ mod tests {
             schema: "s".into(),
             message_descriptors: vec![1],
             message: "m".into(),
+            lease_hold: buffa_types::google::protobuf::Duration {
+                seconds: 3,
+                ..Default::default()
+            }
+            .into(),
             ..KindDeclaration::default()
         };
         let v = serde_json::to_value(&k).unwrap();
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 14, "{keys:?}");
+        assert_eq!(keys.len(), 15, "{keys:?}");
         for key in keys {
             assert!(KIND_KEYS.contains(&key.as_str()), "{key}");
         }
