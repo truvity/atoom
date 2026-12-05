@@ -71,7 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/release/gate.sh "$GITHUB_SHA"
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - name: The tag set
         env:
           TAG: ${{ github.ref_name }}
@@ -99,7 +99,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - name: Consume the release
         env:
           TAG: ${{ github.ref_name }}
@@ -204,7 +204,7 @@ jobs:
           # The changelog section of this version, up to the next section.
           awk -v h="## $version " 'index($0, h) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md >notes.md
           [ -s notes.md ] || { echo "release: refused: CHANGELOG.md has no section for $version" >&2; exit 1; }
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - name: Log in to ghcr.io
         env:
           GITHUB_TOKEN: ${{ github.token }}
