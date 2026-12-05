@@ -5,7 +5,27 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## 0.15.0 - 2026-12-05
+
+One version for the whole repository: every library is tagged 0.15.0, changed or not.
+
+Libraries that changed since v0.14.0:
+- `blob/s3`
+- `blocks/seal`
+- `blocks/state`
+- `key`
+- `key/awskms`
+- `key/pivattest`
+- `key/software`
+- `key/usbccid`
+- `socket`
+- `source/appconfig`
+- `source/file`
+- `source/ssm`
+- `store`
+- `store/dynamodb`
+- `store/memory`
+- `transport/nats`
 
 ### Added
 
