@@ -111,7 +111,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       # A candidate is prepared by `just release-prepare`: the tree says the version it is built as.
       - name: The tree is prepared for this version
         if: ${{ !inputs.rehearsal }}
@@ -197,7 +197,7 @@ jobs:
           pattern: bin-*
           merge-multiple: true
           path: dist/bin
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - run: devbox run -- just release-assemble "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -308,7 +308,7 @@ jobs:
       # The tag run pushes the images to ghcr.io for the first time on a real release: the same script pushes them here to a registry that
       # this step starts and throws away (a multi-architecture manifest with a provenance attestation, pulled with no credential, kept by a
       # second push, an SBOM for each).
-      - uses: truvity/ci-actions/setup-devbox@82e404675ef3f826755e2939d1072cddcd07ed26 # v3.9.0
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - name: The push of the images, rehearsed on a throw-away registry
         run: devbox run -- just release-images-rehearsal "$VERSION"
       - name: Summary
