@@ -26,7 +26,7 @@ atoom-common = { path = "../common" }
 # The network listener (record 0027): the verifier's signatures (RS256, ES256) and the TLS provider, as the other crates of the
 # workspace already link it.
 aws-lc-rs = "1"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1"
 clap = { version = "4", features = ["derive", "string"], optional = true }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
