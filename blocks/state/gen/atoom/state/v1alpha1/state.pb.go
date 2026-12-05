@@ -1740,8 +1740,13 @@ type KindDeclaration struct {
 	// message's binary encoding (record 0032). Set with message, or neither; without them an item is served as its canonical JSON.
 	MessageDescriptors []byte `protobuf:"bytes,13,opt,name=message_descriptors,json=messageDescriptors,proto3" json:"message_descriptors,omitempty"`
 	Message            string `protobuf:"bytes,14,opt,name=message,proto3" json:"message,omitempty"` // the full name of the item's message in message_descriptors: "acme.config.v1.Rate"
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// The lease form (record 0042), for a temp kind whose item's version is a fencing token: it only grows. When a lease ends (its TTL
+	// passes, or a DELETE), the block keeps the item's highest version for this long, so that a create at the address continues from
+	// it. Setting it marks the kind a lease kind; it has no default, the declarer sets it because only the host knows how long a holder
+	// can stall, and it is at least ttl_max (ttl_default when ttl_max is unset). A lease kind declares no index. Unset: not a lease kind.
+	LeaseHold     *durationpb.Duration `protobuf:"bytes,15,opt,name=lease_hold,json=leaseHold,proto3" json:"lease_hold,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *KindDeclaration) Reset() {
@@ -1873,6 +1878,13 @@ func (x *KindDeclaration) GetMessage() string {
 	return ""
 }
 
+func (x *KindDeclaration) GetLeaseHold() *durationpb.Duration {
+	if x != nil {
+		return x.LeaseHold
+	}
+	return nil
+}
+
 var File_atoom_state_v1alpha1_state_proto protoreflect.FileDescriptor
 
 const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
@@ -1970,7 +1982,7 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"declaredBy\"^\n" +
 	"\vDeclaration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12;\n" +
-	"\x05kinds\x18\x02 \x03(\v2%.atoom.state.v1alpha1.KindDeclarationR\x05kinds\"\xd1\x04\n" +
+	"\x05kinds\x18\x02 \x03(\v2%.atoom.state.v1alpha1.KindDeclarationR\x05kinds\"\x8b\x05\n" +
 	"\x0fKindDeclaration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\asegment\x18\x02 \x01(\tR\asegment\x121\n" +
@@ -1988,7 +2000,9 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\apayload\x18\v \x01(\x0e2!.atoom.state.v1alpha1.PayloadFormR\apayload\x12\x1a\n" +
 	"\x06schema\x18\f \x01(\tB\x02\x18\x01R\x06schema\x12/\n" +
 	"\x13message_descriptors\x18\r \x01(\fR\x12messageDescriptors\x12\x18\n" +
-	"\amessage\x18\x0e \x01(\tR\amessage*J\n" +
+	"\amessage\x18\x0e \x01(\tR\amessage\x128\n" +
+	"\n" +
+	"lease_hold\x18\x0f \x01(\v2\x19.google.protobuf.DurationR\tleaseHold*J\n" +
 	"\vConsistency\x12\x1b\n" +
 	"\x17CONSISTENCY_UNSPECIFIED\x10\x00\x12\x10\n" +
 	"\fLINEARIZABLE\x10\x01\x12\f\n" +
@@ -2127,25 +2141,26 @@ var file_atoom_state_v1alpha1_state_proto_depIdxs = []int32{
 	31, // 26: atoom.state.v1alpha1.KindDeclaration.ttl_default:type_name -> google.protobuf.Duration
 	31, // 27: atoom.state.v1alpha1.KindDeclaration.ttl_max:type_name -> google.protobuf.Duration
 	7,  // 28: atoom.state.v1alpha1.KindDeclaration.payload:type_name -> atoom.state.v1alpha1.PayloadForm
-	11, // 29: atoom.state.v1alpha1.StateService.Get:input_type -> atoom.state.v1alpha1.GetRequest
-	13, // 30: atoom.state.v1alpha1.StateService.List:input_type -> atoom.state.v1alpha1.ListRequest
-	15, // 31: atoom.state.v1alpha1.StateService.Write:input_type -> atoom.state.v1alpha1.WriteRequest
-	18, // 32: atoom.state.v1alpha1.StateService.Watch:input_type -> atoom.state.v1alpha1.WatchRequest
-	22, // 33: atoom.state.v1alpha1.StateService.GetSignedConfig:input_type -> atoom.state.v1alpha1.GetSignedConfigRequest
-	24, // 34: atoom.state.v1alpha1.StateService.Describe:input_type -> atoom.state.v1alpha1.DescribeRequest
-	20, // 35: atoom.state.v1alpha1.StateService.Count:input_type -> atoom.state.v1alpha1.CountRequest
-	12, // 36: atoom.state.v1alpha1.StateService.Get:output_type -> atoom.state.v1alpha1.GetResponse
-	14, // 37: atoom.state.v1alpha1.StateService.List:output_type -> atoom.state.v1alpha1.ListResponse
-	17, // 38: atoom.state.v1alpha1.StateService.Write:output_type -> atoom.state.v1alpha1.WriteResponse
-	19, // 39: atoom.state.v1alpha1.StateService.Watch:output_type -> atoom.state.v1alpha1.WatchResponse
-	23, // 40: atoom.state.v1alpha1.StateService.GetSignedConfig:output_type -> atoom.state.v1alpha1.GetSignedConfigResponse
-	25, // 41: atoom.state.v1alpha1.StateService.Describe:output_type -> atoom.state.v1alpha1.DescribeResponse
-	21, // 42: atoom.state.v1alpha1.StateService.Count:output_type -> atoom.state.v1alpha1.CountResponse
-	36, // [36:43] is the sub-list for method output_type
-	29, // [29:36] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	31, // 29: atoom.state.v1alpha1.KindDeclaration.lease_hold:type_name -> google.protobuf.Duration
+	11, // 30: atoom.state.v1alpha1.StateService.Get:input_type -> atoom.state.v1alpha1.GetRequest
+	13, // 31: atoom.state.v1alpha1.StateService.List:input_type -> atoom.state.v1alpha1.ListRequest
+	15, // 32: atoom.state.v1alpha1.StateService.Write:input_type -> atoom.state.v1alpha1.WriteRequest
+	18, // 33: atoom.state.v1alpha1.StateService.Watch:input_type -> atoom.state.v1alpha1.WatchRequest
+	22, // 34: atoom.state.v1alpha1.StateService.GetSignedConfig:input_type -> atoom.state.v1alpha1.GetSignedConfigRequest
+	24, // 35: atoom.state.v1alpha1.StateService.Describe:input_type -> atoom.state.v1alpha1.DescribeRequest
+	20, // 36: atoom.state.v1alpha1.StateService.Count:input_type -> atoom.state.v1alpha1.CountRequest
+	12, // 37: atoom.state.v1alpha1.StateService.Get:output_type -> atoom.state.v1alpha1.GetResponse
+	14, // 38: atoom.state.v1alpha1.StateService.List:output_type -> atoom.state.v1alpha1.ListResponse
+	17, // 39: atoom.state.v1alpha1.StateService.Write:output_type -> atoom.state.v1alpha1.WriteResponse
+	19, // 40: atoom.state.v1alpha1.StateService.Watch:output_type -> atoom.state.v1alpha1.WatchResponse
+	23, // 41: atoom.state.v1alpha1.StateService.GetSignedConfig:output_type -> atoom.state.v1alpha1.GetSignedConfigResponse
+	25, // 42: atoom.state.v1alpha1.StateService.Describe:output_type -> atoom.state.v1alpha1.DescribeResponse
+	21, // 43: atoom.state.v1alpha1.StateService.Count:output_type -> atoom.state.v1alpha1.CountResponse
+	37, // [37:44] is the sub-list for method output_type
+	30, // [30:37] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_atoom_state_v1alpha1_state_proto_init() }

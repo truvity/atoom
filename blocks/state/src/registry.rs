@@ -6,7 +6,8 @@
 //! TTL, its index names, whether it may be watched or is self-scoped, and for a config kind the form of its payload and, optionally, the
 //! Protobuf message of its items with the message's protovalidate rules (record 0032). A counter kind (record 0041) is kept in the temp
 //! store when it has a TTL and in the durable store when it has none ([`Kind::store_class`]); it is never watchable, declares no index
-//! and is not sealed. Who may read or write a kind is each host's rules hook ([`crate::hooks::Rules`]), not the registry.
+//! and is not sealed. A temp kind that declares `lease_hold` is a lease kind (record 0042): its version only grows, and the block keeps
+//! the highest one for that long after the lease ends. Who may read or write a kind is each host's rules hook ([`crate::hooks::Rules`]), not the registry.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,6 +41,8 @@ pub struct Kind {
     pub ttl_default: Duration,
     /// The longest lifetime a writer may ask for; zero means the default is the maximum.
     pub ttl_max: Duration,
+    /// How long the block keeps the highest version of a lease after it ends (record 0042); zero for a kind that is not a lease kind.
+    pub lease_hold: Duration,
     /// The names of the declared indexes.
     pub indexes: Vec<String>,
     /// Whether the kind may be watched: its writes go to the store's change log.
@@ -74,6 +77,12 @@ impl Kind {
             Class::CLASS_COUNTER => Class::CLASS_TEMP,
             c => c,
         }
+    }
+
+    /// Whether the kind is a lease kind (record 0042): a temp kind that declares `lease_hold`, whose version only grows.
+    #[must_use]
+    pub fn is_lease(&self) -> bool {
+        !self.lease_hold.is_zero()
     }
 
     /// The full name of the Protobuf message of a config kind's items, when it declares one (record 0032).
@@ -230,6 +239,30 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
     if !ttl_max.is_zero() && ttl_default > ttl_max {
         return Err(bad("ttl_default is longer than ttl_max"));
     }
+    // The lease form (record 0042): a temp kind that declares how long the block keeps a lease's highest version after it ends.
+    let lease_hold = match k.lease_hold.as_option() {
+        None => Duration::ZERO,
+        Some(d) => {
+            let hold = duration_of(d).ok_or_else(|| bad("lease_hold is not a duration"))?;
+            let longest = if ttl_max.is_zero() {
+                ttl_default
+            } else {
+                ttl_max
+            };
+            if class != Class::CLASS_TEMP {
+                return Err(bad("only a temp kind is a lease kind (lease_hold)"));
+            }
+            if hold.is_zero() || hold < longest {
+                return Err(bad(
+                    "lease_hold is shorter than the longest TTL of the kind (ttl_max, or ttl_default when ttl_max is unset)",
+                ));
+            }
+            if !k.indexes.is_empty() {
+                return Err(bad("a lease kind declares no index"));
+            }
+            hold
+        }
+    };
     for (i, ix) in k.indexes.iter().enumerate() {
         if !valid_part(ix) {
             return Err(bad(&format!("index {i} is not a part of an address")));
@@ -298,6 +331,7 @@ fn check_kind(declared_by: &str, k: &KindDeclaration) -> Result<Kind, Declaratio
         treatment,
         ttl_default,
         ttl_max,
+        lease_hold,
         indexes: k.indexes.clone(),
         watchable: k.watchable,
         self_scoped: k.self_scoped,
@@ -679,6 +713,83 @@ mod tests {
         hashed.self_scoped = true;
         hashed.scope = Scope::SCOPE_EITHER.into();
         assert!(Registry::merge(&[decl("one", vec![hashed])]).is_ok());
+    }
+
+    #[test]
+    fn a_lease_kind_declares_a_hold_that_is_at_least_its_longest_ttl() {
+        fn secs(seconds: i64) -> PbDuration {
+            PbDuration {
+                seconds,
+                ..PbDuration::default()
+            }
+        }
+        let mut lease = kind("Lease", "lease", Class::CLASS_TEMP);
+        lease.ttl_default = secs(30).into();
+        lease.ttl_max = secs(300).into();
+        lease.lease_hold = secs(300).into();
+        let r = Registry::merge(&[decl("one", vec![lease.clone()])])
+            .expect("a hold as long as ttl_max");
+        let kind = r.by_segment("lease").expect("the kind");
+        assert!(kind.is_lease());
+        assert_eq!(kind.lease_hold, Duration::from_secs(300));
+        // A kind with no hold is no lease kind.
+        let plain = kind_decl_plain();
+        let r = Registry::merge(&[decl("one", vec![plain])]).expect("a temp kind");
+        assert!(!r.by_segment("ticket").expect("the kind").is_lease());
+        let cases: Vec<(&str, Change)> = vec![
+            (
+                "a hold shorter than ttl_max",
+                Box::new(|k| k.lease_hold = secs(299).into()),
+            ),
+            (
+                "a hold of zero",
+                Box::new(|k| k.lease_hold = secs(0).into()),
+            ),
+            (
+                "a negative hold",
+                Box::new(|k| k.lease_hold = secs(-1).into()),
+            ),
+            (
+                "a lease kind with an index",
+                Box::new(|k| k.indexes = vec!["by-holder".into()]),
+            ),
+            (
+                "a durable kind with a hold",
+                Box::new(|k| k.class = Class::CLASS_DURABLE.into()),
+            ),
+            (
+                "a counter kind with a hold",
+                Box::new(|k| k.class = Class::CLASS_COUNTER.into()),
+            ),
+            (
+                "a config kind with a hold",
+                Box::new(|k| {
+                    k.class = Class::CLASS_CONFIG.into();
+                    k.scope = Scope::SCOPE_SCOPE.into();
+                    k.payload = PayloadForm::PAYLOAD_FORM_ITEMS.into();
+                }),
+            ),
+        ];
+        for (what, change) in cases {
+            let mut k = lease.clone();
+            change(&mut k);
+            let e = Registry::merge(&[decl("one", vec![k])]).expect_err(what);
+            assert!(
+                e.problem.contains("lease") || e.problem.contains("TTL"),
+                "{what}: {e}"
+            );
+        }
+        // With no ttl_max, the default is the longest TTL.
+        let mut default_only = lease.clone();
+        default_only.ttl_max = None.into();
+        default_only.lease_hold = secs(29).into();
+        assert!(Registry::merge(&[decl("one", vec![default_only.clone()])]).is_err());
+        default_only.lease_hold = secs(30).into();
+        assert!(Registry::merge(&[decl("one", vec![default_only])]).is_ok());
+    }
+
+    fn kind_decl_plain() -> KindDeclaration {
+        kind("Ticket", "ticket", Class::CLASS_TEMP)
     }
 
     /// The descriptor set of the kit's typed config kind (`blocks/state/testdata/kit`).

@@ -34,10 +34,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use atoom_store::atoom::store::v1alpha1::{DriverItem, QueryRequest, TailLogResponse};
+use atoom_store::atoom::store::v1alpha1::{QueryRequest, TailLogResponse};
 
 use crate::atoom::state::v1alpha1::{Address, ChangeType, Item, WatchResponse};
-use crate::service::{from_timestamp, wire_item};
+use crate::lease;
+use crate::service::wire_item;
 use crate::store::{Engine, LogRows, StoreError};
 
 /// How long a stream may be silent before it says the latest resume point.
@@ -207,6 +208,8 @@ pub(crate) struct LogWatch<E> {
     /// When the claim is next renewed: the bookmark interval after the last claim or the last attempt to renew it. A stream
     /// that changes more often than the interval is renewed too, between its messages.
     renew_at: tokio::time::Instant,
+    /// Whether the kind is a lease kind (record 0042): an item past the lease's end is gone, though the store keeps it.
+    lease: bool,
     /// Held for the life of the stream.
     _slot: Slot,
 }
@@ -246,15 +249,15 @@ impl<E: Engine> LogWatch<E> {
             pending: None,
             deadline: tokio::time::Instant::now() + bookmark_every,
             renew_at: tokio::time::Instant::now() + bookmark_every,
+            lease: false,
             _slot: slot,
         }
     }
 
-    fn expired(&self, item: &DriverItem) -> bool {
-        item.expires_at
-            .as_option()
-            .and_then(from_timestamp)
-            .is_some_and(|e| e <= (self.now)())
+    /// The stream of a lease kind (record 0042): the item of a lease that has ended is gone, and the value is the kind's bytes.
+    pub(crate) fn lease(mut self, lease: bool) -> Self {
+        self.lease = lease;
+        self
     }
 
     /// Takes a row of the log into the run, or drops it when it is not about this watch. A row of another kind,
@@ -466,10 +469,12 @@ impl<E: Engine> LogWatch<E> {
                     .engine
                     .get(row.key.clone(), true)
                     .await
-                    .map_err(Ended::from)?
-                    .filter(|i| !self.expired(i));
-                match current {
-                    // Gone since the row was written (removed or expired): a delete, with no value.
+                    .map_err(Ended::from)?;
+                match current
+                    .as_ref()
+                    .and_then(|i| lease::seen(self.lease, i, (self.now)()))
+                {
+                    // Gone since the row was written (removed, expired, or a lease that has ended): a delete, with no value.
                     None => gone(row.sequence, self.epoch, row.version, address),
                     Some(item) => WatchResponse {
                         resume_point: row.sequence,
@@ -507,7 +512,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)] // a failed unwrap in a test is the failure
 
     use super::*;
-    use atoom_store::atoom::store::v1alpha1::QueryResponse;
+    use atoom_store::atoom::store::v1alpha1::{DriverItem, QueryResponse};
     use tokio::sync::mpsc;
 
     /// An engine that holds every key at version 1 with the value `v`: the stream reads an item at delivery. Its query

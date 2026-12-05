@@ -2,6 +2,7 @@
 //! (`service.rs`): what was sluis's (the rule matrix, the grant, the kinds' own exceptions, the audit facts) is the host's hooks here.
 //! The caller is the one the host names from the transport; no request field says who it is, and a request names no scope.
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
@@ -33,6 +34,7 @@ use crate::atoom::state::v1alpha1::{
 };
 use crate::config::{Config, ConfigBinding, ConfigError, Reloader, Snap};
 use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
+use crate::lease;
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
 use crate::secret::{SecretError, Secrets, secret_name};
 use crate::store::{AddError, Binding, Store, StoreError};
@@ -48,6 +50,9 @@ const ENVELOPE_MIN: usize = 34;
 
 /// The version of a secret item: a secret does not change under a running instance (record 0032).
 const SECRET_VERSION: u64 = 1;
+
+/// How often a write that reads a lease makes its step again when the condition it took from its read fails (another writer got in).
+const LEASE_ATTEMPTS: u32 = 3;
 
 /// The default and the largest page of a `List` (the driver's page is at most 500).
 const PAGE_DEFAULT: i32 = 100;
@@ -679,11 +684,10 @@ impl StateBlock {
         })
     }
 
-    fn expired(&self, item: &DriverItem) -> bool {
-        item.expires_at
-            .as_option()
-            .and_then(from_timestamp)
-            .is_some_and(|e| e <= self.now())
+    /// The item as a reader sees it, or None when it is not there: past the store's expiry, or, for a lease kind, past the lease's end
+    /// (record 0042).
+    fn seen<'a>(&self, kind: &Kind, item: &'a DriverItem) -> Option<Cow<'a, DriverItem>> {
+        lease::seen(kind.is_lease(), item, self.now())
     }
 
     /// The address of a key the driver returned: it must be this scope's, under `prefix`.
@@ -748,9 +752,9 @@ impl StateBlock {
                     .get(key, linearizable)
                     .await
                     .map_err(|_| blame(engine_down()))?;
-                match found {
-                    Some(i) if !self.expired(&i) => i,
-                    _ => return Err(blame(refuse(ErrorCode::NotFound, "absent", "address"))),
+                match found.as_ref().and_then(|i| self.seen(t.kind, i)) {
+                    Some(i) => i.into_owned(),
+                    None => return Err(blame(refuse(ErrorCode::NotFound, "absent", "address"))),
                 }
             }
             Class::CLASS_CONFIG => {
@@ -887,134 +891,220 @@ impl StateBlock {
             return Err(r);
         }
 
-        // 2. The shape of each write, and the store's transaction.
-        let now = self.now();
-        let mut conditions = Vec::new();
-        let mut condition_ops = Vec::new(); // the operation each condition belongs to
-        let (mut puts, mut deletes) = (Vec::new(), Vec::new());
-        let mut put_ops = Vec::new(); // (key, address, expiry shown to the writer)
-        for (i, op, t, verb, key, addr) in &planned {
-            let blame = |mut r: Refuse| {
-                r.kind = Some(t.kind.name.clone());
-                r.verb = Some(*verb);
-                r
-            };
-            let expect = match verb {
-                Verb::Create => Some(Expect::Absent(true)),
-                Verb::Update if op.if_version == 0 => {
-                    return Err(blame(refuse(
+        // 2. The shape of each write, and the store's transaction. A lease kind (record 0042) reads its address first: a create over a
+        // lease that has ended is a write at the version the item still has, and a delete ends the lease and keeps the item. A condition
+        // that the block took from that read and that fails means another writer got in between, and the step is made again.
+        let mut attempt = 0;
+        let (done, put_ops) = loop {
+            let now = self.now();
+            let mut conditions = Vec::new();
+            let mut condition_ops = Vec::new(); // the operation each condition belongs to
+            let mut from_read = HashSet::new(); // the operations whose condition the block took from its read of a lease
+            let (mut puts, mut deletes) = (Vec::new(), Vec::new());
+            let mut put_ops = Vec::new(); // (key, address, expiry shown to the writer, whether a lease)
+            for (i, op, t, verb, key, addr) in &planned {
+                let blame = |mut r: Refuse| {
+                    r.kind = Some(t.kind.name.clone());
+                    r.verb = Some(*verb);
+                    r
+                };
+                let version_gone = || {
+                    blame(refuse(
                         ErrorCode::Aborted,
                         "version",
                         format!("operations[{i}].if_version"),
-                    )));
+                    ))
+                };
+                let lease = if t.kind.is_lease()
+                    && matches!(verb, Verb::Create | Verb::Update | Verb::Delete)
+                {
+                    let found = self
+                        .store(class)?
+                        .get(key.clone(), true)
+                        .await
+                        .map_err(|_| blame(engine_down()))?;
+                    Some(lease::state(found.as_ref(), now))
+                } else {
+                    None
+                };
+                let expect = match (verb, lease) {
+                    (Verb::Create, Some(lease::State::Live(_))) => {
+                        return Err(blame(refuse(
+                            ErrorCode::AlreadyExists,
+                            "taken",
+                            format!("operations[{i}].address"),
+                        )));
+                    }
+                    (Verb::Create, Some(lease::State::Ended(v))) => {
+                        from_read.insert(*i);
+                        Some(Expect::Version(v))
+                    }
+                    (Verb::Create, Some(lease::State::Free)) => {
+                        from_read.insert(*i);
+                        Some(Expect::Absent(true))
+                    }
+                    (Verb::Create, None) => Some(Expect::Absent(true)),
+                    (Verb::Update, _) if op.if_version == 0 => return Err(version_gone()),
+                    (Verb::Update, Some(lease::State::Free | lease::State::Ended(_))) => {
+                        return Err(version_gone());
+                    }
+                    (Verb::Update, _) => Some(Expect::Version(op.if_version)),
+                    (Verb::Delete, Some(lease::State::Live(v))) => {
+                        if op.if_version == 0 {
+                            from_read.insert(*i);
+                        } else if op.if_version != v {
+                            return Err(version_gone());
+                        }
+                        Some(Expect::Version(v))
+                    }
+                    // A lease that has ended or is not there: a delete of it removes nothing, and at a version it is not at it is
+                    // refused, as the store port does for an item that is gone.
+                    (Verb::Delete, Some(_)) if op.if_version != 0 => return Err(version_gone()),
+                    (Verb::Delete, Some(_)) => continue,
+                    (Verb::Delete, None) if op.if_version != 0 => {
+                        Some(Expect::Version(op.if_version))
+                    }
+                    _ => None,
+                };
+                if let Some(expect) = expect {
+                    conditions.push(Condition {
+                        key: key.clone(),
+                        expect: Some(expect),
+                        ..Condition::default()
+                    });
+                    condition_ops.push(*i);
                 }
-                Verb::Update => Some(Expect::Version(op.if_version)),
-                Verb::Delete if op.if_version != 0 => Some(Expect::Version(op.if_version)),
-                _ => None,
-            };
-            if let Some(expect) = expect {
-                conditions.push(Condition {
-                    key: key.clone(),
-                    expect: Some(expect),
-                    ..Condition::default()
-                });
-                condition_ops.push(*i);
-            }
-            if *verb == Verb::Delete {
-                deletes.push(Delete {
-                    key: key.clone(),
-                    log: t.kind.watchable,
-                    ..Delete::default()
-                });
-                continue;
-            }
+                if *verb == Verb::Delete {
+                    if lease.is_some() {
+                        // The lease ends now and the item stays for `lease_hold`: the version only grows (record 0042).
+                        let keep = now
+                            .checked_add(t.kind.lease_hold)
+                            .ok_or_else(|| blame(engine_down()))?;
+                        puts.push(Put {
+                            key: key.clone(),
+                            value: lease::frame(now, &[]),
+                            expires_at: Some(to_timestamp(keep)).into(),
+                            log: t.kind.watchable,
+                            ..Put::default()
+                        });
+                    } else {
+                        deletes.push(Delete {
+                            key: key.clone(),
+                            log: t.kind.watchable,
+                            ..Delete::default()
+                        });
+                    }
+                    continue;
+                }
 
-            // The TTL: the block computes the expiry itself.
-            let bad_ttl = || {
-                blame(refuse(
-                    ErrorCode::InvalidArgument,
-                    "ttl",
-                    format!("operations[{i}].ttl"),
-                ))
-            };
-            let given = op
-                .ttl
-                .as_option()
-                .map(|d| duration_of(d).ok_or_else(bad_ttl))
-                .transpose()?;
-            let ttl = ttl_of(t.kind, given).map_err(|()| bad_ttl())?;
-            let expires = ttl.and_then(|d| now.checked_add(d));
-
-            let mut indexes = Vec::with_capacity(op.indexes.len());
-            for (j, ix) in op.indexes.iter().enumerate() {
-                if !t.kind.indexes.contains(&ix.name) {
-                    return Err(blame(refuse(
+                // The TTL: the block computes the expiry itself.
+                let bad_ttl = || {
+                    blame(refuse(
                         ErrorCode::InvalidArgument,
-                        "index",
-                        format!("operations[{i}].indexes[{j}]"),
-                    )));
+                        "ttl",
+                        format!("operations[{i}].ttl"),
+                    ))
+                };
+                let given = op
+                    .ttl
+                    .as_option()
+                    .map(|d| duration_of(d).ok_or_else(bad_ttl))
+                    .transpose()?;
+                let ttl = ttl_of(t.kind, given).map_err(|()| bad_ttl())?;
+                let expires = ttl.and_then(|d| now.checked_add(d));
+
+                let mut indexes = Vec::with_capacity(op.indexes.len());
+                for (j, ix) in op.indexes.iter().enumerate() {
+                    if !t.kind.indexes.contains(&ix.name) {
+                        return Err(blame(refuse(
+                            ErrorCode::InvalidArgument,
+                            "index",
+                            format!("operations[{i}].indexes[{j}]"),
+                        )));
+                    }
+                    indexes.push(StoreIndexEntry {
+                        name: ix.name.clone(),
+                        value: ix.value.clone(),
+                        ..StoreIndexEntry::default()
+                    });
                 }
-                indexes.push(StoreIndexEntry {
-                    name: ix.name.clone(),
-                    value: ix.value.clone(),
-                    ..StoreIndexEntry::default()
+
+                let schema = || {
+                    blame(refuse(
+                        ErrorCode::InvalidArgument,
+                        "schema",
+                        format!("operations[{i}].value"),
+                    ))
+                };
+                // A sealed kind carries a seal envelope, which the block never opens.
+                if t.kind.treatment == Treatment::TREATMENT_SEALED && !envelope_ok(&op.value) {
+                    return Err(schema());
+                }
+                if let Some(v) = &self.values
+                    && !v.check(t.kind, &t.tenant, &t.id, &op.value)
+                {
+                    return Err(schema());
+                }
+
+                // A lease item keeps the lease's end in its value, and the store's expiry is `lease_hold` later (record 0042).
+                let (value, keep) = if t.kind.is_lease() {
+                    let ends = expires.ok_or_else(bad_ttl)?;
+                    let keep = ends.checked_add(t.kind.lease_hold).ok_or_else(bad_ttl)?;
+                    (lease::frame(ends, &op.value), Some(keep))
+                } else {
+                    (op.value.clone(), expires)
+                };
+                puts.push(Put {
+                    key: key.clone(),
+                    value,
+                    expires_at: keep.map(to_timestamp).into(),
+                    indexes,
+                    log: t.kind.watchable,
+                    ..Put::default()
                 });
+                put_ops.push((key.clone(), addr.clone(), expires, t.kind.is_lease()));
             }
 
-            let schema = || {
-                blame(refuse(
-                    ErrorCode::InvalidArgument,
-                    "schema",
-                    format!("operations[{i}].value"),
-                ))
+            let tx = TransactRequest {
+                conditions,
+                puts,
+                deletes,
+                ..TransactRequest::default()
             };
-            // A sealed kind carries a seal envelope, which the block never opens.
-            if t.kind.treatment == Treatment::TREATMENT_SEALED && !envelope_ok(&op.value) {
-                return Err(schema());
+            // Every operation was the delete of a lease that is not there: nothing to write.
+            if tx.conditions.is_empty() && tx.puts.is_empty() && tx.deletes.is_empty() {
+                return Ok(WriteResponse::default());
             }
-            if let Some(v) = &self.values
-                && !v.check(t.kind, &t.tenant, &t.id, &op.value)
-            {
-                return Err(schema());
-            }
-
-            puts.push(Put {
-                key: key.clone(),
-                value: op.value.clone(),
-                expires_at: expires.map(to_timestamp).into(),
-                indexes,
-                log: t.kind.watchable,
-                ..Put::default()
-            });
-            put_ops.push((key.clone(), addr.clone(), expires));
-        }
-
-        let tx = TransactRequest {
-            conditions,
-            puts,
-            deletes,
-            ..TransactRequest::default()
-        };
-        let verbs: Vec<Verb> = planned.iter().map(|p| p.3).collect();
-        let done = self
-            .transact(class, tx, &condition_ops, &verbs)
-            .await
-            .map_err(|mut r| {
-                if let Some(p) = planned.iter().find(|p| Some(p.0) == r.op) {
-                    r.kind = Some(p.2.kind.name.clone());
-                    r.verb = Some(p.3);
+            let verbs: Vec<Verb> = planned.iter().map(|p| p.3).collect();
+            match self.transact(class, tx, &condition_ops, &verbs).await {
+                Ok(done) => break (done, put_ops),
+                Err(r)
+                    if attempt < LEASE_ATTEMPTS && r.op.is_some_and(|o| from_read.contains(&o)) =>
+                {
+                    attempt += 1;
                 }
-                r
-            })?;
+                Err(mut r) => {
+                    if let Some(p) = planned.iter().find(|p| Some(p.0) == r.op) {
+                        r.kind = Some(p.2.kind.name.clone());
+                        r.verb = Some(p.3);
+                    }
+                    return Err(r);
+                }
+            }
+        };
 
         let mut items = Vec::with_capacity(put_ops.len());
-        for (key, address, expires) in put_ops {
+        for (key, address, expires, lease) in put_ops {
             let written = done
                 .items
                 .iter()
                 .find(|i| i.key == key)
                 .ok_or_else(engine_down)?;
-            let mut item = wire_item(address, written);
+            let mut item = if lease {
+                wire_item(address, &lease::shown(written))
+            } else {
+                wire_item(address, written)
+            };
             if item.expires_at.as_option().is_none() {
                 item.expires_at = expires.map(to_timestamp).into();
             }
@@ -1028,8 +1118,9 @@ impl StateBlock {
 
     /// Runs the transaction. A failed condition is `already_exists`/`taken` for a create and `aborted`/`version` for the rest.
     ///
-    /// There is no retry over an expired item. The store port settles it in the driver: an item past its expiry does not exist for a
-    /// condition, so a `CREATE` over one holds and starts again at version 1, and an `UPDATE` at its old version is `aborted`.
+    /// There is no retry over an expired item here. The store port settles it in the driver: an item past its expiry does not exist for a
+    /// condition, so a `CREATE` over one holds and a version is not given back, and an `UPDATE` at its old version is `aborted`. A lease
+    /// kind is judged by its own end before the store is asked (record 0042).
     async fn transact(
         &self,
         class: Class,
@@ -1192,8 +1283,9 @@ impl StateBlock {
                 let mut items = Vec::with_capacity(resp.items.len());
                 for it in &resp.items {
                     let a = self.address_of(&it.key, &prefix).map_err(blame)?;
-                    if !self.expired(it) {
-                        items.push(wire_item(a, it));
+                    // A short page is not the last: a lease that has ended is skipped, and the token goes on.
+                    if let Some(it) = self.seen(kind, it) {
+                        items.push(wire_item(a, &it));
                     }
                 }
                 // A kind that is not watchable has no change log, and so no resume point and no epoch.
@@ -1375,7 +1467,8 @@ impl StateBlock {
             // A watch from 0 was given no point, so there is nothing it could say it had delivered up to.
             req.resume_point != 0,
             slot,
-        );
+        )
+        .lease(kind.is_lease());
         let events = self.events.clone();
         let caller = caller.to_owned();
         let kind_name = kind.name.clone();
