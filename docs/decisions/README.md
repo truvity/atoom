@@ -50,6 +50,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0038](0038-how-a-driver-runs-as-a-lambda-extension.md) | How a driver runs as a Lambda extension: an extension mode in the thin main (`ATOOM_<ID>_ARGS`, registered once its socket answers), one file in the zip, arm64 only, reproducible (partly supersedes 0010) | 2026-12-03 |
 | [0040](0040-one-wrap-method-for-the-seal-block.md) | One wrap method for the seal block on every installation shape: ECDH P-384 through the key port, no symmetric mode, tenants kept apart by seal scopes | 2026-12-03 |
 | [0041](0041-the-counters-of-the-state-block.md) | The counters of the state block: a counter kind kept in the temp or the durable store by its TTL, the verb `Count` with its ceiling, the counter read on `Item.counter`, the start refused over a store without `Add` (partly supersedes 0028) | 2026-12-04 |
+| [0042](0042-the-lease-form-of-a-temp-kind.md) | The lease form of a temp kind: a version, the fencing token, that only grows, because the block keeps the expired item for a `lease_hold` the declaration names; a release by `DELETE` ends the lease and keeps the item (refines 0028) | 2026-12-06 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 

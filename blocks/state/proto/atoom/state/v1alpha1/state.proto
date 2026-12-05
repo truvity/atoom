@@ -242,6 +242,11 @@ message KindDeclaration {
   // message's binary encoding (record 0032). Set with message, or neither; without them an item is served as its canonical JSON.
   bytes message_descriptors = 13;
   string message = 14;                            // the full name of the item's message in message_descriptors: "acme.config.v1.Rate"
+  // The lease form (record 0042), for a temp kind whose item's version is a fencing token: it only grows. When a lease ends (its TTL
+  // passes, or a DELETE), the block keeps the item's highest version for this long, so that a create at the address continues from
+  // it. Setting it marks the kind a lease kind; it has no default, the declarer sets it because only the host knows how long a holder
+  // can stall, and it is at least ttl_max (ttl_default when ttl_max is unset). A lease kind declares no index. Unset: not a lease kind.
+  google.protobuf.Duration lease_hold = 15;
 }
 
 // Class is the storage class of a kind: which binding of the instance holds it.

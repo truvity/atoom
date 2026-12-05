@@ -47,6 +47,10 @@ const TICKET_MAX: Duration = Duration::from_secs(600);
 /// The TTLs of the kit's watchable temp kinds (`signal`, `claim`).
 const SIGNAL_DEFAULT: Duration = Duration::from_secs(600);
 const SIGNAL_MAX: Duration = Duration::from_secs(3600);
+/// The TTLs of the kit's lease kind (`lease`, record 0042), and how long the block keeps a lease's highest version after it ends.
+pub(super) const LEASE_DEFAULT: Duration = Duration::from_secs(30);
+pub(super) const LEASE_MAX: Duration = Duration::from_secs(300);
+pub(super) const LEASE_HOLD: Duration = Duration::from_secs(3600);
 /// The TTLs of the kit's counter kind with a lifetime (`hits`).
 pub(super) const HITS_DEFAULT: Duration = Duration::from_secs(60);
 pub(super) const HITS_MAX: Duration = Duration::from_secs(600);
@@ -77,7 +81,8 @@ pub(super) const KIT_DESCRIPTORS: &[u8] = include_bytes!("../../testdata/kit/kit
 /// with no message (`plan`), a config kind typed by the message `atoom.statekit.v1.Rate` (`rate`, record 0032), an opaque config kind
 /// (`notice`), a secret kind (`token`), a watchable temp kind of the scope (`signal`), a self-scoped one (`claim`) and a watchable
 /// durable kind of either scope (`wrap`, record 0030), written in a tenant or with none; and two counter kinds (record 0041): `hits`, of
-/// a tenant, with a TTL, so kept in the temp store, and `total`, of the scope, with none, so kept in the durable store.
+/// a tenant, with a TTL, so kept in the temp store, and `total`, of the scope, with none, so kept in the durable store; and a lease kind
+/// (record 0042), `lease`, a watchable temp kind of the scope with a `lease_hold`.
 #[must_use]
 pub fn declaration() -> Declaration {
     let mut note = kind_decl("Note", "note", Class::CLASS_DURABLE, Scope::SCOPE_TENANT);
@@ -119,11 +124,16 @@ pub fn declaration() -> Declaration {
     hits.ttl_default = pb(HITS_DEFAULT).into();
     hits.ttl_max = pb(HITS_MAX).into();
     let total = kind_decl("Total", "total", Class::CLASS_COUNTER, Scope::SCOPE_SCOPE);
+    let mut lease = kind_decl("Lease", "lease", Class::CLASS_TEMP, Scope::SCOPE_SCOPE);
+    lease.ttl_default = pb(LEASE_DEFAULT).into();
+    lease.ttl_max = pb(LEASE_MAX).into();
+    lease.lease_hold = pb(LEASE_HOLD).into();
+    lease.watchable = true;
     Declaration {
         name: "state-kit".into(),
         kinds: vec![
             note, setting, vault, ticket, plan, rate, notice, token, signal, claim, wrap, hits,
-            total,
+            total, lease,
         ],
         ..Declaration::default()
     }
@@ -444,6 +454,7 @@ pub async fn suite(store: Client) -> Vec<Case> {
     cases.extend(Box::pin(super::list_watch::suite(&store)).await);
     cases.extend(Box::pin(config_secrets::suite(&store)).await);
     cases.extend(Box::pin(super::counters::suite(&store)).await);
+    cases.extend(Box::pin(super::lease::suite(&store)).await);
     cases
 }
 
