@@ -1131,9 +1131,13 @@ func (x *EraseResponse) GetWraps() uint32 {
 
 // RewrapRequest asks for one rewrap pass.
 type RewrapRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Also remove the wraps of the recipients that the host's list no longer holds, once the wraps of the listed ones are written (docs/seal-block.md,
+	// "Removing a recipient"). The pass then makes the wraps match the list. It is refused (failed_precondition, reason recipients) when the host gave
+	// the block no list, and it never removes this instance's own wrap. The host's rules are asked for the operation rewrap_remove as well.
+	RemoveUnlisted bool `protobuf:"varint,1,opt,name=remove_unlisted,json=removeUnlisted,proto3" json:"remove_unlisted,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RewrapRequest) Reset() {
@@ -1166,10 +1170,18 @@ func (*RewrapRequest) Descriptor() ([]byte, []int) {
 	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{18}
 }
 
+func (x *RewrapRequest) GetRemoveUnlisted() bool {
+	if x != nil {
+		return x.RemoveUnlisted
+	}
+	return false
+}
+
 // RewrapResponse says what the pass did.
 type RewrapResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Written       uint32                 `protobuf:"varint,1,opt,name=written,proto3" json:"written,omitempty"` // the wraps written for recipients that lacked one
+	Removed       uint32                 `protobuf:"varint,2,opt,name=removed,proto3" json:"removed,omitempty"` // the wraps removed for recipients not in the list; 0 unless remove_unlisted was set
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1207,6 +1219,13 @@ func (*RewrapResponse) Descriptor() ([]byte, []int) {
 func (x *RewrapResponse) GetWritten() uint32 {
 	if x != nil {
 		return x.Written
+	}
+	return 0
+}
+
+func (x *RewrapResponse) GetRemoved() uint32 {
+	if x != nil {
+		return x.Removed
 	}
 	return 0
 }
@@ -1570,10 +1589,12 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\bpurposes\x18\x02 \x03(\tR\bpurposes\x12$\n" +
 	"\rauthorization\x18\x03 \x01(\fR\rauthorization\"%\n" +
 	"\rEraseResponse\x12\x14\n" +
-	"\x05wraps\x18\x01 \x01(\rR\x05wraps\"\x0f\n" +
-	"\rRewrapRequest\"*\n" +
+	"\x05wraps\x18\x01 \x01(\rR\x05wraps\"8\n" +
+	"\rRewrapRequest\x12'\n" +
+	"\x0fremove_unlisted\x18\x01 \x01(\bR\x0eremoveUnlisted\"D\n" +
 	"\x0eRewrapResponse\x12\x18\n" +
-	"\awritten\x18\x01 \x01(\rR\awritten\"\x8e\x01\n" +
+	"\awritten\x18\x01 \x01(\rR\awritten\x12\x18\n" +
+	"\aremoved\x18\x02 \x01(\rR\aremoved\"\x8e\x01\n" +
 	"\x16MarkCompromisedRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x1e\n" +

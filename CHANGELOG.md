@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **`blocks/seal`: `Rewrap` can also remove the wraps of the recipients that are no longer listed** (additive; no record: [record 0040](docs/decisions/0040-one-wrap-method-for-the-seal-block.md) already has the recipients' list and `Rewrap`, and this makes the wraps match the list). `RewrapRequest.remove_unlisted` and `RewrapResponse.removed` (new fields of the contract), so a host with one recipient per node drops a node, or a lost card, with the call that adds wraps, and can run it again and again with the same list. For each data key this instance opens it writes the wraps of the listed recipients first and then removes the others'; it never removes its own wrap, never leaves a key with no wrap (the delete of a key is one transaction guarded by the version of this instance's own wrap), leaves a key it has no wrap of, and is refused with `failed_precondition`/`recipients` when the host gave the block no list, and with `unavailable`/`wrap` for a list that is empty or without this instance. The host's rules see a new operation, `seal.OpRewrapRemove` (`rewrap_remove`), after `rewrap`; the facts gain `seal.EventUnwrap` (`wrap.remove`); there is a new reason `seal.ReasonRecipients`. Changed with it: `Rewrap` drops the cached keys whose wrap for this instance is gone before it reads the list, so an instance removed from the list forgets its keys at its next pass, though that pass is refused. The store port is unchanged. See [Removing a recipient](blocks/seal/docs/seal-block.md#removing-a-recipient).
+
 ## v0.16.1 - 2026-12-11
 
 One version for the whole repository: every library is tagged 0.16.1, changed or not.

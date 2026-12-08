@@ -40,6 +40,7 @@ const (
 	ReasonWrap        = "wrap"        // the key exists and is not wrapped for this instance yet, or this instance is not a recipient
 	ReasonStore       = "store"       // the store port did not answer
 	ReasonKey         = "key"         // the key port did not answer
+	ReasonRecipients  = "recipients"  // a Rewrap that removes wraps, and the host gave the block no list of recipients to match them to
 	ReasonCompromised = "compromised" // the current generation is marked compromised and no newer one exists
 )
 
@@ -169,6 +170,8 @@ func (b *Block) failure(ctx context.Context, op Op, p string, err error, forOpen
 		return b.refuse(ctx, op, p, connect.CodePermissionDenied, ReasonOpen, "")
 	case errors.Is(err, errNoKey):
 		return b.refuse(ctx, op, p, connect.CodePermissionDenied, ReasonCreate, "")
+	case errors.Is(err, errNoList):
+		return b.refuse(ctx, op, p, connect.CodeFailedPrecondition, ReasonRecipients, "")
 	case errors.Is(err, errNotWrapped), errors.Is(err, errNoSelf):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonWrap, "")
 	case errors.Is(err, errStore):
@@ -561,13 +564,27 @@ func (b *Block) MarkCompromised(ctx context.Context, req *connect.Request[sealv1
 
 // Rewrap runs one rewrap pass: every data key that this instance opens is wrapped for each recipient that lacks a wrap, and keys whose
 // wrap for this instance is gone are dropped from the cache. A host runs it on a timer, and after a change of its recipients.
-func (b *Block) Rewrap(ctx context.Context, _ *connect.Request[sealv1alpha1.RewrapRequest]) (*connect.Response[sealv1alpha1.RewrapResponse], error) {
+//
+// With RemoveUnlisted the pass also removes, once the wraps of the listed recipients are written, the wraps of every recipient that the
+// list does not hold, for each data key this instance opens: the wraps then match the list. Called again with the same list it does
+// nothing. It never removes this instance's own wrap and never leaves a data key with no wrap, and it is refused when the host gave the
+// block no list of recipients (docs/seal-block.md, "Removing a recipient").
+func (b *Block) Rewrap(ctx context.Context, req *connect.Request[sealv1alpha1.RewrapRequest]) (*connect.Response[sealv1alpha1.RewrapResponse], error) {
+	remove := req.Msg.GetRemoveUnlisted()
 	if _, err := b.decide(ctx, Request{Op: OpRewrap}, ""); err != nil {
 		return nil, err
 	}
-	n, err := b.rewrap(ctx)
+	if remove {
+		if _, err := b.decide(ctx, Request{Op: OpRewrapRemove}, "remove_unlisted"); err != nil {
+			return nil, err
+		}
+	}
+	written, removed, err := b.rewrap(ctx, remove)
 	if err != nil {
 		return nil, b.failure(ctx, OpRewrap, "", err, false)
 	}
-	return connect.NewResponse(&sealv1alpha1.RewrapResponse{Written: uint32(min(n, 1<<31))}), nil //nolint:gosec // bounded by the min
+	return connect.NewResponse(&sealv1alpha1.RewrapResponse{
+		Written: uint32(min(written, 1<<31)), //nolint:gosec // bounded by the min
+		Removed: uint32(min(removed, 1<<31)), //nolint:gosec // bounded by the min
+	}), nil
 }

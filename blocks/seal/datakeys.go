@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"connectrpc.com/connect"
@@ -25,6 +26,10 @@ var errNotWrapped = errors.New("seal: the data key has no wrap for this instance
 
 // errNoSelf says this instance is not among the recipients, so a key it made would be lost with its cache entry.
 var errNoSelf = errors.New("seal: this instance's wrapping key is not among the recipients")
+
+// errNoList says a pass was asked to remove the wraps of recipients that are not listed, and the host gave the block no list to match them
+// to: with none, the recipients are this instance alone and every other wrap would go.
+var errNoList = errors.New("seal: no list of recipients to match the wraps to")
 
 // errKeyPort is a call to the key port that failed.
 var errKeyPort = errors.New("seal: the key port failed")
@@ -360,37 +365,44 @@ func (b *Block) erase(ctx context.Context, l line) (int, error) {
 }
 
 // rewrap is one rewrap pass: for each data key this instance can open, it writes a wrap for every recipient that lacks one, and it drops
-// from the cache every key whose wrap for this instance is gone (an Erase on another instance). It is idempotent: a create that finds the
-// wrap there is fine.
-func (b *Block) rewrap(ctx context.Context) (int, error) {
-	recips, err := b.recipients(ctx)
-	if err != nil {
-		return 0, err
+// from the cache every key whose wrap for this instance is gone (an Erase on another instance, or this instance's removal from the
+// recipients). It is idempotent: a create that finds the wrap there is fine.
+//
+// With remove, it then removes the wraps of the recipients that the list does not hold, from each key whose own wrap it saw and whose
+// own wraps for the listed recipients are written (removeUnlisted). The cache is dropped before the list is read, so an instance that is
+// no longer a recipient forgets its keys even though the pass then refuses it.
+func (b *Block) rewrap(ctx context.Context, remove bool) (written, removed int, err error) {
+	if remove && b.opts.Recipients == nil {
+		return 0, 0, errNoList
 	}
 	all, err := b.listWraps(ctx, b.wrapsPrefix())
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	have := map[keyRef]map[string]bool{}
+	have := map[keyRef]map[string]wrapItem{}
 	for _, w := range all {
 		if have[w.ref] == nil {
-			have[w.ref] = map[string]bool{}
+			have[w.ref] = map[string]wrapItem{}
 		}
-		have[w.ref][w.recipient] = true
+		have[w.ref][w.recipient] = w
 	}
 	b.dropErased(have)
 	if err := b.dropMarked(ctx); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	written := 0
+	recips, err := b.recipients(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	failed := map[keyRef]bool{}
 	var errs []error
 	for ref, got := range have {
-		if !got[b.recipient] {
+		if _, ok := got[b.recipient]; !ok {
 			continue // not this instance's to open: another will wrap it for this one
 		}
 		var missing []recipient
 		for _, r := range recips {
-			if !got[r.label] {
+			if _, ok := got[r.label]; !ok {
 				missing = append(missing, r)
 			}
 		}
@@ -415,15 +427,58 @@ func (b *Block) rewrap(ctx context.Context) (int, error) {
 			return nil
 		})
 		if err != nil {
+			failed[ref] = true
 			errs = append(errs, err)
 		}
 	}
-	return written, errors.Join(errs...)
+	if remove {
+		n, err := b.removeUnlisted(ctx, have, recips, failed)
+		removed = n
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return written, removed, errors.Join(errs...)
+}
+
+// removeUnlisted removes, from each data key whose wrap for this instance exists, the wraps of the recipients that are not in recips. It
+// leaves alone a key that this instance has no wrap of (it cannot tell that the key keeps a wrap that someone can open), and a key whose
+// pass of wrapping failed (the listed recipients may still lack theirs). This instance's own wrap is in recips, because recipients checks
+// that, and is never a victim. The delete of each key is guarded by the version of the own wrap (deleteForeign), so a key is not left with
+// no wrap even when it is erased at the same moment.
+func (b *Block) removeUnlisted(ctx context.Context, have map[keyRef]map[string]wrapItem, recips []recipient, failed map[keyRef]bool) (int, error) {
+	listed := make(map[string]bool, len(recips))
+	for _, r := range recips {
+		listed[r.label] = true
+	}
+	var groups []foreign
+	for ref, got := range have {
+		own, ok := got[b.recipient]
+		if !ok || failed[ref] || own.version == 0 {
+			continue
+		}
+		g := foreign{own: own}
+		for label, w := range got {
+			if !listed[label] && label != b.recipient {
+				g.victims = append(g.victims, w)
+			}
+		}
+		if len(g.victims) > 0 {
+			sort.Slice(g.victims, func(i, j int) bool { return g.victims[i].recipient < g.victims[j].recipient })
+			groups = append(groups, g)
+		}
+	}
+	sort.Slice(groups, func(i, j int) bool { return b.wrapKey(groups[i].own.ref, "") < b.wrapKey(groups[j].own.ref, "") })
+	gone, err := b.deleteForeign(ctx, groups)
+	for _, w := range gone {
+		b.observe(ctx, Event{Action: EventUnwrap, Purpose: w.ref.purpose, Scope: w.ref.scope, Generation: w.ref.generation, Recipient: w.recipient})
+	}
+	return len(gone), err
 }
 
 // dropErased drops from the cache the data keys that have no wrap for this instance any more. The listing of the pass is the proof that
 // the wrap is gone; a key made after the listing was taken is dropped for nothing and opened again from its wrap.
-func (b *Block) dropErased(have map[keyRef]map[string]bool) {
+func (b *Block) dropErased(have map[keyRef]map[string]wrapItem) {
 	lines := map[line]bool{}
 	for ref := range have {
 		lines[ref.line()] = true
@@ -431,7 +486,7 @@ func (b *Block) dropErased(have map[keyRef]map[string]bool) {
 	b.cache.mu.Lock()
 	var gone []keyRef
 	for ref := range b.cache.m {
-		if !have[ref][b.recipient] {
+		if _, ok := have[ref][b.recipient]; !ok {
 			gone = append(gone, ref)
 		}
 	}
