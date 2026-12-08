@@ -6,7 +6,7 @@ Ports, drivers, blocks and kits shared by [sluis](https://github.com/truvity/slu
 
 - **Ports** are abstract interfaces. A port is a Protobuf contract, its ConnectRPC stubs (Go, Rust), its documentation and a conformance kit.
 - **Drivers** are implementations of one port. A driver is a library (the ConnectRPC handler and its logic) plus a thin main that serves it on a socket. A release carries each driver in every form it can run in: library, tarball, `.deb` and `.rpm` package, OCI image and, where Lambda can run it, an extension zip.
-- **Blocks** are contracts built from other ports and blocks. A block has no backend code, declares its dependencies and gets them passed in, has no cycles, and takes its rules from its host. There is one implementation per block, in the language of its main host. A block moves into atoom at its second consumer. The first blocks are `seal`, `state`, `token` and `export`; [`seal`](blocks/seal/README.md) is built.
+- **Blocks** are contracts built from other ports and blocks. A block has no backend code, declares its dependencies and gets them passed in, has no cycles, and takes its rules from its host. There is one implementation per block, in the language of its main host. A block moves into atoom at its second consumer. The blocks are `seal`, `token`, `state` and `export`; [`seal`](blocks/seal/README.md), [`token`](blocks/token/README.md) and [`state`](blocks/state/README.md) are built, and `export` is designed.
 - **Kits** are the tests every driver of a port, and every block, must pass. A kit runs through the ConnectRPC endpoint, in any language.
 
 A consumer calls a port or a block through its generated client, always, also when the driver runs in the same process. The one exception is Cedar, which is used as a library; atoom's [policy](policy/README.md) loads its signed bundle. Anyone can write a driver, inside or outside this repository, and prove it with the port's kit. Each library has its own thin dependencies and its own documentation, and the whole repository has one version.
@@ -24,25 +24,25 @@ What atoom proves, and what each consumer proves, is [record 0014](docs/decision
 
 ## Status
 
-atoom 0.2.0 is released. Seven ports with kits and thirteen drivers are built:
+atoom 0.15.0 is the latest release (2026-12-05, checked 2026-12-08); the [changelog](CHANGELOG.md) says what is on `master` since, and the tags are the source of the current version. Seven ports with kits and their drivers are built, one version for the whole repository:
 
 | Port | What it abstracts | Drivers built |
 | --- | --- | --- |
-| [key](key/README.md) | private keys: sign, agree, attest | [software](key/software/README.md), [yubikeypiv](key/yubikeypiv/README.md), [awskms](key/awskms/README.md) |
-| [store](store/README.md) | items with versions, expiry, indexes and a change log | [rqlite](store/rqlite/README.md), [memory](store/memory/README.md), [dynamodb](store/dynamodb/README.md), [postgres](store/postgres/README.md) (unreleased) |
-| [source](source/README.md) | named values and their bytes | [file](source/file/README.md), [credential](source/credential/README.md), [appconfig](source/appconfig/README.md), [ssm](source/ssm/README.md) (unreleased) |
-| [blob](blob/README.md) | write-once objects and conditional pointers | [fs](blob/fs/README.md), [fsreadonly](blob/fsreadonly/README.md), [s3](blob/s3/README.md) (unreleased) |
-| [transport](transport/README.md) | a durable ordered queue | [spool](transport/spool/README.md), [nats](transport/nats/README.md), [sqs](transport/sqs/README.md) (unreleased) |
+| [key](key/README.md) | private keys: sign, agree, attest | [software](key/software/README.md), [yubikeypiv](key/yubikeypiv/README.md), [awskms](key/awskms/README.md), [yubikey](key/yubikey/README.md) (a library, first slice, unreleased) |
+| [store](store/README.md) | items with versions, expiry, indexes and a change log | [rqlite](store/rqlite/README.md), [memory](store/memory/README.md), [dynamodb](store/dynamodb/README.md), [postgres](store/postgres/README.md) |
+| [source](source/README.md) | named values and their bytes | [file](source/file/README.md), [credential](source/credential/README.md), [appconfig](source/appconfig/README.md), [ssm](source/ssm/README.md) |
+| [blob](blob/README.md) | write-once objects and conditional pointers | [fs](blob/fs/README.md), [fsreadonly](blob/fsreadonly/README.md), [s3](blob/s3/README.md) |
+| [transport](transport/README.md) | a durable ordered queue | [spool](transport/spool/README.md), [nats](transport/nats/README.md), [sqs](transport/sqs/README.md) |
 | [index](index/README.md) | a search index of an append-only log | [sqlite](index/sqlite/README.md) |
 | [destination](destination/README.md) | where a published document goes | [dir](destination/dir/README.md) |
 
-One block is built: [seal](blocks/seal/README.md), data keys per purpose and scope, sealing, keyed hashes and signing by purpose, over the key and store ports.
+Three blocks are built: [seal](blocks/seal/README.md), data keys per purpose and scope, sealing, keyed hashes and signing by purpose, over the key and store ports; [token](blocks/token/README.md), compact JWS signed by purpose through `seal`, with a rotation ring of keys kept in the store; and [state](blocks/state/README.md), in Rust, a registry of kinds that each product declares over the store and source ports (items, signed config and secrets, counters, with a thin main `block-state`). The block `export` is designed ([record 0035](docs/decisions/0035-the-export-block.md)) and is built when a second consumer is named.
 
 The Cedar loader is [policy](policy/README.md): the signed policy bundle, its loading rules and the decision test set, in Go and Rust ([record 0019](docs/decisions/0019-the-policy-bundle-and-its-loader.md)). The verifier of the signed document it reads is the shared library [signed](signed/README.md), which links no engine, so that the state block reads signed config the same way ([record 0032](docs/decisions/0032-signed-config-and-secrets-in-the-state-block.md)).
 
 The shared libraries are [common](common/README.md) (the types every port speaks), [socket](socket/README.md) (the socket host and its guard) and, for the card driver, [key/slotplan](key/slotplan/README.md), [key/pinrelease](key/pinrelease/README.md) and, for a card over direct USB, [key/usbccid](key/usbccid/README.md) (discovery, the claimed interface and, in its package `ccid`, the CCID reader; [record 0026](docs/decisions/0026-one-yubikey-driver-over-direct-usb.md)) and [key/pivattest](key/pivattest/README.md) (the check of a YubiKey PIV attestation, with no card and no cgo).
 
-Planned: the blocks `state`, `token` and `export`, Lambda extension zips, more drivers (a PostgreSQL store, an SSM source, rqlite and PostgreSQL indexes). The order is the [plan](docs/plan.md).
+Planned: the block `export`, the rest of the block `state`, the rest of the YubiKey driver (its card contract, the PIN release and a thin main) and more drivers (rqlite and PostgreSQL indexes). The Lambda extension zips are released since 0.15.0, untested on real Lambda. The order is the [plan](docs/plan.md).
 
 ## Documents
 
