@@ -70,13 +70,15 @@ const (
 	OpRotate    Op = "rotate"
 	OpErase     Op = "erase"
 	OpRewrap    Op = "rewrap"
-	OpMark      Op = "mark_compromised"
+	// OpRewrapRemove is asked, after OpRewrap, when a Rewrap also removes the wraps of recipients that are no longer listed.
+	OpRewrapRemove Op = "rewrap_remove"
+	OpMark         Op = "mark_compromised"
 )
 
 // Request is what the rules decide on: one call, or one item of an Open. The block has checked the form of every field before it asks.
 type Request struct {
 	Op      Op
-	Purpose string // empty for OpRewrap
+	Purpose string // empty for OpRewrap and OpRewrapRemove
 	// Scope is the scope of the data key: empty for the installation's own, or the host's name (a tenant, a store).
 	Scope string
 	// Address is the address an envelope is bound to (OpSeal, OpOpen).
@@ -126,12 +128,12 @@ type Recipients func(ctx context.Context) ([]*ecdh.PublicKey, error)
 
 // Event is a fact the block reports to the host's Observe: an audit fact for a host that keeps them. It names no value and no key.
 type Event struct {
-	Action     string // EventMake, EventWrap, EventErase, EventRotate or EventRefuse
+	Action     string // EventMake, EventWrap, EventUnwrap, EventErase, EventRotate or EventRefuse
 	Op         Op     // the call, for EventRefuse
 	Purpose    string
 	Scope      string
 	Generation uint32
-	Recipient  string // EventWrap: the recipient the wrap is for
+	Recipient  string // EventWrap, EventUnwrap: the recipient the wrap is for
 	Reason     string // EventRefuse: the refusal's reason; EventRotate: "limit" or "compromised" when the block rotated on its own
 	Count      int    // EventMake: the wraps written; EventErase: the wraps deleted
 }
@@ -140,6 +142,7 @@ type Event struct {
 const (
 	EventMake   = "data_key.make"   // a data key was made, with its wraps
 	EventWrap   = "wrap.write"      // a wrap was written for a recipient
+	EventUnwrap = "wrap.remove"     // a wrap was removed because its recipient is no longer listed
 	EventErase  = "wrap.erase"      // the wraps of a scope and purpose were deleted
 	EventRotate = "data_key.rotate" // Reason "limit" when the seal limit made it
 	EventMark   = "generation.compromised"

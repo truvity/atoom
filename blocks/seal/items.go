@@ -23,6 +23,9 @@ import (
 // errTaken is a create that found the key in use: another instance made the data key, or wrote the wrap, first.
 var errTaken = errors.New("seal: the wrap exists")
 
+// errChanged is a guarded delete whose guard no longer held: the wrap that it protects was changed or removed since it was listed.
+var errChanged = errors.New("seal: the wrap changed")
+
 // errStore is a store call that failed for another reason than the contract's answers.
 var errStore = errors.New("seal: the store failed")
 
@@ -51,6 +54,7 @@ type wrapItem struct {
 	ref       keyRef
 	recipient string
 	wrap      *sealv1alpha1.DataKeyWrap
+	version   uint64 // the item's version as listed; 0 for a wrap that was not listed
 }
 
 // parseWrapKey reads a key under the wraps prefix. It is false for a key the block did not write.
@@ -111,7 +115,7 @@ func (b *Block) listWraps(ctx context.Context, prefix string) ([]wrapItem, error
 			if proto.Unmarshal(it.GetValue(), w) != nil {
 				continue
 			}
-			out = append(out, wrapItem{ref: ref, recipient: recipient, wrap: w})
+			out = append(out, wrapItem{ref: ref, recipient: recipient, wrap: w, version: it.GetVersion()})
 		}
 		token = res.Msg.GetNextPageToken()
 		if len(token) == 0 {
@@ -157,4 +161,83 @@ func (b *Block) deleteWraps(ctx context.Context, items []wrapItem) (int, error) 
 		done += len(batch)
 	}
 	return done, nil
+}
+
+// foreign is the wraps of a data key that are to go, with the wrap of this instance that guards them.
+type foreign struct {
+	own     wrapItem   // this instance's wrap of the key, as listed
+	victims []wrapItem // the wraps of other recipients
+}
+
+// deleteForeign removes the wraps of recipients that are no longer listed, each key's group guarded by a condition that this instance's own
+// wrap of the key is still at the version that was listed: the transaction applies only while the wrap that this instance opens the key
+// from is there, so a key is never left with none. A group whose guard fails (the key was erased or made again meanwhile) is skipped; the
+// next pass looks at it again. Groups share a transaction, at most maxDeletes operations in it, conditions included. It returns the wraps
+// that were removed, for the host's facts and its count.
+func (b *Block) deleteForeign(ctx context.Context, groups []foreign) ([]wrapItem, error) {
+	var gone []wrapItem
+	var batch []foreign
+	size := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		defer func() { batch, size = nil, 0 }()
+		done, err := b.deleteGuarded(ctx, batch)
+		if errors.Is(err, errChanged) && len(batch) > 1 {
+			// One guard failed and the transaction applied nothing: find which, by a transaction for each group.
+			for _, g := range batch {
+				d, err := b.deleteGuarded(ctx, []foreign{g})
+				if err != nil && !errors.Is(err, errChanged) {
+					return err
+				}
+				gone = append(gone, d...)
+			}
+			return nil
+		}
+		gone = append(gone, done...)
+		if errors.Is(err, errChanged) {
+			return nil
+		}
+		return err
+	}
+	for _, g := range groups {
+		// A group that alone is more than a transaction takes is cut into pieces, each with the guard.
+		for len(g.victims) > 0 {
+			n := min(len(g.victims), maxDeletes-1)
+			piece := foreign{own: g.own, victims: g.victims[:n]}
+			g.victims = g.victims[n:]
+			if size+1+n > maxDeletes {
+				if err := flush(); err != nil {
+					return gone, err
+				}
+			}
+			batch = append(batch, piece)
+			size += 1 + n
+		}
+	}
+	err := flush()
+	return gone, err
+}
+
+// deleteGuarded is one transaction of the guarded deletes of its groups: errChanged when a guard failed, with nothing applied.
+func (b *Block) deleteGuarded(ctx context.Context, groups []foreign) ([]wrapItem, error) {
+	req := &storev1alpha1.TransactRequest{}
+	var gone []wrapItem
+	for _, g := range groups {
+		req.Conditions = append(req.Conditions, &storev1alpha1.Condition{
+			Key: []byte(b.wrapKey(g.own.ref, g.own.recipient)), Expect: &storev1alpha1.Condition_Version{Version: g.own.version},
+		})
+		for _, v := range g.victims {
+			req.Deletes = append(req.Deletes, &storev1alpha1.Delete{Key: []byte(b.wrapKey(v.ref, v.recipient))})
+			gone = append(gone, v)
+		}
+	}
+	if _, err := b.opts.Items.Transact(ctx, connect.NewRequest(req)); err != nil {
+		if r, ok := refusal.Reason(err); ok && r == "version" && connect.CodeOf(err) == connect.CodeAborted {
+			return nil, errChanged
+		}
+		return nil, errStore
+	}
+	return gone, nil
 }

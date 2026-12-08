@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -166,6 +167,8 @@ type fakeItems struct {
 	mu    sync.Mutex
 	items map[string]*storev1alpha1.DriverItem
 	fail  atomic.Bool
+	// beforeTransact, when set, runs before each Transact takes its lock: a test uses it to change the store between a listing and a write.
+	beforeTransact atomic.Pointer[func(*storev1alpha1.TransactRequest)]
 }
 
 func newFakeItems() *fakeItems { return &fakeItems{items: map[string]*storev1alpha1.DriverItem{}} }
@@ -217,12 +220,16 @@ func (f *fakeItems) Transact(_ context.Context, req *connect.Request[storev1alph
 	if f.fail.Load() {
 		return nil, f.down()
 	}
+	if hook := f.beforeTransact.Load(); hook != nil {
+		(*hook)(req.Msg)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, c := range req.Msg.GetConditions() {
-		_, exists := f.items[string(c.GetKey())]
-		if c.GetAbsent() && exists {
-			return nil, refusal.New(connect.CodeAborted, "version", "conditions[0]")
+	for i, c := range req.Msg.GetConditions() {
+		old, exists := f.items[string(c.GetKey())]
+		_, byVersion := c.GetExpect().(*storev1alpha1.Condition_Version)
+		if (c.GetAbsent() && exists) || (byVersion && (!exists || old.GetVersion() != c.GetVersion())) {
+			return nil, refusal.New(connect.CodeAborted, "version", fmt.Sprintf("conditions[%d]", i))
 		}
 	}
 	for _, d := range req.Msg.GetDeletes() {
@@ -239,6 +246,13 @@ func (f *fakeItems) Transact(_ context.Context, req *connect.Request[storev1alph
 		out.Items = append(out.Items, it)
 	}
 	return connect.NewResponse(out), nil
+}
+
+// remove deletes an item as another instance's Erase would.
+func (f *fakeItems) remove(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.items, key)
 }
 
 // keysWith returns the keys of the items under a prefix, sorted.

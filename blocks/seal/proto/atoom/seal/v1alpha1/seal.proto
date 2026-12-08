@@ -17,7 +17,7 @@ service SealService {
   rpc PublicKey(PublicKeyRequest) returns (PublicKeyResponse);           // the public key of a signing purpose
   rpc Rotate(RotateRequest) returns (RotateResponse);                    // a new generation of a data key; seals move to it, opens of the old go on
   rpc Erase(EraseRequest) returns (EraseResponse);                       // deletes every wrap of a scope, so nothing sealed under it opens again
-  rpc Rewrap(RewrapRequest) returns (RewrapResponse);                    // wraps every data key this instance opens for the recipients that lack one
+  rpc Rewrap(RewrapRequest) returns (RewrapResponse);                    // wraps every data key this instance opens for the recipients that lack one, and on request removes the wraps of those no longer listed
   rpc MarkCompromised(MarkCompromisedRequest) returns (MarkCompromisedResponse); // marks a generation compromised: it seals no more, and a new one is made
 }
 
@@ -149,11 +149,17 @@ message EraseResponse {
 }
 
 // RewrapRequest asks for one rewrap pass.
-message RewrapRequest {}
+message RewrapRequest {
+  // Also remove the wraps of the recipients that the host's list no longer holds, once the wraps of the listed ones are written (docs/seal-block.md,
+  // "Removing a recipient"). The pass then makes the wraps match the list. It is refused (failed_precondition, reason recipients) when the host gave
+  // the block no list, and it never removes this instance's own wrap. The host's rules are asked for the operation rewrap_remove as well.
+  bool remove_unlisted = 1;
+}
 
 // RewrapResponse says what the pass did.
 message RewrapResponse {
   uint32 written = 1;  // the wraps written for recipients that lacked one
+  uint32 removed = 2;  // the wraps removed for recipients not in the list; 0 unless remove_unlisted was set
 }
 
 // MarkCompromisedRequest marks a generation of the data key of a seal purpose and scope compromised (sluis record 0041).

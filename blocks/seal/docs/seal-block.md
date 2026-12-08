@@ -26,7 +26,7 @@ The host passes the two clients in (`Options.Keys`, `Options.Items`); the block 
 | `PublicKey` | the public key of a signing purpose and its `key_id` |
 | `Rotate` | makes the next generation of a data key; seals move to it and the older generations keep opening |
 | `Erase` | deletes every wrap of a scope, for the purposes named or every data-key purpose |
-| `Rewrap` | wraps every data key this instance opens for each recipient that lacks a wrap, and drops from the cache the keys whose wrap is gone or whose generation was marked |
+| `Rewrap` | wraps every data key this instance opens for each recipient that lacks a wrap, and drops from the cache the keys whose wrap is gone or whose generation was marked; with `remove_unlisted` it also removes the wraps of the recipients that are no longer in the list ([Removing a recipient](#removing-a-recipient)) |
 | `MarkCompromised` | marks a generation of a seal key compromised: it seals no more, and a new generation is made when it was the current one |
 
 ## Purposes
@@ -90,6 +90,19 @@ The value is already ciphertext. A host gives the block a namespace of its own o
 - **`Erase`** deletes every wrap of a scope, every generation and every recipient, with the counters and marks of its generations, for the purposes named or every data-key purpose of the declaration. What was sealed under them stops opening, because the wraps were the only route to the keys. A later call that may make a key makes a new one, which opens nothing of the old. A store holds ciphertext only, so an archive of it is unreadable once its wraps age out.
 - **Erasure reaches another instance within the cache's time to live**, as built (owner decision B-4 A, 2026-11-22): an instance that did not run the `Erase` stops opening at its next `Rewrap`, at `Forget`, or when its entry ends. A watch of the store's change log would make it immediate; it is not built, because not every store driver keeps a change log (DynamoDB does not).
 
+### Removing a recipient
+
+A host with one recipient per node must be able to drop one: a node taken out, or a card lost. The block does it by the call that adds wraps, so that **one call makes the wraps match the list**: `Rewrap` with `remove_unlisted` set. A host that runs it when its recipients change, and on its timer, needs no other step, and a second run with the same list does nothing.
+
+- **What a pass does.** For each data key this instance opens (every scope, purpose and generation under the prefix that has a wrap for this instance), it writes the wraps that the list's recipients lack, as `Rewrap` always did, and then removes the wraps of every recipient that the list does not hold. Wraps are written before any is removed, so a recipient that stays never goes without. The answer says how many were written (`written`) and removed (`removed`); the fact `wrap.remove` is reported for each.
+- **The list is the host's** (`Options.Recipients`), and it is the whole truth: a recipient that is not in it loses its wraps. A host that runs the pass on several nodes gives them the same list; a node whose list still holds a recipient that another node removed writes the wrap again at its next pass, so a removal holds once every node has the new list.
+- **Never this instance's own wrap.** The list must hold this instance's key, as for every pass that wraps; a list without it, an empty list or a list of nil keys is refused (`unavailable`, reason `wrap`) and nothing is removed. The own wrap is never among the ones removed.
+- **Never a key with no wrap.** A key is only touched when this instance has a wrap of it, and the removals of a key are in one transaction with a condition that this instance's own wrap is still there at the version that was read. If the key was erased, or made again, since the pass read it, the condition fails, nothing of that key is removed, and the next pass looks at it again. A key that this instance has no wrap of is left alone, as is a key whose wrapping for the listed recipients failed in this pass.
+- **Not without a list.** A block started with no `Options.Recipients` has itself as the only recipient; removing "every other wrap" would then be a mistake, so the call is refused (`failed_precondition`, reason `recipients`).
+- **The host's rules** are asked for `rewrap` first and, when `remove_unlisted` is set, for `rewrap_remove` as well, so a host can let a node write wraps and keep the removal for itself.
+- **Store calls.** The removals are `Transact` calls of conditional deletes (a condition on a version and the deletes of that key's other wraps), batched at most 100 operations to a call, conditions included. The block adds nothing to the store port.
+- **Not a revocation of what was read.** Removing a wrap stops the recipient from opening a key that it has not yet opened and from opening any generation that is made later (a new generation is wrapped for the list only). It does not take back a data key that the recipient already holds in memory, or a wrap that was copied (a backup of the store). A card that is lost, rather than a node that is retired, is handled by the host as a compromise: remove it from the list, `Rotate` the keys so that new seals go under a generation it never had a wrap of, and re-seal what must be out of its reach before the older generations' wraps age out of every copy.
+
 ### The seal limit
 
 AES-GCM with random 96-bit nonces may run at most 2^32 times under one key (NIST SP 800-38D, section 8.3). The block counts the seals of each generation of a seal key in a durable counter and rotates before the limit (owner decision B-2 A, 2026-11-22).
@@ -118,6 +131,7 @@ When sluis key@ becomes the host of the block, its existing `DataKeyWrap` items 
 - **Opened data keys stay in memory** for `Options.CacheTTL` (15 minutes by default, at most an hour), and so does the current generation of each key. A cached key seals, opens and hashes with no call to the key port, so the key port sees one ECDH per key and time to live, not per value.
 - **Opens are shared:** callers that need the same key at once wait for one open, which runs on the first caller's context without its cancellation and under a bound of 20 seconds, so a caller that goes away does not fail the others.
 - **The time to live is also the delay of an erasure elsewhere.** An instance that did not run the `Erase` stops opening at its next `Rewrap` (which drops every key whose wrap for it is gone), at `Forget`, or when its entry ends.
+- **A recipient that was removed behaves the same way.** The instance that removes the wraps of another keeps its own cache as it was; the removed instance holds the keys it had opened until its next `Rewrap`, `Forget` or the end of its entries (`CacheTTL`, 15 minutes by default, an hour at most), and opens none that it had not opened. Its `Rewrap` drops every cached key whose wrap for it is gone before it looks at the list, so an instance whose own list no longer holds it forgets its keys even though that pass is then refused (`unavailable`, reason `wrap`). A host that retires a node stops it, or calls `Forget` on it.
 - The cache holds data keys only, never a wrapping key or an authority key. Go gives no guarantee that a wiped key leaves no copy in the heap, so the wipe is best effort. `Close` wipes the cache and keeps nothing after it.
 
 ## Signing
@@ -141,12 +155,13 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../../
 | `permission_denied` | `rule` | the host's rules refused (or the rules' own refusal, as they gave it) |
 | `permission_denied` | `create` | the key does not exist and the rules did not allow the call to make it |
 | `failed_precondition` | `compromised` | the current generation is marked compromised and no newer one exists |
+| `failed_precondition` | `recipients` | a `Rewrap` that removes wraps, and the host gave the block no list of recipients |
 | `unavailable` | `wrap` | the key is not wrapped for this instance yet, or this instance is not among the recipients |
 | `unavailable` | `store`, `key` | the store port or the key port did not answer |
 
 ## The facts
 
-`Options.Observe` receives the block's facts, with no value and no key in them: a data key made (with the number of its wraps), a wrap written for a recipient, the wraps of a scope erased, a rotation (with the reason `limit` or `compromised` when the block rotated on its own), a generation marked compromised, and every refusal with its reason. A host that keeps audit facts emits them; sluis's are audit facts of key@.
+`Options.Observe` receives the block's facts, with no value and no key in them: a data key made (with the number of its wraps), a wrap written for a recipient, a wrap removed because its recipient is no longer listed, the wraps of a scope erased, a rotation (with the reason `limit` or `compromised` when the block rotated on its own), a generation marked compromised, and every refusal with its reason. A host that keeps audit facts emits them; sluis's are audit facts of key@.
 
 ## The kit
 
@@ -172,10 +187,10 @@ The kit (package `conformance`, command `seal-conformance`) speaks the contract 
 | `a_compromised_generation_seals_no_more` | after the mark the next generation seals and the marked one does not, and what it sealed opens; a mark of a generation never made, of a mac purpose or in a refused scope is refused |
 | `rewrap` | a pass succeeds |
 
-What the kit cannot test is in the block's own tests: the counter reserved N at a time, two instances sharing one limit, a mark reaching another instance at its `Rewrap`, a mark with no newer generation, the erasure of counters and marks, several instances and their recipients, a rewrap for a recipient added later, an erasure seen by another instance, one ECDH per key and time to live, a port that does not answer, the facts, the rules' own refusals, the options.
+What the kit cannot test is in the block's own tests: the counter reserved N at a time, two instances sharing one limit, a mark reaching another instance at its `Rewrap`, a mark with no newer generation, the erasure of counters and marks, several instances and their recipients, a rewrap for a recipient added later, the removal of the wraps of a recipient that left the list (its idempotence, the guard of the own wrap, the refusals, the batches), an erasure seen by another instance, one ECDH per key and time to live, a port that does not answer, the facts, the rules' own refusals, the options.
 
 `just conformance` runs the kit over the memory drivers of the two ports, `key/software` and `store/memory`, each behind the socket of its thin main, with the block hosted in the kit's process and called in-process (`tools/scripts/conformance-seal.sh`). The block's tests run it over in-memory stand-ins.
 
 ## Hosting the block
 
-A host builds `seal.Options` (with its seal limit, or the defaults), starts its key driver with `seal.KeyPurposes`, calls `seal.New` and serves `Block.Handler()`: in its process through `socket.InProcess`, or on a socket through `socket.Serve`. It runs `Rewrap` on a timer, after a change of its recipients and after a `MarkCompromised`, and `Close` at its end. A consumer in another language reaches the block over a socket ([record 0008](../../../docs/decisions/0008-blocks.md): one implementation, in the language of its main host). No thin main is released yet; a host serves the block itself.
+A host builds `seal.Options` (with its seal limit, or the defaults), starts its key driver with `seal.KeyPurposes`, calls `seal.New` and serves `Block.Handler()`: in its process through `socket.InProcess`, or on a socket through `socket.Serve`. It runs `Rewrap` on a timer, after a change of its recipients (with `remove_unlisted` when it keeps the wraps matched to its list) and after a `MarkCompromised`, and `Close` at its end. A consumer in another language reaches the block over a socket ([record 0008](../../../docs/decisions/0008-blocks.md): one implementation, in the language of its main host). No thin main is released yet; a host serves the block itself.
