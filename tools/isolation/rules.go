@@ -79,6 +79,22 @@ var engineLibraries = map[string]bool{"policy": true}
 // isEngineLibrary reports whether dir is a library around an engine.
 func isEngineLibrary(dir string) bool { return engineLibraries[dir] }
 
+// registryLibraries are the libraries that bind drivers by name (record 0037): driver, the registry a host builds. One is neither a port nor
+// a driver: it reads the Capabilities of the ports it checks (so it may require any port, as a block may), and each driver module requires
+// it for its Entry. No port, block or library around an engine requires it, and it requires no driver.
+var registryLibraries = map[string]bool{"driver": true}
+
+// isRegistryLibrary reports whether dir is a registry library.
+func isRegistryLibrary(dir string) bool { return registryLibraries[dir] }
+
+// isPort reports whether dir is a port or common: a library at the first level that is none of the special kinds.
+func isPort(dir string) bool {
+	return !strings.Contains(dir, "/") && dir != blocksDir && !isTool(dir) && !isEngineLibrary(dir) && !isRegistryLibrary(dir)
+}
+
+// isDriverDir reports whether dir has the shape of a driver (or a kit, or a small library of one): two levels, outside the blocks.
+func isDriverDir(dir string) bool { return strings.Contains(dir, "/") && !isBlock(dir) && !isTool(dir) }
+
 // allowedAtoom reports whether the library at dir may require the atoom library dep.
 //
 // A library may require: the common types; its own port; the conformance kit of its own port; and a library listed as shared.
@@ -89,6 +105,9 @@ func isEngineLibrary(dir string) bool { return engineLibraries[dir] }
 //
 // A library around an engine (policy, record 0019) may require the common types, any port and the shared libraries, and never a driver
 // or a block. No library of the repository may require it: a consumer links it.
+//
+// A registry library (driver, record 0037) may require the common types, any port and the shared libraries, never a driver, a block or a
+// library around an engine. Only a driver may require it: its Entry is built on it.
 func allowedAtoom(dir, dep string, s shared) bool {
 	port := strings.SplitN(dir, "/", 2)[0]
 	switch {
@@ -97,10 +116,14 @@ func allowedAtoom(dir, dep string, s shared) bool {
 	case isEngineLibrary(dep):
 		return false
 	case isEngineLibrary(dir):
-		return dep == "common" || s[dep] || (!strings.Contains(dep, "/") && dep != blocksDir && !isTool(dep))
+		return dep == "common" || s[dep] || isPort(dep)
+	case isRegistryLibrary(dir):
+		return dep == "common" || s[dep] || isPort(dep)
+	case isRegistryLibrary(dep):
+		return isDriverDir(dir)
 	case isBlock(dir):
 		// A port or common is a library at the first level; a driver is at the second, and only another block is allowed there.
-		return (!strings.Contains(dep, "/") && dep != blocksDir && !isTool(dep)) || isBlock(dep) || s[dep]
+		return isPort(dep) || isBlock(dep) || s[dep]
 	case dep == "common":
 		return true
 	case dep == port:
@@ -139,6 +162,10 @@ func check(l lib, s shared) []string {
 			add("requires %s: a library around an engine is linked by a consumer, and no library of the repository requires it", dep)
 		case isEngineLibrary(l.Dir):
 			add("requires %s: a library around an engine may require only common, the ports and the shared libraries", dep)
+		case isRegistryLibrary(l.Dir):
+			add("requires %s: a registry library may require only common, the ports and the shared libraries", dep)
+		case isRegistryLibrary(dep):
+			add("requires %s: the registry is required by a driver, for its Entry, and by no port, block or library around an engine", dep)
 		case isBlock(l.Dir):
 			add("requires %s: a block may require only common, the ports, the shared libraries and other blocks, never a driver", dep)
 		default:

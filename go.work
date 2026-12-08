@@ -12,6 +12,7 @@ use (
 	./blocks/token
 	./common
 	./destination
+	./driver
 	./index
 	./key
 	./key/awskms
@@ -52,6 +53,8 @@ replace github.com/truvity/atoom/blocks/token v0.15.0 => ./blocks/token
 replace github.com/truvity/atoom/common v0.15.0 => ./common
 
 replace github.com/truvity/atoom/destination v0.15.0 => ./destination
+
+replace github.com/truvity/atoom/driver v0.15.0 => ./driver
 
 replace github.com/truvity/atoom/index v0.15.0 => ./index
 

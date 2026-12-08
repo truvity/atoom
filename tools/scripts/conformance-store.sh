@@ -5,7 +5,8 @@
 # is fetched (`just rqlite-fetch`; rqlite publishes no macOS build, so there the rqlite driver is skipped and the run says so). The Go tests of
 # the DynamoDB driver that need DynamoDB Local run against the same container; the PostgreSQL driver (a Go thin main) against PostgreSQL in a
 # container, on two schemas, then its Go tests against the same server, the last of which kills the container and starts it again (the crash
-# test of strict). Each run holds the driver to the durability its documentation gives it (record 0012): lossy for the memory driver
+# test of strict); and the end-to-end test of the registry `driver` (record 0037), a host that binds this driver and the software key driver by
+# name over the sockets of their thin mains with no AWS setting. Each run holds the driver to the durability its documentation gives it (record 0012): lossy for the memory driver
 # (record 0017), strict for the DynamoDB, PostgreSQL and rqlite drivers.
 #
 #   tools/scripts/conformance-store.sh
@@ -119,6 +120,8 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     done
     echo "conformance-store: the Go tests of the PostgreSQL driver against PostgreSQL"
     (cd store/postgres && ATOOM_REQUIRE_POSTGRES=1 go test -count=1 ./...)
+    echo "conformance-store: a host that binds the PostgreSQL driver and the software key driver by name, over the sockets of their thin mains (driver, record 0037)"
+    (cd driver && ATOOM_REQUIRE_POSTGRES=1 go test -count=1 -run '^TestAHostStartsOnPostgreSQL' .)
     echo "conformance-store: the crash test of the PostgreSQL driver (the container is killed and started again)"
     (cd store/postgres && ATOOM_REQUIRE_POSTGRES=1 ATOOM_POSTGRES_CONTAINER=$pg_name go test -count=1 -run '^TestACrashKeepsEveryAcknowledgedWrite$' .)
     pg_cleanup

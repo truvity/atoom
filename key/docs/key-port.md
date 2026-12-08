@@ -41,6 +41,8 @@ The store never decides who may ask. The host that serves it decides that (a soc
 
 A call the store does not offer answers `unimplemented` or a refusal that names the reason (`Attest` on a software store: `no_attestation`). A case of the kit that needs an algorithm or attestation is skipped for a store that does not declare it. The kit never fails a driver for what it did not declare, and never passes it for it either. It does fail a driver that lists an algorithm and does not serve the purposes of the kit's own declaration, which says that the host started it with another one ([the kit](../conformance/README.md)).
 
+A Go host that binds a key driver by name has the start hold it to these answers: the registry of [`driver`](../../driver/README.md) calls `Capabilities` after it opens the driver and refuses the start when the host's `driver.Require` names a purpose the driver does not declare, or attestation it cannot give ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)).
+
 ## The declaration of purposes
 
 A host declares its purposes to a driver in one list. Each entry is:

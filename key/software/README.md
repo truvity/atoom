@@ -40,3 +40,7 @@ The names of the callers (the registry that says which uid is which actor), the 
 ## The thin main
 
 `software serve` serves the library on a UNIX socket over HTTP/1.1 and HTTP/2 without TLS, behind the [socket guard](../../docs/socket-guard.md): the socket is mode 0600 and admits the uid of the process by default; `--allow-uid UID` (repeatable) names the callers instead, `--allow-any-uid` leaves the file mode as the only guard, `--socket-gid GID` and `--socket-mode MODE` set the group and the mode, and a caller outside the set is refused with the reason `caller`. It stops cleanly on `SIGTERM`. `just conformance` runs the kit against it through the socket.
+
+## Binding by name
+
+`software.Entry()` is the driver's entry for the registry of [`driver`](../../driver/README.md) ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)): the name `key-software`, in process. Its settings (`software.EntrySettings`, strict: an unknown key is refused naming it): `stateDir` and `purposes`, both required. A host that requires purposes of the binding (`driver.Require{Purposes: ...}`) is refused at start when the driver does not hold one of them; a host that reaches the thin main over a socket binds it with `driver.Socket` and the same requirement.

@@ -30,6 +30,8 @@ The port has three calls:
   - `NOTIFY`: the driver pushes. `Watch` is a stream of `(name, version)`: it says nothing while nothing changes, and says the new label (the empty label for a name that went away) when the content changes. The first look sets what the watcher already holds without telling it: a watcher asks for the version it holds with `Read`, and `Watch` says what changed after it began.
   - `POLL`: the caller asks again. Every `Read` says in `poll_after` when. The AppConfig driver polls: `poll_after` is the time until it next asks AppConfig.
 
+A Go host that binds a source driver by name has the start hold it to this answer: the registry of [`driver`](../../driver/README.md) calls `Capabilities` after it opens the driver and refuses the start when the driver's `watch` is not one of the modes the host's `driver.Require.Watch` accepts ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)).
+
 ## Refusals
 
 Every refusal is a Connect error with the `Refusal` detail of [common](../../common/docs/refusal.md): a reason from a closed list and the path of the field at fault, never a value. The field is always the request's `name`.

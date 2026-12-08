@@ -7,6 +7,7 @@ toolchain go1.27.4
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/truvity/atoom/common v0.15.0
+	github.com/truvity/atoom/driver v0.15.0
 	github.com/truvity/atoom/key v0.15.0
 	github.com/truvity/atoom/key/conformance v0.15.0
 	github.com/truvity/atoom/socket v0.15.0

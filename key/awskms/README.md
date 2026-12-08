@@ -43,3 +43,7 @@ The role of the function needs `kms:Sign` and `kms:GetPublicKey` on the keys, `k
 ## Tests
 
 `go test ./...` runs the key kit against the driver through the real AWS SDK client talking to a fake KMS (`internal/kmsfake`, an HTTP server that speaks the KMS JSON protocol with real cryptography behind it), through the Connect handler and again through the UNIX socket of the thin main. No AWS account and no network are used. What the fake cannot judge (quotas, key policies, the real service's answers to a mistake) is in [docs/research](docs/research/aws-kms-as-a-key-store-2026-11-19.md).
+
+## Binding by name
+
+`awskms.Entry()` is the driver's entry for the registry of [`driver`](../../driver/README.md) ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)): the name `key-awskms`, in process. It makes the KMS client from the SDK's default configuration (credentials and endpoint are the host's environment) and mounts the handler on an in-memory transport. Its settings (`awskms.EntrySettings`, strict: an unknown key is refused naming it): `purposes` (required: the host's declaration), `aliasPrefix`, `keyIds`, `createKeys` and `region`. It makes no call to KMS at start; the first call that needs a key looks it up. It declares the purposes it was given and no attestation.

@@ -45,6 +45,8 @@ A driver with `counter: false` answers `Add` with `unimplemented` and writes not
 
 A driver that does not serve `Capabilities` (it answers `unimplemented`) is taken to offer every call. Drivers may also be stricter than the contract in the size of a `Transact` (`store/dynamodb` takes 100 writes, not 256) and say so in their documentation.
 
+A Go host that binds a store driver by name has the start hold it to these answers: the registry of [`driver`](../../driver/README.md) calls `Capabilities` after it opens the driver and refuses the start when the host's `driver.Require` (a `Durability` of `strict` or `lossy`, `TailLog`, `Counter`) asks for more than the driver declared ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)).
+
 ## Time to live
 
 - **An item past its `expires_at` is absent** to a read, a listing and a condition, whatever the engine still holds. A put over it, not yet freed by a sweep, continues from its version, so a version never goes back.

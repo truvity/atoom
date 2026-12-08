@@ -11,6 +11,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.0
 	github.com/aws/smithy-go v1.28.9
 	github.com/truvity/atoom/common v0.15.0
+	github.com/truvity/atoom/driver v0.15.0
 	github.com/truvity/atoom/key v0.15.0
 	github.com/truvity/atoom/key/conformance v0.15.0
 	github.com/truvity/atoom/socket v0.15.0
