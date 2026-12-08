@@ -52,7 +52,8 @@ atoom/
     software/  yubikeypiv/  awskms/     drivers
     slotplan/  pinrelease/  usbccid/  pivattest/   small libraries of the card drivers
   store/                 port: items
-    conformance/  rqlite/  memory/  dynamodb/
+    conformance/  rqlite/  memory/  dynamodb/  postgres/
+    scoped/              a handler that keeps one tenant to one key prefix, over any driver, and scopedtest/, its test set (record 0043)
   source/  blob/  transport/  index/  destination/    the other ports, same shape
   policy/                the Cedar loader: Go module and Rust crate side by side, and the decision test set in testdata/ (record 0019)
   driver/                the registry: a host binds drivers by name, in process or over a socket, checked at start (record 0037)
