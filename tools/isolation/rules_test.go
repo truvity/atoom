@@ -39,6 +39,10 @@ func TestAllowedDependencies(t *testing.T) {
 		{Dir: "signed", Lang: "rust", Name: "atoom-signed", External: []string{"aws-lc-rs", "base64", "serde_json"}},
 		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"signed", "source", "socket"}, External: []string{"cedar-policy"}},
 		{Dir: "blocks/state", Lang: "rust", Name: "atoom-blocks-state", Atoom: []string{"common", "signed", "socket", "source", "store"}, External: []string{"prost-reflect"}},
+		// The registry reads the Capabilities of the ports (record 0037); each driver requires it for its Entry.
+		goLib("driver", []string{"common", "key", "source", "store", "socket"}, []string{"connectrpc.com/connect", "google.golang.org/protobuf"}),
+		goLib("key/awskms", []string{"key", "driver", "common"}, []string{"github.com/some/sdk"}),
+		goLib("store/dynamodb", []string{"store", "driver", "socket"}, []string{"github.com/some/sdk"}),
 	}
 	s["signed"] = true
 	if got := checkAll(libs, s); len(got) != 0 {
@@ -176,6 +180,53 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("blocks/state", []string{"policy"}, nil),
 			},
 			want: "blocks/state (go github.com/truvity/atoom/blocks/state): requires policy: a library around an engine is linked by a consumer",
+		},
+		{
+			name: "the registry requires a driver",
+			libs: []lib{
+				goLib("key", nil, nil),
+				goLib("key/software", []string{"key"}, nil),
+				goLib("driver", []string{"key", "key/software"}, nil),
+			},
+			want: "driver (go github.com/truvity/atoom/driver): requires key/software: a registry library may require only common, the ports and the shared libraries",
+		},
+		{
+			name: "the registry requires a block",
+			libs: []lib{
+				goLib("key", nil, nil),
+				goLib("blocks/seal", []string{"key"}, nil),
+				goLib("driver", []string{"blocks/seal"}, nil),
+			},
+			want: "driver (go github.com/truvity/atoom/driver): requires blocks/seal",
+		},
+		{
+			name: "a port requires the registry",
+			libs: []lib{
+				goLib("driver", nil, nil),
+				goLib("key", []string{"driver"}, nil),
+			},
+			want: "key (go github.com/truvity/atoom/key): requires driver: the registry is required by a driver",
+		},
+		{
+			name: "a block requires the registry",
+			libs: []lib{
+				goLib("driver", nil, nil),
+				goLib("blocks/seal", []string{"driver"}, nil),
+			},
+			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires driver: the registry is required by a driver",
+		},
+		{
+			name: "a library around an engine requires the registry",
+			libs: []lib{
+				goLib("driver", nil, nil),
+				goLib("policy", []string{"driver"}, nil),
+			},
+			want: "policy (go github.com/truvity/atoom/policy): requires driver",
+		},
+		{
+			name: "the registry requires a backend SDK",
+			libs: []lib{goLib("driver", nil, []string{"github.com/aws/aws-sdk-go-v2"})},
+			want: "a port requires only the ConnectRPC and Protobuf runtimes; it requires github.com/aws/aws-sdk-go-v2",
 		},
 		{
 			name: "blocks is not a library",

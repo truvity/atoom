@@ -42,6 +42,8 @@ The Cedar loader is [policy](policy/README.md): the signed policy bundle, its lo
 
 The shared libraries are [common](common/README.md) (the types every port speaks), [socket](socket/README.md) (the socket host and its guard) and, for the card driver, [key/slotplan](key/slotplan/README.md), [key/pinrelease](key/pinrelease/README.md) and, for a card over direct USB, [key/usbccid](key/usbccid/README.md) (discovery, the claimed interface and, in its package `ccid`, the CCID reader; [record 0026](docs/decisions/0026-one-yubikey-driver-over-direct-usb.md)) and [key/pivattest](key/pivattest/README.md) (the check of a YubiKey PIV attestation, with no card and no cgo).
 
+A Go host binds drivers by name through the registry [driver](driver/README.md): it adds the entries of the drivers it links and one socket entry, and each binding is checked against the driver's `Capabilities` at start ([record 0037](docs/decisions/0037-driver-selection-and-registration.md)).
+
 Planned: the block `export`, the rest of the block `state`, the rest of the YubiKey driver (its card contract, the PIN release and a thin main) and more drivers (rqlite and PostgreSQL indexes). The Lambda extension zips are released since 0.15.0, untested on real Lambda. The order is the [plan](docs/plan.md).
 
 ## Documents

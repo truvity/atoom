@@ -47,7 +47,7 @@ type tables struct {
 }
 
 func tablesOf(schema string) tables {
-	q := `"` + schema + `"`
+	q := pgx.Identifier{schema}.Sanitize() // the quoted name: a quote inside it is doubled, so no name breaks out
 	return tables{schema: schema, items: q + ".items", entries: q + ".entries", log: q + ".log", meta: q + ".meta"}
 }
 
@@ -61,7 +61,7 @@ func SchemaSQL(name string) ([]string, error) {
 	}
 	t := tablesOf(name)
 	return []string{
-		fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS "%s"`, name),
+		"CREATE SCHEMA IF NOT EXISTS " + pgx.Identifier{name}.Sanitize(),
 		// The one row of the store: the version of the tables, the epoch of the log, the newest sequence the log has given out (its head)
 		// and the highest sequence trimmed (its floor). A transaction that writes a log row raises the head, and so holds this row until it
 		// commits: the log's rows commit in the order of their sequences.
