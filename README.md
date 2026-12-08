@@ -48,7 +48,7 @@ Planned: the block `export`, the rest of the block `state`, the rest of the Yubi
 
 - [Architecture](docs/architecture.md): the layout of the repository, the kinds of thing in it and the dependency rules.
 - [Decision records](docs/decisions/README.md): what was decided and why; the two newest are what atoom proves and versioning and consumption.
-- [The plan](docs/plan.md): what is built, and the steps that come next.
+- [The plan](docs/plan.md): what is built, and the steps that come next; [session as a consumer](docs/plan.md#session-as-a-consumer) lists what truvity/session asks of atoom.
 - [The call context](docs/call-context.md): the deadline and the correlation id that every client of a port sends and every thin main hands down.
 - [The socket guard](docs/socket-guard.md): how every thin main guards its UNIX socket.
 - [Packages, images and tarballs](docs/packages.md): every driver in every form it is released in, Lambda included.

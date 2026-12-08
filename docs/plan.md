@@ -105,6 +105,35 @@ The design is [record 0027](decisions/0027-a-network-listener-with-tls-and-workl
 - Done when: audit-seal serves the seal port on TCP and decides by the workload identity of its callers, and the network cases of the guard's tests pass. The release is a minor one, named for the step.
 - Built: the network cases of the guard's tests pass (`socket/tls_test.go`, `socket/tls_token_test.go`, `socket/tls_spiffe_test.go`, and the verifiers' own tests), and the seal kit runs once through the listener (`blocks/seal/network_test.go`). Released in 0.13.0. What is left: audit-seal serving the seal port on TCP, which is audit's.
 
+## session as a consumer
+
+[truvity/session](https://github.com/truvity/session) is the single login component of an installation: browser sessions, where the cookie holds only a session id, and bearer callers, for every site of the installation. The owner decided on 2026-12-08 that it is built on atoom, and that atoom is asked for what is missing; the decision is session's record 0041 ([pull request 51](https://github.com/truvity/session/pull/51)), and its asks are numbered A1 to A11 there. session is a consumer and keeps its contract ([record 0006 of session](https://github.com/truvity/session/blob/master/docs/decisions/0006-built-on-atoom.md)); atoom knows no product ([record 0021](decisions/0021-drivers-know-no-deployment-shapes.md)). This section is where atoom's side of that list is kept.
+
+**What session uses.** The packages at v0.15.0 (read from its `go.mod` on 2026-12-08): `common`, `socket` (the in-process helper, `socket.InProcess`), `key` with `key/route`, `key/software` and `key/awskms`, `store` with `store/dynamodb`, `source` with `source/file` and `source/appconfig`, `transport` with `transport/nats` and `transport/sqs`, the blocks `seal` and `token` (with its rotation ring), the Cedar loader `policy` and `signed`. It calls each through its generated Go client, with the driver mounted in its process. It uses no Rust package yet.
+
+**What it asks, in the order its work needs it.** Priorities are session's.
+
+| Ask | Issue | What | Priority and why |
+| --- | --- | --- | --- |
+| A1 | [#96](https://github.com/truvity/atoom/issues/96) | The driver registry of [record 0037](decisions/0037-driver-selection-and-registration.md): drivers selected by name at start, a missing driver refused, `driver.Socket` for a driver in another process | High. session must pick the store, the key and the source per installation shape without a flag per driver, and every shape but the cluster on AWS needs it |
+| A2 | [#161](https://github.com/truvity/atoom/issues/161), [#169](https://github.com/truvity/atoom/pull/169) | A store handler that keeps one tenant to one key prefix (`store/scoped`, [record 0043](https://github.com/truvity/atoom/blob/feat/store-prefix/docs/decisions/0043-a-scoped-handler-of-the-item-port.md), proposed) | High, before several sites share one installation: each site's keys sit under `<site>/` |
+| A3 | [#144](https://github.com/truvity/atoom/issues/144) | Measure the single-partition layout of `store/dynamodb` under load | High, before the first installation with several sites: all its sites share one table and its ceiling |
+| A6 | [#164](https://github.com/truvity/atoom/issues/164) | `key/yubikey`: the card service, the PIN release, a thin main, and how a Go host holds the PIN for unattended signing | High for the core-node shape (below) |
+| A4 | [#162](https://github.com/truvity/atoom/issues/162) | A shared remote-JWKS verifier for access tokens, taken from `socket/satoken` | Medium. session's bearer routes verify an issuer's access tokens, as the socket guard does |
+| A5 | [#163](https://github.com/truvity/atoom/issues/163) | A Go in-process `store/memory`, and exported fakes of `key/awskms` and `source/appconfig` | Medium. session carries three doubles of atoom drivers, and a run with no container is also a shape |
+| A9 | [#165](https://github.com/truvity/atoom/issues/165) | Declare a key purpose after the driver has started (optional) | Low. A new site needs new purposes; a restart is acceptable |
+| A10 | [#166](https://github.com/truvity/atoom/issues/166) | A generic signed-config loader, not tied to Cedar (optional) | Medium, before session signs its site files |
+| A11 | [#167](https://github.com/truvity/atoom/issues/167), [#168](https://github.com/truvity/atoom/pull/168) | This README and this plan name the latest release and what is built | Low. The plan is what a consumer reads to decide a bump |
+
+Two small asks of session's list have no issue yet (checked 2026-12-08): that the token ring applies its rules on every call, so that a Lambda function with no timer still drops retired keys (A7), and the ceiling of the seal block's data-key cache (A8).
+
+**The core-node shape.** The owner decided that session also runs on the tier-0 core nodes: small arm64 boards, keys on a YubiKey, an rqlite store, systemd. It is a test shape; production on the nodes is a separate decision. session wires it from atoom's drivers as sidecars over UNIX sockets, and asks nothing of atoom beyond A1 and A6:
+
+- **The store:** the thin main `store-rqlite` ([store/rqlite](../store/rqlite/README.md)) over an rqlite cluster, which is a Rust driver and so runs over a socket.
+- **The keys:** the thin main of `key/yubikeypiv` ([key/yubikeypiv](../key/yubikeypiv/README.md)), the card driver, over its key socket. The card has one exclusive holder, and the driver that holds it on the nodes today serves another product; session is a second client of that driver, with slots of its own, and does not open the card. Its PIN comes through the driver's admin socket. The pure-Go card driver `key/yubikey` (B17) is a library with no thin main and no PIN release between nodes, so the shape does not plan on it until A6.
+- **The audit:** the spool sidecar, `transport/spool`.
+- **The first step is off the nodes, in CI,** with no card and no PIN: `rqlited`, `store-rqlite` and the `key/software` thin main over sockets, then session's conformance suite against them, measuring its memory, the latency of a check and the behaviour when the rqlite leader is killed.
+
 ## Open
 
 - Store port parity with sluis v1 (issue [#94](https://github.com/truvity/atoom/issues/94): versioned state, time to live, compare-and-swap, watch, paging): designed, accepted: record [0036](decisions/0036-store-port-parity-with-sluis-v1.md) (Q73 to Q76: an in-table change log on `store/dynamodb`, whose head caps the table's logged write rate and is load-tested by issue [#144](https://github.com/truvity/atoom/issues/144) before the watch ships; a Go helper `store/follow`).
