@@ -105,6 +105,18 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | yes | AWS, serverless; a Go library that links into a Lambda function; no change log |
 | [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | yes | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
 
+## A scoped handler
+
+A host that keeps several tenants in one store gives each a key prefix. The Go package `github.com/truvity/atoom/store/scoped` ([record 0043](../../docs/decisions/0043-a-scoped-handler-of-the-item-port.md)) does it once and tests it: `scoped.New(inner, "site-a/")` is a handler of this port over a client `inner` of any driver, and `Handler()` mounts it as a driver is mounted (a socket, or an in-memory transport); the tenant's client is the generated one, and its keys carry no prefix.
+
+- **Keys.** `Get`, `Add`, and the keys of the conditions, puts and deletes of `Transact` get the prefix; the keys of an answer lose it. The empty key is `invalid_argument` with the reason `address`, as at a driver. A key that spells another tenant's prefix, `..` or a rooted path is only bytes of the tenant's own key: the driver keeps `site-a/` + those bytes.
+- **`Query`.** The request's prefix (empty too) and page token get the prefix, so a listing never leaves the scope; the next page token and the keys lose it. An index entry is left as it is: the driver lists it "under the key prefix", which is now the tenant's.
+- **`TailLog`.** The rows of keys outside the scope are dropped and the others lose the prefix. The sequence of a row is the driver's, so a tenant sees gaps where other tenants wrote, and the log head and epoch of a `Query` are the store's.
+- **The prefix** is 2 to 256 bytes of printable ASCII without a space and ends in `/`, so that `a/` is never a prefix of `ab/`. Two scopes must not nest.
+- **Refusal.** A driver's answer that names a key outside the scope is `internal` with the reason `scope`, and nothing of it is passed on. Every other refusal is the driver's.
+- **Not an access control.** Whoever holds the client of the driver reads every scope; a boundary the engine enforces is another question (#144).
+- **The kit** is the package `store/scoped/scopedtest`, test support run by the tests of `store/dynamodb` (DynamoDB Local) and `store/postgres` (PostgreSQL), and over a small store of its own in `store/scoped`.
+
 ## The call context
 
 Every call carries the deadline and the correlation id of the request it is part of, `TailLog` included. The rules are on [the call context](../../docs/call-context.md). A Rust client: `ItemServiceClient::new(c.transport(), c.config())` over `atoom_socket::dial`; a Go client: `storev1alpha1connect.NewItemServiceClient(hc, url, call.ClientOptions()...)`.
