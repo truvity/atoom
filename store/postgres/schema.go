@@ -42,19 +42,20 @@ type tables struct {
 	schema  string // the name, unquoted
 	items   string
 	entries string
+	keys    string
 	log     string
 	meta    string
 }
 
 func tablesOf(schema string) tables {
 	q := pgx.Identifier{schema}.Sanitize() // the quoted name: a quote inside it is doubled, so no name breaks out
-	return tables{schema: schema, items: q + ".items", entries: q + ".entries", log: q + ".log", meta: q + ".meta"}
+	return tables{schema: schema, items: q + ".items", entries: q + ".entries", keys: q + ".keys", log: q + ".log", meta: q + ".meta"}
 }
 
 // SchemaSQL is the SQL that makes the tables of a store in the schema name, as EnsureSchema runs it. The one parameter, $1, is the epoch
 // of a log that the statement makes: a random number above 0 (EnsureSchema draws it). A host whose role may not create tables runs it
 // once with another role (`store-postgres schema` prints it with an epoch filled in), and gives the driver's role SELECT, INSERT, UPDATE
-// and DELETE on the four tables.
+// and DELETE on the five tables (the table `keys` is newer than the others: a role that gave the rights before it gives them on it too).
 func SchemaSQL(name string) ([]string, error) {
 	if err := CheckSchemaName(name); err != nil {
 		return nil, err
@@ -91,6 +92,16 @@ func SchemaSQL(name string) ([]string, error) {
 	PRIMARY KEY (name, value, key)
 )`, t.entries, t.items),
 		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS entries_key ON %s (key)`, t.entries),
+		// The idempotency keys of an item (record 0044): the counter and the version that the add which made the key answered. A row goes
+		// with its item (a delete, the sweeper), and the driver removes a row when the item is put, or made again after its expiry. A store
+		// made before the keys gains this table when the driver starts (EnsureSchema), with no row.
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
+	key text COLLATE "C" NOT NULL REFERENCES %s (key) ON DELETE CASCADE,
+	idem text COLLATE "C" NOT NULL,
+	counter bigint NOT NULL,
+	version bigint NOT NULL,
+	PRIMARY KEY (key, idem)
+)`, t.keys, t.items),
 		// logged_at is the driver's clock, used only to trim old rows.
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 	seq bigint PRIMARY KEY,
@@ -200,6 +211,15 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error {
 		return fmt.Errorf("postgres: look for the tables: %w", err)
 	}
 	if reg == nil {
+		return ErrNoSchema
+	}
+	// The table of the idempotency keys is newer than the others (record 0044): a store without it has its other tables right, and
+	// gets it when the driver starts.
+	var keys *string
+	if err := pool.QueryRow(ctx, `SELECT to_regclass($1)::text`, tablesOf(schema).keys).Scan(&keys); err != nil {
+		return fmt.Errorf("postgres: look for the tables: %w", err)
+	}
+	if keys == nil {
 		return ErrNoSchema
 	}
 	var version int

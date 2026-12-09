@@ -33,7 +33,7 @@ func (s *Service) nowMs() int64 { return s.now().UnixMilli() }
 // write when the cluster has a synchronous standby, which is the host's part (record 0029, docs/design.md).
 func (*Service) Capabilities(context.Context, *connect.Request[storev1alpha1.CapabilitiesRequest]) (*connect.Response[storev1alpha1.CapabilitiesResponse], error) {
 	return connect.NewResponse(&storev1alpha1.CapabilitiesResponse{
-		Store: "postgres", TailLog: true, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true,
+		Store: "postgres", TailLog: true, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true, CounterIdempotent: true,
 	}), nil
 }
 
@@ -291,6 +291,7 @@ INSERT INTO %[3]s (seq, key, version, deleted, logged_at) SELECT h.log_head, d.k
 				expires = &ms
 			}
 			w.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1`, s.t.entries), key)
+			w.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1`, s.t.keys), key) // a put starts the counter again at 0, and the keys with it
 			// A put over an item that is past its expiry but not freed yet continues from its version, so a version never goes back while
 			// the row is there; only a delete, or the sweeper freeing the row, starts the key again at 1.
 			w.Queue(fmt.Sprintf(`WITH u AS (
@@ -333,9 +334,10 @@ SELECT version FROM u`, s.t.items, s.t.meta, s.t.log), key, nonNil(p.GetValue())
 
 // Add adds to the counter of a key in one conditional write (store/docs/store-port.md "Counters"), in one transaction: the advisory lock of
 // the key, which a Transact takes too, so that no Transact judges a condition on a version an add then changes; the removal of the index
-// entries of an item that is past its expiry; and one INSERT ... ON CONFLICT DO UPDATE ... WHERE that adds delta to a live item whose counter
-// is at most ceiling - delta, makes an absent item, or makes an expired one again (its version continuing), and returns the counter and the
-// version. No row returned is a live item that the add would take past its ceiling. Never a read and then a compare-and-set.
+// entries and the idempotency keys of an item that is past its expiry; and one statement that, unless the item already holds the add's
+// idempotency key (a repeat, which answers what the key recorded), adds delta to a live item whose counter is at most ceiling - delta, makes
+// an absent item, or makes an expired one again (its version continuing), records the key with the counter and the version, and returns
+// them. No row returned is a live item that the add would take past its ceiling. Never a read and then a compare-and-set.
 func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.AddRequest]) (*connect.Response[storev1alpha1.AddResponse], error) {
 	m := req.Msg
 	most, err := checkAdd(m)
@@ -343,7 +345,7 @@ func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.Ad
 		return nil, s.refused(ctx, "Add", err)
 	}
 	if most < 0 {
-		// Even an absent item starts from 0: no add fits under a bound below 0.
+		// Even an absent item starts from 0: no add fits under a bound below 0, and a delta above the ceiling is refused, a repeat's included.
 		return nil, s.refused(ctx, "Add", ceilingRefused())
 	}
 	key := string(m.GetKey())
@@ -354,25 +356,32 @@ func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.Ad
 	}
 	now := s.nowMs()
 	var counter, version int64
-	found := false
+	var replayed, found bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		b := &pgx.Batch{}
 		b.Queue(`SELECT pg_advisory_xact_lock($1)`, lockID(s.t.schema, key))
-		b.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1 AND NOT EXISTS (SELECT 1 FROM %s WHERE key = $1 AND (expires_at IS NULL OR expires_at > $2))`,
-			s.t.entries, s.t.items), key, now)
-		// Every expression reads the row as it was before the statement, so live is the old row's.
+		notLive := `NOT EXISTS (SELECT 1 FROM %s WHERE key = $1 AND (expires_at IS NULL OR expires_at > $2))`
+		b.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1 AND `+notLive, s.t.entries, s.t.items), key, now)
+		b.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1 AND `+notLive, s.t.keys, s.t.items), key, now)
+		// Every expression reads the row as it was before the statement, so live is the old row's. The CTE prior is the answer a repeat
+		// gets; it is empty for a call with no key. The upsert does not apply to a repeat, and the key is recorded from what the upsert
+		// returned, in the same statement.
 		live := "(it.expires_at IS NULL OR it.expires_at > $4)"
-		b.Queue(fmt.Sprintf(`INSERT INTO %[1]s AS it (key, version, value, expires_at, logged, counter) VALUES ($1, 1, ''::bytea, $3, false, $2)
+		b.Queue(fmt.Sprintf(`WITH prior AS (SELECT counter, version FROM %[3]s WHERE key = $1 AND idem = $6::text),
+u AS (INSERT INTO %[1]s AS it (key, version, value, expires_at, logged, counter) VALUES ($1, 1, ''::bytea, $3, false, $2)
 ON CONFLICT (key) DO UPDATE SET
 	version = it.version + 1,
 	counter = CASE WHEN %[2]s THEN it.counter + $2 ELSE $2 END,
 	value = CASE WHEN %[2]s THEN it.value ELSE ''::bytea END,
 	expires_at = CASE WHEN %[2]s THEN it.expires_at ELSE $3 END,
 	logged = CASE WHEN %[2]s THEN it.logged ELSE false END
-WHERE NOT %[2]s OR it.counter <= $5
-RETURNING counter, version`, s.t.items, live), key, m.GetDelta(), expires, now, most).Query(func(rows pgx.Rows) error {
+WHERE (NOT %[2]s OR it.counter <= $5) AND NOT EXISTS (SELECT 1 FROM prior)
+RETURNING counter, version),
+r AS (INSERT INTO %[3]s (key, idem, counter, version) SELECT $1, $6::text, u.counter, u.version FROM u WHERE $6::text <> '')
+SELECT counter, version, false FROM u UNION ALL SELECT counter, version, true FROM prior`, s.t.items, live, s.t.keys),
+			key, m.GetDelta(), expires, now, most, m.GetIdempotencyKey()).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
-				if err := rows.Scan(&counter, &version); err != nil {
+				if err := rows.Scan(&counter, &version, &replayed); err != nil {
 					return err
 				}
 				found = true
@@ -387,7 +396,7 @@ RETURNING counter, version`, s.t.items, live), key, m.GetDelta(), expires, now, 
 	if !found {
 		return nil, s.refused(ctx, "Add", ceilingRefused())
 	}
-	return connect.NewResponse(&storev1alpha1.AddResponse{Counter: counter, Version: uint64(version)}), nil //nolint:gosec // a version is never negative
+	return connect.NewResponse(&storev1alpha1.AddResponse{Counter: counter, Version: uint64(version), Replayed: replayed}), nil //nolint:gosec // a version is never negative
 }
 
 // sortedEntries are the index entries of a put as a read shows them: by name, then value, without repeats.

@@ -229,8 +229,10 @@ impl ItemService for Driver {
             // Strict (record 0012): rqlite acknowledges a write once a quorum of the Raft cluster has it in its log on disk, so a
             // crash of a node or a change of leader keeps it.
             durability: Durability::DURABILITY_STRICT.into(),
-            // An add is a guard and an upsert in one request: one transaction, one Raft entry.
+            // An add is a guard and an upsert in one request: one transaction, one Raft entry. So is its idempotency key (record
+            // 0044): the statements that look for it, record it and answer it are in the same request.
             counter: true,
+            counter_idempotent: true,
             ..CapabilitiesResponse::default()
         })
     }
@@ -342,6 +344,7 @@ impl ItemService for Driver {
             // Always asked: an item that was written with a log row is logged when it is removed, whatever the request.
             stmts.push(ns.log_delete(&key, now, d.log));
             stmts.push(ns.delete_index(&key));
+            stmts.push(ns.delete_keys(&key));
             stmts.push(ns.delete_item(&key));
         }
         // The position of each put's `RETURNING` statement.
@@ -350,6 +353,7 @@ impl ItemService for Driver {
             let key = text(&p.key);
             let expires = p.expires_at.as_option().map(rules::ts_to_ms);
             stmts.push(ns.delete_index(&key));
+            stmts.push(ns.delete_keys(&key));
             returning.push(stmts.len());
             stmts.push(ns.upsert(&key, &p.value, expires, p.log));
             let mut entries: Vec<_> = p.indexes.iter().map(|e| (&e.name, &e.value)).collect();
@@ -399,8 +403,9 @@ impl ItemService for Driver {
         })
     }
 
-    /// One request, one transaction, one Raft entry: the guard of the ceiling, the removal of the index entries of an expired
-    /// item, and the upsert that adds and returns the counter and the version. Never a read and then a compare-and-set.
+    /// One request, one transaction, one Raft entry: the removal of the index entries and the idempotency keys of an expired item,
+    /// the guard of the ceiling, the upsert that adds and returns the counter and the version, and the record of the add's
+    /// idempotency key (record 0044). Never a read and then a compare-and-set.
     async fn add(
         &self,
         _ctx: RequestContext,
@@ -413,28 +418,47 @@ impl ItemService for Driver {
             return Err(rules::ceiling_refusal());
         }
         let key = text(&req.key);
+        let idem = req.idempotency_key.as_str();
         let now = now_ms();
         let expires = req.expires_at.as_option().map(rules::ts_to_ms);
         let ns = &self.ns;
+        // The keys of an item that has expired go first, so that the guard and the add see only the keys of a live item. The guard
+        // does not fail for a repeat, the add does not apply to one (no row comes back), and the key of an add that was made is
+        // recorded with the counter and version it answered; the last statement reads them, for the answer to a repeat.
         let stmts = [
-            ns.counter_guard(&key, most, now),
             ns.delete_expired_index(&key, now),
-            ns.add(&key, req.delta, expires, now),
+            ns.delete_expired_keys(&key, now),
+            ns.counter_guard(&key, most, now, idem),
+            ns.add(&key, req.delta, expires, now, idem),
+            ns.record_key(&key, idem),
+            ns.get_key(&key, idem),
         ];
         let out = self.rq.request(&stmts, true).await.map_err(engine_down)?;
         if let Some((i, code, message)) = first_failure(&out) {
-            if i == 0 && code.is_some_and(|c| c == NOT_NULL_FAILED) {
+            if i == 2 && code.is_some_and(|c| c == NOT_NULL_FAILED) {
                 return Err(rules::ceiling_refusal());
             }
             return Err(engine_down(anyhow::anyhow!(
                 "statement {i} failed: {message}"
             )));
         }
-        let row = rows(&out, 2)
+        let made = rows(&out, 3)
             .map_err(engine_down)?
             .first()
             .cloned()
-            .unwrap_or_default();
+            .filter(|r| !r.is_empty());
+        let (row, replayed) = match made {
+            Some(row) => (row, false),
+            None if !idem.is_empty() => (
+                rows(&out, 5)
+                    .map_err(engine_down)?
+                    .first()
+                    .cloned()
+                    .unwrap_or_default(),
+                true,
+            ),
+            None => (Vec::new(), false),
+        };
         let (Some(counter), Some(version)) = (
             row.first().and_then(Value::as_i64),
             row.get(1).and_then(Value::as_i64),
@@ -446,6 +470,7 @@ impl ItemService for Driver {
         Response::ok(AddResponse {
             counter,
             version: u64::try_from(version).map_err(|e| engine_down(e.into()))?,
+            replayed,
             ..AddResponse::default()
         })
     }

@@ -48,6 +48,22 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         )
         .await,
         run_case("typed_count", Box::pin(typed(store))).await,
+        run_case("count_idempotent", Box::pin(idempotent(store))).await,
+        run_case(
+            "count_idempotent_concurrently",
+            Box::pin(idempotent_concurrently(store)),
+        )
+        .await,
+        run_case(
+            "count_idempotent_refusals",
+            Box::pin(idempotent_refusals(store)),
+        )
+        .await,
+        run_case(
+            "store_without_idempotency_refused",
+            Box::pin(no_idempotency_store(store)),
+        )
+        .await,
     ]
 }
 
@@ -693,15 +709,15 @@ async fn typed(store: &Client) -> anyhow::Result<()> {
     let opts = CountOpts {
         authorization: b"tenant:acme".to_vec(),
         ttl: Some(Duration::from_secs(120)),
+        idempotency_key: None,
     };
     let c = s.count("acme", "t", 2, 5, &opts).await?;
-    ensure!((c.counter, c.version) == (2, 1), "count: {c:?}");
+    ensure!(
+        (c.counter, c.version, c.replayed) == (2, 1, false),
+        "count: {c:?}"
+    );
     let c = s.count("acme", "t", 3, 5, &opts).await?;
     ensure!((c.counter, c.version) == (5, 2), "count: {c:?}");
-    match s.count("acme", "t", 1, 5, &opts).await {
-        Err(client::Error::Ceiling) => {}
-        other => bail!("a count past the ceiling: {other:?}"),
-    }
     let item = s.get("acme", "t").await?;
     ensure!(
         item.counter == 5 && item.version == 2 && item.expires_at.is_some(),
@@ -712,12 +728,209 @@ async fn typed(store: &Client) -> anyhow::Result<()> {
         items.iter().map(|i| i.counter).collect::<Vec<_>>() == [5],
         "list"
     );
+    // The idempotency key of the typed client (record 0044): a repeat answers the first answer, with `replayed`.
+    let keyed = CountOpts {
+        idempotency_key: Some("op-1".to_owned()),
+        ..opts.clone()
+    };
+    let other = "t-keyed";
+    let first = s.count("acme", other, 2, 5, &keyed).await?;
+    let again = s.count("acme", other, 2, 5, &keyed).await?;
+    ensure!(
+        (first.counter, first.version, first.replayed) == (2, 1, false)
+            && (again.counter, again.version, again.replayed) == (2, 1, true),
+        "keyed count: {first:?}, {again:?}"
+    );
+    ensure!(
+        s.get("acme", other).await?.counter == 2,
+        "a repeat of a keyed count added"
+    );
+    match s.count("acme", "t", 1, 5, &opts).await {
+        Err(client::Error::Ceiling) => {}
+        other => bail!("a count past the ceiling: {other:?}"),
+    }
     ensure!(
         matches!(
             s.count("acme", "../t", 1, 5, &opts).await,
             Err(client::Error::Address(_))
         ),
         "a bad id reached the block"
+    );
+    Ok(())
+}
+
+/// A `Count` with an idempotency key (record 0044) adds once: a repeat with the same key, whatever its delta and ceiling, answers the
+/// first answer with `replayed` and adds nothing; another key adds; no key adds each time; the key's scope is the item.
+async fn idempotent(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start(store).await?;
+    let w = h.writer();
+    let keyed = |a: Address, delta: i64, ceiling: i64, key: &str| {
+        let mut r = counting(a, delta, ceiling);
+        r.idempotency_key = key.to_owned();
+        r
+    };
+    let a = addr("acme", HITS, "keyed");
+    let first = count(&w, keyed(a.clone(), 3, 10, "op-1")).await?;
+    ensure!(
+        (first.counter, first.version, first.replayed) == (3, 1, false),
+        "the first count with a key: {first:?}"
+    );
+    for (delta, ceiling) in [(3, 10), (7, 20), (1, 1)] {
+        let again = count(&w, keyed(a.clone(), delta, ceiling, "op-1")).await?;
+        ensure!(
+            (again.counter, again.version, again.replayed) == (3, 1, true),
+            "a repeat with delta {delta} and ceiling {ceiling}: {again:?}"
+        );
+    }
+    ensure!(
+        counter_of(&w, a.clone()).await? == 3,
+        "a repeat added to the counter"
+    );
+    let second = count(&w, keyed(a.clone(), 2, 10, "op-2")).await?;
+    ensure!(
+        (second.counter, second.version, second.replayed) == (5, 2, false),
+        "a second key: {second:?}"
+    );
+    // The repeat of the first, after another add, answers the first answer.
+    let again = count(&w, keyed(a.clone(), 3, 10, "op-1")).await?;
+    ensure!(
+        (again.counter, again.version, again.replayed) == (3, 1, true),
+        "the repeat after another add: {again:?}"
+    );
+    // No key: every count adds.
+    for want in [6, 7] {
+        let r = count(&w, counting(a.clone(), 1, 10)).await?;
+        ensure!(
+            r.counter == want && !r.replayed,
+            "a count with no key: {r:?}"
+        );
+    }
+    // The scope of a key is the item.
+    let b = addr("acme", HITS, "keyed-other");
+    let r = count(&w, keyed(b, 4, 10, "op-1")).await?;
+    ensure!(
+        (r.counter, r.replayed) == (4, false),
+        "the same key on another item: {r:?}"
+    );
+    // A key the block does not take is refused before the store is asked, and adds nothing.
+    for bad in ["a b", "é", &"k".repeat(65)] {
+        refused(
+            count(&w, keyed(addr("acme", HITS, "bad"), 1, 10, bad)).await,
+            ErrorCode::InvalidArgument,
+            "idempotency_key",
+            "idempotency_key",
+        )
+        .context("a key the store port does not take")?;
+    }
+    refused(
+        get(&w, addr("acme", HITS, "bad")).await,
+        ErrorCode::NotFound,
+        "absent",
+        "address",
+    )?;
+    Ok(())
+}
+
+/// Eight callers send one `Count` with one key at once: it is added once, and every caller is answered the same counter and version,
+/// one of them as the first and seven as repeats.
+async fn idempotent_concurrently(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start(store).await?;
+    let a = addr("acme", HITS, "keyed-race");
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let w = h.writer();
+        let a = a.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut r = counting(a, 1, 50);
+            r.idempotency_key = "op-race".to_owned();
+            count(&w, r).await
+        }));
+    }
+    let mut firsts = 0;
+    for t in tasks {
+        let r = t.await.context("a caller")??;
+        ensure!(
+            (r.counter, r.version) == (1, 1),
+            "a caller was answered {r:?}, want counter 1 at version 1"
+        );
+        firsts += i32::from(!r.replayed);
+    }
+    ensure!(firsts == 1, "{firsts} callers were answered as the first");
+    ensure!(
+        counter_of(&h.writer(), a).await? == 1,
+        "the counter is not 1"
+    );
+    Ok(())
+}
+
+/// A refusal at the ceiling is not remembered as an add: a repeat of it stays refused while the counter is where it was and adds nothing,
+/// and a repeat of an add that was made is still answered at the ceiling.
+async fn idempotent_refusals(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start(store).await?;
+    let w = h.writer();
+    let keyed = |delta: i64, ceiling: i64, key: &str| {
+        let mut r = counting(addr("acme", HITS, "keyed-full"), delta, ceiling);
+        r.idempotency_key = key.to_owned();
+        r
+    };
+    let first = count(&w, keyed(2, 2, "op-a")).await?;
+    ensure!(first.counter == 2, "the count up to the ceiling");
+    for _ in 0..3 {
+        refused(
+            count(&w, keyed(1, 2, "op-b")).await,
+            ErrorCode::ResourceExhausted,
+            "ceiling",
+            "ceiling",
+        )?;
+    }
+    ensure!(
+        counter_of(&w, addr("acme", HITS, "keyed-full")).await? == 2,
+        "a refused count with a key added"
+    );
+    let again = count(&w, keyed(2, 2, "op-a")).await?;
+    ensure!(
+        (again.counter, again.version, again.replayed) == (2, 1, true),
+        "the repeat of the add that was made, at the ceiling: {again:?}"
+    );
+    Ok(())
+}
+
+/// A store that does not declare the idempotency key never sees one: a `Count` that names a key is refused `unimplemented` with the
+/// reason `idempotency_key` and adds nothing, and a `Count` with no key is served as before.
+async fn no_idempotency_store(store: &Client) -> anyhow::Result<()> {
+    let (binding, rig) = rig(store);
+    rig.set_no_idempotency();
+    let h = Host::start_with(
+        store,
+        Setup {
+            binding: Some(binding),
+            ..Setup::default()
+        },
+    )
+    .await?;
+    let w = h.writer();
+    let a = addr("acme", HITS, "no-keys");
+    let mut r = counting(a.clone(), 1, 10);
+    r.idempotency_key = "op".to_owned();
+    refused(
+        count(&w, r).await,
+        ErrorCode::Unimplemented,
+        "idempotency_key",
+        "idempotency_key",
+    )?;
+    refused(
+        get(&w, a.clone()).await,
+        ErrorCode::NotFound,
+        "absent",
+        "address",
+    )?;
+    ensure!(
+        rig.keyed_adds() == 0,
+        "a key reached a store that does not declare it"
+    );
+    ensure!(
+        count(&w, counting(a, 1, 10)).await?.counter == 1,
+        "a count with no key is refused too"
     );
     Ok(())
 }

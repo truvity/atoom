@@ -1311,8 +1311,13 @@ type CountRequest struct {
 	// takes none. An item that is live keeps its expiry, whatever a later call passes.
 	Ttl           *durationpb.Duration `protobuf:"bytes,4,opt,name=ttl,proto3" json:"ttl,omitempty"`
 	Authorization []byte               `protobuf:"bytes,5,opt,name=authorization,proto3" json:"authorization,omitempty"` // opaque to the block: the host's rules hook reads it, as for a write
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Optional (record 0044): names this add, so that a repeat of it, from a caller that did not see the answer, adds nothing and gets the
+	// first answer. 1 to 64 bytes of printable ASCII without a space (else invalid_argument, reason idempotency_key); empty: none. The key is
+	// the store's, kept for the life of the item, and its scope is the item of `address`. A store that does not serve it (Capabilities
+	// counter_idempotent) refuses the call unimplemented, reason idempotency_key.
+	IdempotencyKey string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CountRequest) Reset() {
@@ -1380,11 +1385,21 @@ func (x *CountRequest) GetAuthorization() []byte {
 	return nil
 }
 
+func (x *CountRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
 // CountResponse is the counter after the add. A call refused at the ceiling (resource_exhausted, reason ceiling) carries no value.
 type CountResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Counter       int64                  `protobuf:"varint,1,opt,name=counter,proto3" json:"counter,omitempty"` // the counter after the add
-	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // the item's version after the add
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Counter int64                  `protobuf:"varint,1,opt,name=counter,proto3" json:"counter,omitempty"` // the counter after the add
+	Version uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // the item's version after the add
+	// true when the call was a repeat of one that its idempotency key names: nothing was added now, and the counter and the version are
+	// those of the first answer.
+	Replayed      bool `protobuf:"varint,3,opt,name=replayed,proto3" json:"replayed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1431,6 +1446,13 @@ func (x *CountResponse) GetVersion() uint64 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *CountResponse) GetReplayed() bool {
+	if x != nil {
+		return x.Replayed
+	}
+	return false
 }
 
 // GetSignedConfigRequest asks for the signed document of one config kind.
@@ -1959,16 +1981,18 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\x04type\x18\x02 \x01(\x0e2 .atoom.state.v1alpha1.ChangeTypeR\x04type\x12.\n" +
 	"\x04item\x18\x03 \x01(\v2\x1a.atoom.state.v1alpha1.ItemR\x04item\x12\x1b\n" +
 	"\tlog_epoch\x18\x04 \x01(\x04R\blogEpoch\x12\x1b\n" +
-	"\tcaught_up\x18\x05 \x01(\bR\bcaughtUp\"\xca\x01\n" +
+	"\tcaught_up\x18\x05 \x01(\bR\bcaughtUp\"\xf3\x01\n" +
 	"\fCountRequest\x127\n" +
 	"\aaddress\x18\x01 \x01(\v2\x1d.atoom.state.v1alpha1.AddressR\aaddress\x12\x14\n" +
 	"\x05delta\x18\x02 \x01(\x03R\x05delta\x12\x18\n" +
 	"\aceiling\x18\x03 \x01(\x03R\aceiling\x12+\n" +
 	"\x03ttl\x18\x04 \x01(\v2\x19.google.protobuf.DurationR\x03ttl\x12$\n" +
-	"\rauthorization\x18\x05 \x01(\fR\rauthorization\"C\n" +
+	"\rauthorization\x18\x05 \x01(\fR\rauthorization\x12'\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\"_\n" +
 	"\rCountResponse\x12\x18\n" +
 	"\acounter\x18\x01 \x01(\x03R\acounter\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion\",\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
+	"\breplayed\x18\x03 \x01(\bR\breplayed\",\n" +
 	"\x16GetSignedConfigRequest\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\"5\n" +
 	"\x17GetSignedConfigResponse\x12\x1a\n" +

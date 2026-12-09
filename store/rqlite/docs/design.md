@@ -6,6 +6,7 @@ One set of tables per namespace, `durable` or `temp` (the two ports of a consume
 
 | Table | Holds |
 | --- | --- |
+| `<ns>_keys` | the idempotency keys of the adds that made a counter: `key` (the item), `idem`, and the `counter` and `version` that add answered; the primary key is `(key, idem)` |
 | `<ns>_items` | the items: `key` (text), `version`, `value` (blob), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
 | `<ns>_index` | one row per index entry: `(name, value, key)` |
 | `<ns>_log` | the change log: `seq` (autoincrement), `key`, `version`, `deleted`, `logged_at` (the driver's clock, used only to trim old rows) |
@@ -25,13 +26,16 @@ Every statement is in [`sql.rs`](../src/sql.rs), one function per shape, so that
 
 ## Add
 
-`Add` is one request with three statements, so one transaction and one Raft entry:
+`Add` is one request with six statements, so one transaction and one Raft entry:
 
-1. A guard that fails (`SQLITE_CONSTRAINT_NOTNULL`) when the item is live and its counter is above `ceiling - delta`: the refusal `resource_exhausted/ceiling`, and the transaction writes nothing.
-2. A delete of the index entries of the key when the item is not live (absent or past its expiry); a live item keeps them.
-3. An upsert with `RETURNING counter, version`: on a live item it adds `delta` and raises the version, keeping the value, the expiry and `logged`; otherwise it makes the item with an empty value, the counter `delta` and the add's expiry, the version continuing over an expired row not yet swept.
+1. A delete of the index entries of the key when the item is not live (absent or past its expiry); a live item keeps them.
+2. A delete of the idempotency keys of the key under the same condition ([record 0044](../../../docs/decisions/0044-an-idempotency-key-on-add-and-count.md)).
+3. A guard that fails (`SQLITE_CONSTRAINT_NOTNULL`) when the item is live and its counter is above `ceiling - delta`, unless the item already holds the call's idempotency key: the refusal `resource_exhausted/ceiling`, and the transaction writes nothing.
+4. An upsert with `RETURNING counter, version`: on a live item it adds `delta` and raises the version, keeping the value, the expiry and `logged`; otherwise it makes the item with an empty value, the counter `delta` and the add's expiry, the version continuing over an expired row not yet swept. It does not apply, and returns no row, when the item holds the call's key (a repeat).
+5. An insert into `<ns>_keys` of the call's key with the counter and the version the item has now, which inserts nothing for no key and nothing for a key the item holds.
+6. A read of the key's row: the answer to a repeat (the upsert returned no row), `replayed: true`.
 
-The sum and the comparison are made by SQLite on the leader, inside the Raft entry; it is never a read and then a compare-and-set. A put sets `counter = 0`.
+The sum and the comparison are made by SQLite on the leader, inside the Raft entry; it is never a read and then a compare-and-set. A put sets `counter = 0`. A put, a delete of the item and the sweeper remove its rows of `<ns>_keys` with its index entries; the table (`CREATE TABLE IF NOT EXISTS`) appears when `serve` runs the schema, in a store made before it.
 
 ## Read levels
 

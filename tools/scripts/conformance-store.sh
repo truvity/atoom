@@ -50,7 +50,7 @@ free_port() { # a loopback port that nothing listens on now
 
 run_kit() { # name socket durability
     echo "conformance-store: store-conformance against $1 (durability: $3)"
-    "$bin/store-conformance" --socket "$2" --durability "$3"
+    "$bin/store-conformance" --socket "$2" --durability "$3" --counter-idempotent
 }
 
 # The memory driver.

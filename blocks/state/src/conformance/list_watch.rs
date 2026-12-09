@@ -458,6 +458,10 @@ struct Knobs {
     no_counter: bool,
     /// `Add` answers `unimplemented`, whatever `Capabilities` says.
     add_unimplemented: bool,
+    /// `Capabilities` says the driver does not serve the idempotency key of `Add` (record 0044).
+    no_idempotency: bool,
+    /// How many `Add` calls reached the driver with an idempotency key.
+    keyed_adds: u32,
 }
 
 /// An item service in front of the kit's store: it forwards every call, and misbehaves as it is told to.
@@ -537,6 +541,16 @@ impl Rig {
     pub(super) fn set_add_unimplemented(&self) {
         self.knobs().add_unimplemented = true;
     }
+
+    /// `Capabilities` says the driver serves no idempotency key.
+    pub(super) fn set_no_idempotency(&self) {
+        self.knobs().no_idempotency = true;
+    }
+
+    /// How many `Add` calls reached the driver with an idempotency key.
+    pub(super) fn keyed_adds(&self) -> u32 {
+        self.knobs().keyed_adds
+    }
 }
 
 #[allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; the concrete type is fine
@@ -553,6 +567,9 @@ impl ItemService for Rig {
             .into_owned();
         if self.knobs().no_counter {
             c.counter = false;
+        }
+        if self.knobs().no_idempotency {
+            c.counter_idempotent = false;
         }
         Response::ok(c)
     }
@@ -612,6 +629,9 @@ impl ItemService for Rig {
         request: ServiceRequest<'_, AddRequest>,
     ) -> ServiceResult<AddResponse> {
         self.down()?;
+        if !request.idempotency_key.is_empty() {
+            self.knobs().keyed_adds += 1;
+        }
         if self.knobs().add_unimplemented {
             return Err(ConnectError::new(
                 ErrorCode::Unimplemented,

@@ -14,8 +14,8 @@ use atoom_socket::{Client, Transport};
 use atoom_store::atoom::common::v1alpha1::IndexEntry;
 use atoom_store::atoom::store::v1alpha1::__buffa::oneof::condition::Expect;
 use atoom_store::atoom::store::v1alpha1::{
-    AddRequest, CapabilitiesRequest, CapabilitiesResponse, Condition, Delete, DriverItem,
-    Durability, ItemGetRequest, ItemServiceClient, Put, QueryRequest, TailLogRequest,
+    AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, Condition, Delete,
+    DriverItem, Durability, ItemGetRequest, ItemServiceClient, Put, QueryRequest, TailLogRequest,
     TailLogResponse, TransactRequest,
 };
 use connectrpc::ConnectError;
@@ -126,6 +126,46 @@ pub async fn item_suite_expecting(client: Client, expect: Claims) -> Vec<Case> {
         cases.push(run_case("counter_add_and_ceiling", s.counter_add_and_ceiling()).await);
         cases.push(run_case("counter_concurrent_adds", s.counter_concurrent_adds()).await);
         cases.push(run_case("counter_expiry", s.counter_expiry()).await);
+        // The idempotency key of an add (record 0044): a driver that declares it is held to it; one that does not owes a refusal.
+        // A driver that does not serve Capabilities predates the field and declares nothing.
+        cases
+            .push(counter_idempotent_declared_case(caps.as_ref(), expect.counter_idempotent).await);
+        if caps.as_ref().is_some_and(|c| c.counter_idempotent) {
+            cases.push(run_case("counter_idempotent_repeat", s.counter_idempotent_repeat()).await);
+            cases.push(
+                run_case(
+                    "counter_idempotent_concurrent",
+                    s.counter_idempotent_concurrent(),
+                )
+                .await,
+            );
+            cases.push(run_case("counter_idempotent_keys", s.counter_idempotent_keys()).await);
+            cases
+                .push(run_case("counter_idempotent_refusal", s.counter_idempotent_refusal()).await);
+            cases.push(
+                run_case(
+                    "counter_idempotent_forgotten",
+                    s.counter_idempotent_forgotten(),
+                )
+                .await,
+            );
+            cases
+                .push(run_case("idempotency_key_is_checked", s.idempotency_key_is_checked()).await);
+        } else {
+            let none = "the driver does not declare idempotent adds (capabilities.counter_idempotent is false)";
+            for name in [
+                "counter_idempotent_repeat",
+                "counter_idempotent_concurrent",
+                "counter_idempotent_keys",
+                "counter_idempotent_refusal",
+                "counter_idempotent_forgotten",
+                "idempotency_key_is_checked",
+            ] {
+                cases.push(skip_case(name, none));
+            }
+            // What a driver that does not serve the key owes instead: it says no, and never adds without the key's protection.
+            cases.push(run_case("no_idempotency_is_refused", s.no_idempotency_is_refused()).await);
+        }
     } else {
         let no_counter = "the driver does not declare the counter (capabilities.counter is false)";
         for name in [
@@ -150,6 +190,32 @@ pub struct Claims {
     /// The durability the driver must declare (record 0012): `Some(Durability::DURABILITY_UNSPECIFIED)` for a driver that
     /// declares none. `None` holds it only to the closed list: strict, lossy, or none declared.
     pub durability: Option<Durability>,
+    /// True: the driver must declare `counter_idempotent` (record 0044), so that its idempotent-add cases run and are not skipped.
+    /// False holds it to nothing: a driver that does not declare it runs `no_idempotency_is_refused` instead.
+    pub counter_idempotent: bool,
+}
+
+/// The case `counter_idempotent_declared`: a driver that is expected to serve the idempotency key of an add declares it. Without
+/// an expectation it is skipped.
+async fn counter_idempotent_declared_case(
+    caps: Option<&CapabilitiesResponse>,
+    expect: bool,
+) -> Case {
+    if !expect {
+        return skip_case(
+            "counter_idempotent_declared",
+            "the run does not hold the driver to the idempotency key (no expectation given)",
+        );
+    }
+    let declared = caps.is_some_and(|c| c.counter && c.counter_idempotent);
+    run_case("counter_idempotent_declared", async move {
+        ensure!(
+            declared,
+            "the driver must declare counter and counter_idempotent (record 0044)"
+        );
+        Ok(())
+    })
+    .await
 }
 
 /// The case `durability`: the driver declares one of the values of record 0012, `strict` or `lossy`, and the one `expect`
@@ -384,6 +450,27 @@ impl Suite {
             .await?
             .into_owned();
         Ok((r.counter, r.version))
+    }
+
+    /// `Add` with an idempotency key: the whole answer.
+    async fn add_keyed(
+        &self,
+        key: &[u8],
+        delta: i64,
+        ceiling: i64,
+        idempotency_key: &str,
+    ) -> Result<AddResponse, ConnectError> {
+        Ok(self
+            .rpc()
+            .add(AddRequest {
+                key: key.to_vec(),
+                delta,
+                ceiling,
+                idempotency_key: idempotency_key.to_owned(),
+                ..AddRequest::default()
+            })
+            .await?
+            .into_owned())
     }
 
     async fn query(
@@ -1562,6 +1649,303 @@ impl Suite {
         ensure!(
             got.counter == 2 && got.expires_at.as_option().is_none(),
             "an add to a counter with no expiry gave it one"
+        );
+        Ok(())
+    }
+
+    /// A repeat of an add with the same idempotency key adds nothing and answers the first answer, whatever the counter is by
+    /// then and whatever delta and ceiling the repeat carries (the key names the operation); it is judged before the ceiling.
+    /// The first answer is a make of the item (the key is recorded as the item is made) and a later add (recorded as it
+    /// counts). Two keys add twice, and an add without a key counts each time.
+    async fn counter_idempotent_repeat(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-idem", "c");
+        let first = self.add_keyed(&k, 3, 10, "op-1").await?;
+        ensure!(
+            (first.counter, first.version, first.replayed) == (3, 1, false),
+            "the first add with a key answered counter {} at version {} (replayed: {}), want 3 at version 1, not a repeat",
+            first.counter,
+            first.version,
+            first.replayed
+        );
+        let again = self.add_keyed(&k, 3, 10, "op-1").await?;
+        ensure!(
+            (again.counter, again.version, again.replayed) == (3, 1, true),
+            "a repeat answered counter {} at version {} (replayed: {}), want the first answer, 3 at version 1, as a repeat",
+            again.counter,
+            again.version,
+            again.replayed
+        );
+        let got = self.get(&k, true).await?;
+        ensure!(
+            (got.counter, got.version) == (3, 1),
+            "a repeat changed the item: counter {} at version {}",
+            got.counter,
+            got.version
+        );
+        // A second key adds; the repeat of the first, after it, still answers the first answer.
+        let second = self.add_keyed(&k, 2, 10, "op-2").await?;
+        ensure!(
+            (second.counter, second.version, second.replayed) == (5, 2, false),
+            "a second key answered counter {} at version {} (replayed: {}), want 5 at version 2, not a repeat",
+            second.counter,
+            second.version,
+            second.replayed
+        );
+        for (delta, ceiling) in [(3, 10), (7, 20), (1, 1)] {
+            let again = self.add_keyed(&k, delta, ceiling, "op-1").await?;
+            ensure!(
+                (again.counter, again.version, again.replayed) == (3, 1, true),
+                "a repeat with delta {delta} and ceiling {ceiling} did not answer the first answer: counter {} at version {}",
+                again.counter,
+                again.version
+            );
+        }
+        let again = self.add_keyed(&k, 2, 10, "op-2").await?;
+        ensure!(
+            (again.counter, again.version, again.replayed) == (5, 2, true),
+            "the repeat of the second key did not answer its first answer"
+        );
+        let got = self.get(&k, true).await?;
+        ensure!(
+            (got.counter, got.version) == (5, 2),
+            "the repeats changed the item: counter {} at version {}",
+            got.counter,
+            got.version
+        );
+        // No key: every add counts, and is never taken for a repeat.
+        for want in [(6, 3), (7, 4)] {
+            let r = self.add_keyed(&k, 1, 10, "").await?;
+            ensure!(
+                (r.counter, r.version, r.replayed) == (want.0, want.1, false),
+                "an add with no key answered counter {} at version {} (replayed: {}), want {} at version {}",
+                r.counter,
+                r.version,
+                r.replayed,
+                want.0,
+                want.1
+            );
+        }
+        Ok(())
+    }
+
+    /// Many callers send one add with one idempotency key at once, to an item that is not there yet: it is added once, and every
+    /// caller is answered the same counter and version, one of them as the first and the others as repeats. Then the same
+    /// against an item that is there.
+    async fn counter_idempotent_concurrent(&self) -> anyhow::Result<()> {
+        const CALLERS: usize = 8;
+        let fresh = self.key("counter-idem-race", "fresh");
+        let live = self.key("counter-idem-race", "live");
+        self.add(&live, 4, 50, None).await?;
+        for (k, want, before) in [(&fresh, (1, 1), 0), (&live, (5, 2), 4)] {
+            let key = k.as_slice();
+            let answers = futures::future::join_all(
+                (0..CALLERS).map(|_| async move { self.add_keyed(key, 1, 50, "op-race").await }),
+            )
+            .await;
+            let mut firsts = 0;
+            for a in answers {
+                let a = a?;
+                ensure!(
+                    (a.counter, a.version) == want,
+                    "a caller was answered counter {} at version {}, want {} at version {}",
+                    a.counter,
+                    a.version,
+                    want.0,
+                    want.1
+                );
+                firsts += i32::from(!a.replayed);
+            }
+            ensure!(
+                firsts == 1,
+                "{firsts} callers were answered as the first, want exactly 1"
+            );
+            let got = self.get(key, true).await?;
+            ensure!(
+                got.counter == before + 1 && got.version == want.1,
+                "{CALLERS} callers with one key left counter {} at version {}, want {} at version {}",
+                got.counter,
+                got.version,
+                before + 1,
+                want.1
+            );
+        }
+        // Different keys at once add each once: none is lost, none is counted twice.
+        let many = self.key("counter-idem-race", "many");
+        let m = many.as_slice();
+        let answers = futures::future::join_all((0..CALLERS).map(|i| async move {
+            let key = format!("op-{i}");
+            let first = self.add_keyed(m, 1, 50, &key).await?;
+            let again = self.add_keyed(m, 1, 50, &key).await?;
+            Ok::<_, ConnectError>((first, again))
+        }))
+        .await;
+        let mut counters = Vec::new();
+        for a in answers {
+            let (first, again) = a?;
+            ensure!(
+                !first.replayed
+                    && again.replayed
+                    && (first.counter, first.version) == (again.counter, again.version),
+                "a key was not added once and answered again as it was"
+            );
+            counters.push(first.counter);
+        }
+        counters.sort_unstable();
+        ensure!(
+            counters == (1..=8).collect::<Vec<_>>(),
+            "{CALLERS} keys at once answered the counters {counters:?}, want 1 to {CALLERS} once each"
+        );
+        Ok(())
+    }
+
+    /// The scope of a key is the item: the same key on another item is another add. A key that names a different add on an item
+    /// the other item never saw is not a repeat there.
+    async fn counter_idempotent_keys(&self) -> anyhow::Result<()> {
+        let a = self.key("counter-idem-scope", "a");
+        let b = self.key("counter-idem-scope", "b");
+        ensure!(
+            self.add_keyed(&a, 1, 10, "op").await?.counter == 1,
+            "the add to the first item did not count"
+        );
+        let r = self.add_keyed(&b, 5, 10, "op").await?;
+        ensure!(
+            (r.counter, r.version, r.replayed) == (5, 1, false),
+            "the same key on another item was taken for a repeat or did not count: counter {} (replayed: {})",
+            r.counter,
+            r.replayed
+        );
+        let r = self.add_keyed(&b, 5, 10, "op").await?;
+        ensure!(
+            r.replayed && r.counter == 5,
+            "the repeat on the second item was not a repeat"
+        );
+        Ok(())
+    }
+
+    /// A refusal at the ceiling is not remembered as an add: a repeat of it is judged again and stays refused while the counter is
+    /// where it was (a counter only grows), writes nothing, and a repeat of an add that was made is still answered, though
+    /// the counter now stands at the ceiling.
+    async fn counter_idempotent_refusal(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-idem-refused", "c");
+        let first = self.add_keyed(&k, 2, 2, "op-a").await?;
+        ensure!(
+            (first.counter, first.version) == (2, 1),
+            "the add up to the ceiling did not answer counter 2 at version 1"
+        );
+        for _ in 0..3 {
+            expect_refusal(
+                self.add_keyed(&k, 1, 2, "op-b").await,
+                ErrorCode::ResourceExhausted,
+                "ceiling",
+                Some("ceiling"),
+            )?;
+        }
+        let got = self.get(&k, true).await?;
+        ensure!(
+            (got.counter, got.version) == (2, 1),
+            "a refused add with a key changed the item: counter {} at version {}",
+            got.counter,
+            got.version
+        );
+        let again = self.add_keyed(&k, 2, 2, "op-a").await?;
+        ensure!(
+            (again.counter, again.version, again.replayed) == (2, 1, true),
+            "the repeat of the add that was made, at the ceiling, was not answered as it was"
+        );
+        // A refused key is no add: with room made by a higher ceiling it counts, once.
+        let late = self.add_keyed(&k, 1, 3, "op-b").await?;
+        ensure!(
+            (late.counter, late.replayed) == (3, false),
+            "a key that was only refused did not count when it fitted"
+        );
+        let late = self.add_keyed(&k, 1, 3, "op-b").await?;
+        ensure!(
+            late.replayed && late.counter == 3,
+            "its repeat was not a repeat"
+        );
+        Ok(())
+    }
+
+    /// A key lives with the item: a put starts the counter again at 0 and the keys with it, and an item made again after its
+    /// expiry counts the key as new.
+    async fn counter_idempotent_forgotten(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-idem-forgotten", "put");
+        self.add_keyed(&k, 2, 10, "op").await?;
+        self.transact(vec![], vec![put(&k, b"value")], vec![])
+            .await?;
+        let r = self.add_keyed(&k, 2, 10, "op").await?;
+        ensure!(
+            (r.counter, r.replayed) == (2, false),
+            "a key was remembered across a put: counter {} (replayed: {})",
+            r.counter,
+            r.replayed
+        );
+        let t = self.key("counter-idem-forgotten", "ttl");
+        let expires = soon();
+        let first = self
+            .rpc()
+            .add(AddRequest {
+                key: t.clone(),
+                delta: 3,
+                ceiling: 10,
+                expires_at: Some(ms_to_ts(expires)).into(),
+                idempotency_key: "op".to_owned(),
+                ..AddRequest::default()
+            })
+            .await?
+            .into_owned();
+        ensure!(
+            first.counter == 3 && !first.replayed,
+            "the first add did not count"
+        );
+        wait_past(expires).await;
+        let r = self.add_keyed(&t, 3, 10, "op").await?;
+        ensure!(
+            (r.counter, r.replayed) == (3, false),
+            "a key was remembered past the expiry of its item: counter {} (replayed: {})",
+            r.counter,
+            r.replayed
+        );
+        Ok(())
+    }
+
+    /// A key that is not 1 to 64 bytes of printable ASCII without a space is `invalid_argument` with the reason
+    /// `idempotency_key`, and nothing is written.
+    async fn idempotency_key_is_checked(&self) -> anyhow::Result<()> {
+        let k = self.key("counter-idem-bad", "c");
+        for bad in ["a b", "tab\t", "é", &"k".repeat(65)] {
+            expect_refusal(
+                self.add_keyed(&k, 1, 10, bad).await,
+                ErrorCode::InvalidArgument,
+                "idempotency_key",
+                Some("idempotency_key"),
+            )?;
+        }
+        ensure!(
+            is_absent(self.get(&k, true).await),
+            "a refused key made the item"
+        );
+        let ok = "k".repeat(64);
+        ensure!(
+            self.add_keyed(&k, 1, 10, &ok).await?.counter == 1,
+            "a key of 64 bytes was refused"
+        );
+        Ok(())
+    }
+
+    /// A driver that serves `Add` and not its idempotency key answers an add that names a key `unimplemented` with the reason
+    /// `idempotency_key`, and writes nothing: it does not add without the key's protection, a repeat counted twice.
+    async fn no_idempotency_is_refused(&self) -> anyhow::Result<()> {
+        let k = self.key("noidem", "c");
+        expect_refusal(
+            self.add_keyed(&k, 1, 10, "op").await,
+            ErrorCode::Unimplemented,
+            "idempotency_key",
+            None,
+        )?;
+        ensure!(
+            is_absent(self.get(&k, true).await),
+            "a refused add made the item"
         );
         Ok(())
     }

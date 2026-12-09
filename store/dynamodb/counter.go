@@ -39,15 +39,21 @@ func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.Ad
 			}
 		}
 		now := s.nowMs()
-		counter, version, old, err := s.addLive(ctx, key, m.GetDelta(), most, now)
+		counter, version, old, err := s.addLive(ctx, key, m.GetDelta(), most, now, m.GetIdempotencyKey())
 		switch {
 		case err != nil:
 			return nil, s.failed(ctx, "Add", err)
 		case old == nil:
 			return connect.NewResponse(&storev1alpha1.AddResponse{Counter: counter, Version: version}), nil
 		case old.found && old.item.live(now):
+			if a, ok := old.item.keys[m.GetIdempotencyKey()]; ok && m.GetIdempotencyKey() != "" {
+				return connect.NewResponse(&storev1alpha1.AddResponse{Counter: a.counter, Version: uint64(a.version), Replayed: true}), nil //nolint:gosec // a version is never negative
+			}
 			if old.item.counter > most {
 				return nil, s.refused(ctx, "Add", ceilingRefused())
+			}
+			if m.GetIdempotencyKey() != "" && len(old.item.keys) >= maxIdempotencyKeys {
+				return nil, s.refused(ctx, "Add", refuse(connect.CodeResourceExhausted, "idempotency_keys", "idempotency_key"))
 			}
 			continue // the item changed between the update and the read
 		}
@@ -74,17 +80,28 @@ type seen struct {
 
 // addLive is the one conditional UpdateItem of an add to a live item. It returns the counter and the version after the add, or, when the
 // condition failed, what is there now (from the failure, or a strongly consistent read when DynamoDB did not return it).
-func (s *Service) addLive(ctx context.Context, key []byte, delta, most, now int64) (int64, uint64, *seen, error) {
+func (s *Service) addLive(ctx context.Context, key []byte, delta, most, now int64, idem string) (int64, uint64, *seen, error) {
+	update := "SET #c = if_not_exists(#c, :zero) + :d, #v = #v + :one"
+	cond := "attribute_exists(#pk) AND (attribute_not_exists(#exp) OR #exp > :now) AND (attribute_not_exists(#c) OR #c <= :most)"
+	names := map[string]string{"#c": attrCounter, "#v": attrVersion, "#pk": attrPK, "#exp": attrExpires}
+	values := map[string]types.AttributeValue{
+		":zero": num(0), ":d": num(delta), ":one": num(1), ":now": num(now), ":most": num(most),
+	}
+	if idem != "" {
+		// The key is recorded by the same write that adds, from the values the write makes: a SET reads the item as it was, so the
+		// counter and the version it records are the old ones plus the same terms the sets above use.
+		update += ", #ic = if_not_exists(#c, :zero) + :d, #iv = #v + :one, #nk = if_not_exists(#nk, :zero) + :one"
+		cond += " AND attribute_not_exists(#ic) AND (attribute_not_exists(#nk) OR #nk < :cap)"
+		names["#ic"], names["#iv"], names["#nk"] = prefixKeyCounter+idem, prefixKeyVersion+idem, attrKeyN
+		values[":cap"] = num(maxIdempotencyKeys)
+	}
 	out, err := s.api.UpdateItem(ctx, &awsdynamodb.UpdateItemInput{
-		TableName:        aws.String(s.table),
-		Key:              itemKey(key),
-		UpdateExpression: aws.String("SET #c = if_not_exists(#c, :zero) + :d, #v = #v + :one"),
-		ConditionExpression: aws.String("attribute_exists(#pk) AND (attribute_not_exists(#exp) OR #exp > :now) " +
-			"AND (attribute_not_exists(#c) OR #c <= :most)"),
-		ExpressionAttributeNames: map[string]string{"#c": attrCounter, "#v": attrVersion, "#pk": attrPK, "#exp": attrExpires},
-		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":zero": num(0), ":d": num(delta), ":one": num(1), ":now": num(now), ":most": num(most),
-		},
+		TableName:                           aws.String(s.table),
+		Key:                                 itemKey(key),
+		UpdateExpression:                    aws.String(update),
+		ConditionExpression:                 aws.String(cond),
+		ExpressionAttributeNames:            names,
+		ExpressionAttributeValues:           values,
 		ReturnValues:                        types.ReturnValueUpdatedNew,
 		ReturnValuesOnConditionCheckFailure: types.ReturnValuesOnConditionCheckFailureAllOld,
 	})
@@ -128,6 +145,9 @@ func (s *Service) addCreate(ctx context.Context, key []byte, old *stored, m *sto
 	next := &stored{key: key, version: 1, value: []byte{}, counter: m.GetDelta()}
 	if old != nil {
 		next.version = old.version + 1
+	}
+	if idem := m.GetIdempotencyKey(); idem != "" {
+		next.keys = map[string]keyed{idem: {counter: next.counter, version: int64(next.version)}} //nolint:gosec // a version is never negative
 	}
 	if m.GetExpiresAt() != nil {
 		next.expMs, next.hasExp = tsToMs(m.GetExpiresAt()), true

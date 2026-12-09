@@ -44,6 +44,13 @@ const (
 	attrTTL     = "ttl" // N: the expiry in whole seconds, rounded up, which DynamoDB's time to live reads
 	attrIndexes = "ix"  // L of M{n: S, v: B}: the declared index entries of the item
 	attrCounter = "c"   // N: the counter Add keeps beside the value; absent is 0
+	attrKeyN    = "nk"  // N: how many idempotency keys the item holds; absent is 0 (record 0044)
+
+	// An idempotency key K of an Add is two attributes of the item, named by the key: "i#K" (N) holds the counter that the add which made
+	// the key answered, and "j#K" (N) the version (record 0044). They are attributes of the item, so that one UpdateItem both adds and
+	// records the key, and they go with the item: a put replaces the item whole, and an item made again after its expiry is a new one.
+	prefixKeyCounter = "i#"
+	prefixKeyVersion = "j#"
 )
 
 // TTLAttribute is the name of the attribute that the table's time to live reads: the expiry of an item, in seconds since the epoch.

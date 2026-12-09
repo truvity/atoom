@@ -265,6 +265,15 @@ pub struct StateBlock {
     bookmark_every: Duration,
 }
 
+/// The longest idempotency key of a `Count`, as the store port bounds it (record 0044).
+const MAX_IDEMPOTENCY_KEY: usize = 64;
+
+/// An idempotency key is empty (none) or 1 to 64 bytes of printable ASCII without a space: the store port's rule, which the block holds the
+/// call to before it asks the store.
+fn valid_idempotency_key(key: &str) -> bool {
+    key.len() <= MAX_IDEMPOTENCY_KEY && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
 /// Checks the options, asks each store driver what it declares, and tells the events hook that the block started.
 ///
 /// # Errors
@@ -298,11 +307,12 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     let mut counters: [Option<(bool, String)>; 2] = [None, None];
     let durable = match &o.durable {
         Some(b) => {
-            let s = Store::new(b, "durable");
+            let mut s = Store::new(b, "durable");
             let d = s
                 .declared()
                 .await
                 .map_err(|_| StartError::Store { class: "durable" })?;
+            s.declare(&d);
             let ok = match d.durability {
                 Durability::DURABILITY_STRICT => true,
                 Durability::DURABILITY_LOSSY => b.lossy_allowed(),
@@ -326,11 +336,12 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     };
     let temp = match &o.temp {
         Some(b) => {
-            let s = Store::new(b, "temp");
+            let mut s = Store::new(b, "temp");
             let d = s
                 .declared()
                 .await
                 .map_err(|_| StartError::Store { class: "temp" })?;
+            s.declare(&d);
             counters[1] = Some((d.counter, d.store.clone()));
             names.1 = Some(d.store);
             Some(s)
@@ -1541,6 +1552,14 @@ impl StateBlock {
                 "ceiling",
             )));
         }
+        // The idempotency key (record 0044) is the store's; the block only holds it to the shape the store port gives it.
+        if !valid_idempotency_key(&req.idempotency_key) {
+            return Err(blame(refuse(
+                ErrorCode::InvalidArgument,
+                "idempotency_key",
+                "idempotency_key",
+            )));
+        }
         let bad_ttl = || blame(refuse(ErrorCode::InvalidArgument, "ttl", "ttl"));
         let given = req
             .ttl
@@ -1556,6 +1575,7 @@ impl StateBlock {
                 delta: req.delta,
                 ceiling: req.ceiling,
                 expires_at: expires.map(to_timestamp).into(),
+                idempotency_key: req.idempotency_key.clone(),
                 ..AddRequest::default()
             })
             .await
@@ -1565,12 +1585,24 @@ impl StateBlock {
                     // `start` refuses a store that says it serves no counter; one that says it does and then answers so is refused
                     // here, never counted with a read and a compare-and-set.
                     AddError::Unimplemented => refuse(ErrorCode::Unimplemented, "counter", ""),
+                    // A store that does not declare the key never sees one: the call is refused, not counted without the key's protection.
+                    AddError::KeyUnsupported => refuse(
+                        ErrorCode::Unimplemented,
+                        "idempotency_key",
+                        "idempotency_key",
+                    ),
+                    AddError::KeysFull => refuse(
+                        ErrorCode::ResourceExhausted,
+                        "idempotency_keys",
+                        "idempotency_key",
+                    ),
                     AddError::Unavailable => engine_down(),
                 })
             })?;
         Ok(CountResponse {
             counter: added.counter,
             version: added.version,
+            replayed: added.replayed,
             ..CountResponse::default()
         })
     }

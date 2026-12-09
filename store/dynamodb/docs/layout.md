@@ -16,6 +16,8 @@ One table, on-demand billing, no secondary index, two binary key attributes.
 | `ttl` | N | the expiry in whole seconds, rounded up, which DynamoDB's time to live reads; the entries of an item carry the item's |
 | `ix` | L of M{n: S, v: B} | the item's declared index entries, so that a rewrite and a delete know which entries to remove |
 | `c` | N | the counter `Add` keeps beside the value (items only); absent is 0, and a put, which replaces the item, removes it |
+| `i#<key>`, `j#<key>` | N, N | the counter and the version that the add with the idempotency key `<key>` answered (items only; [record 0044](../../../docs/decisions/0044-an-idempotency-key-on-add-and-count.md)); a put, which replaces the item, removes them |
+| `nk` | N | how many idempotency keys the item holds (at most 128); absent is 0 |
 
 `EnsureTable` makes this table and enables the time to live on `ttl`; `CheckTable` holds an existing table to the two keys. DynamoDB orders binary keys by unsigned byte, which is the order of the contract.
 
@@ -49,6 +51,12 @@ When the condition fails, the driver looks at the item the failure returns (`Ret
 - a live item above the bound is the refusal `resource_exhausted/ceiling`, and nothing was written;
 - an absent item, or one past its expiry, is made by one `PutItem` with the counter `delta` and the add's expiry, guarded on the version that was read (or on absence), as a `Transact` put is; the index entries of an expired item are deleted in the same `TransactWriteItems`;
 - a guard that fails (another writer was first) reads and decides again, up to eight times, then `unavailable/engine`.
+
+### The idempotency key
+
+An add that names a key K ([record 0044](../../../docs/decisions/0044-an-idempotency-key-on-add-and-count.md)) is the same `UpdateItem` with three more sets and two more conditions: `SET i#K = if_not_exists(c, 0) + :delta, j#K = v + 1, nk = if_not_exists(nk, 0) + 1`, on the condition that `i#K` is absent and `nk` is absent or under 128. DynamoDB reads the old item in a `SET`, so `i#K` and `j#K` hold exactly what the same update makes of `c` and `v`; the add and the record of its key are one write. A repeat fails the condition; the failure returns the item (`ReturnValuesOnConditionCheckFailure`), and the driver, finding `i#K` in it, answers its counter and version with `replayed`. The add that makes the item writes the key in the same guarded put. A put (`Transact`) replaces the item whole, so the keys go with it; an item made again after its expiry is a new item.
+
+The keys are attributes of the item, so the item's size grows by about 100 bytes for a key of 36 bytes, and DynamoDB bills an update by the item's size: an add on a counter with 128 keys costs about 13 write units, against 1 with none. That is why an item holds 128 keys at most, and why a new key past it is refused (`resource_exhausted/idempotency_keys`, nothing written) and no key is ever forgotten to make room. A second item for each key in a transaction would hold any number of keys, but a transaction returns no value, so the key's item could not hold the counter the add made, and it costs twice the write units and conflicts on a hot counter. The hot item of #144 is the same item and no hotter.
 
 So the hot path, many adds to one counter, is one conditional write each, and only the add that makes a counter (the first of a period) costs a failed update, a read and a put.
 

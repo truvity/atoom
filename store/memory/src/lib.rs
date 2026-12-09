@@ -7,7 +7,7 @@
 
 #![allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; a concrete type is fine
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::ops::Bound;
 use std::path::Path;
@@ -42,6 +42,9 @@ struct Row {
     indexes: Vec<(String, Vec<u8>)>,
     /// The counter `Add` keeps beside the value: 0 when the item is put.
     counter: i64,
+    /// The idempotency keys of the adds that made the counter, each with the counter and the version that add answered (record
+    /// 0044): empty when the item is put, and for an item an add makes again.
+    keys: HashMap<String, (i64, u64)>,
 }
 
 impl Row {
@@ -219,6 +222,8 @@ impl ItemService for MemoryEngine {
             durability: Durability::DURABILITY_LOSSY.into(),
             // Every add is one step under the one lock.
             counter: true,
+            // The key is looked up and recorded in the same step.
+            counter_idempotent: true,
             ..CapabilitiesResponse::default()
         })
     }
@@ -343,6 +348,7 @@ impl ItemService for MemoryEngine {
                 logged: p.log,
                 indexes,
                 counter: 0,
+                keys: HashMap::new(),
             };
             written.push(row.item(&p.key));
             st.items.insert(p.key.clone(), row);
@@ -363,25 +369,40 @@ impl ItemService for MemoryEngine {
     ) -> ServiceResult<AddResponse> {
         let req = request.to_owned_message();
         let most = rules::check_add(&req)?;
+        // A delta above the ceiling fits nowhere, a repeat's included: the call is judged on its own arguments before its key (0044).
+        if most < 0 {
+            return Err(rules::ceiling_refusal());
+        }
         let expires_ms = req.expires_at.as_option().map(rules::ts_to_ms);
         let now = now_ms();
         let mut st = self.lock();
         let (counter, version) = match st.items.get_mut(&req.key) {
             // A live item keeps its value, its indexes, its expiry and whether it is logged; the counter and the version change.
             Some(row) if row.live(now) => {
+                // A key this item has seen is a repeat: the first answer, and nothing added (record 0044). It is judged before the
+                // ceiling, so a repeat of an add that was made is never refused for what the counter is now.
+                if let Some(&(counter, version)) = row.keys.get(&req.idempotency_key) {
+                    return Response::ok(AddResponse {
+                        counter,
+                        version,
+                        replayed: true,
+                        ..AddResponse::default()
+                    });
+                }
                 if row.counter > most {
                     return Err(rules::ceiling_refusal());
                 }
                 row.counter += req.delta;
                 row.version += 1;
+                if !req.idempotency_key.is_empty() {
+                    row.keys
+                        .insert(req.idempotency_key.clone(), (row.counter, row.version));
+                }
                 (row.counter, row.version)
             }
             // An absent or expired item: the counter starts from 0 on an empty item with the add's expiry, and over an expired
             // one the version continues, as for a put.
             held => {
-                if most < 0 {
-                    return Err(rules::ceiling_refusal());
-                }
                 let version = held.map_or(1, |r| r.version + 1);
                 st.items.insert(
                     req.key.clone(),
@@ -392,6 +413,11 @@ impl ItemService for MemoryEngine {
                         logged: false,
                         indexes: Vec::new(),
                         counter: req.delta,
+                        keys: if req.idempotency_key.is_empty() {
+                            HashMap::new()
+                        } else {
+                            HashMap::from([(req.idempotency_key.clone(), (req.delta, version))])
+                        },
                     },
                 );
                 (req.delta, version)

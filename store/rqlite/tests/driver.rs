@@ -273,6 +273,7 @@ async fn the_driver_passes_the_item_suite_on_both_ports() {
         // The driver declares strict durability on both namespaces (record 0012).
         let expect = atoom_store_conformance::Claims {
             durability: Some(Durability::DURABILITY_STRICT),
+            counter_idempotent: true,
         };
         let cases =
             atoom_store_conformance::item_suite_expecting(dial(&served.socket), expect).await;
