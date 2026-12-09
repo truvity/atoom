@@ -47,6 +47,7 @@ Agreed by the owner on 2026-12-08. This is guidance written down for one named h
 - **`90` to `95` are rotation spares.** [The section above](#the-rotation-spares) says what they are for.
 - **A slot is made only for a purpose that is enabled** ([the rules](README.md#the-rules), the row that says a purpose the plan does not list is not enabled, and the table above).
 - **One card for one host.** A card is one boundary: the driver holds one card for one host ([cards.md](../../yubikeypiv/docs/cards.md)), so two products on one card would share the PIN, the management key and every slot.
+- **Amended 2026-12-09: on a self-hosted machine with one YubiKey, session shares sluis's card.** The bullet above stays as written for a host with a server of its own. The shared card is an accepted risk, and the driver does no per-caller scoping ([Accepted risk](#accepted-risk), [session](#session)).
 - **Root cards are not server cards.** [ritueel](https://github.com/truvity/ritueel) governs root cards by its own layout. Its [record 0003](https://github.com/truvity/ritueel/blob/1b291dca5150974bb8f5a3899460a18d77bc3d7d/docs/decisions/0003-root-cards.md#L21-L22), rules 11 and 12 (read at commit `1b291dca`), say:
 
   > 11. A card has one of four kinds and never changes it. Root: holds root keys by row; adopted; used on the workstation or in the offline system by the rules of the ceremony record. Day-to-day: a person's signing and authentication subkeys and passkeys; adopted. Server: stays plugged into a requester's server and signs for its services; an ordinary card, not an HSM product, named "server"; ritueel lists it and only reads it: no adoption, no secret changed or sealed, no layout check. Rehearsal: for practice and tests; never holds a real key, may be reset, serves only a test root; the M1 proofs and drills use it.
@@ -64,6 +65,21 @@ Agreed by the owner on 2026-12-08. This is guidance written down for one named h
 - **Several nodes.** Signing keys that live on one node's card cannot be the same on several nodes.
 
 Instead, session makes its working keys in software, once for an installation, and seals them to the card of every node (more than one recipient). Each node unwraps them with its own card at start and signs in memory. So a card-backed session uses at most one `ECDH-P384` key on a card, to unwrap those keys, and its slot is named in session's own decision record, not here; it has a card of its own, never sluis's. While the core nodes are a test shape, session uses software keys only there: the same set on every node, and no card.
+
+**Amended 2026-12-09.** The words above, "it has a card of its own, never sluis's", hold for a host with a server of its own. On a self-hosted machine with one YubiKey, session shares sluis's card and its slot `9d`: one card, one atom card driver, one key socket and the same PIV slot. The `ECDH-P384` key of `9d` unwraps the working keys of both products. The driver does no per-caller scoping, by the owner's decision of 2026-12-09, and the risk is accepted ([Accepted risk](#accepted-risk)). session's decision record 0046 (signed recipients list, shared slot) holds the full decision.
+
+## Accepted risk
+
+The trust boundary is the machine plus the card. A compromise of either product exposes both.
+
+- **What it means.** Anything that can reach the driver socket can unwrap both products' working keys. The driver tells the callers apart by uid at its socket and no further: it does not scope a key, a slot or a purpose to a caller ([socket guard](../../../docs/socket-guard.md)).
+- **Who accepted it.** The owner, on 2026-12-09, for a self-hosted machine with one YubiKey. This page records the decision. It adds no scoping to the driver and `slotplan` enforces nothing about it.
+
+Alternatives not taken:
+
+- The same card with separate slots and a per-caller allow list.
+- The same slot with a per-caller key derivation.
+- A separate card per product.
 
 ## Timing of the RSA row
 
