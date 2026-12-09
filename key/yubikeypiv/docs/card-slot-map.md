@@ -10,6 +10,8 @@ A YubiKey in PIV mode has 24 key slots and no symmetric keys. The driver holds o
 
 The driver holds no table of purposes. The host declares each purpose it uses (a name, an algorithm, the operations allowed and a slot, which no purpose takes from the reference map; [the declaration](../../docs/key-port.md#the-declaration-of-purposes)), and `plan.go` makes a row of each: its slot (the one the host names; `pin-release` takes `87`), its algorithm and its policy. Two purposes in one slot, a slot that is no slot of a board, a purpose with no slot and an algorithm that a card does not hold are refused before the card is opened, and a card whose slot holds another key than the declared one refuses the start. A host with other purposes names a slot for each. session does not put signing keys on a card: a card-backed session uses at most one `ECDH-P384` key on a card, and its slot is named in session's own decision record ([the convention](../../slotplan/docs/slot-plan.md#session)).
 
+**Amended 2026-12-09.** On a self-hosted machine with one YubiKey, session shares sluis's card and the same slot `9d`, so `9d` serves both products' working keys. The driver does no per-caller scoping, by the owner's decision of 2026-12-09 ([Accepted risk](../../slotplan/docs/slot-plan.md#accepted-risk)).
+
 Every key is generated with PIN once and touch never, except the PIN release key, which is the purpose named `pin-release` (`ES384`, slot `87`, PIN never, and it signs nothing for a caller). The table below is the reference map, which is sluis's: the slots that its purposes take when the host names none.
 
 | Slot | Purpose in the reference map | Algorithm | PIN policy | Touch policy |

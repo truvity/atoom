@@ -170,6 +170,8 @@ Two small asks of session's list have no issue yet (checked 2026-12-08): that th
 
 - **The store:** the thin main `store-rqlite` ([store/rqlite](../store/rqlite/README.md)) over an rqlite cluster, which is a Rust driver and so runs over a socket.
 - **The keys:** the thin main of `key/yubikeypiv` ([key/yubikeypiv](../key/yubikeypiv/README.md)), the card driver, over its key socket. The card has one exclusive holder, and the driver that holds it on the nodes today serves another product; while the nodes are a test shape, session uses software keys: the thin main of `key/software` over its socket, the same key set on every node, and no card. A card-backed session later seals its working keys to the card of each node (more than one recipient), and each node unwraps them with its own card at start ([the slot plan](../key/slotplan/docs/slot-plan.md#session)). The pure-Go card driver `key/yubikey` (B17) is a library with no thin main and no PIN release between nodes, so the shape does not plan on it until A6.
+
+  **Amended 2026-12-09.** The card has one exclusive holder, the driver, and on a self-hosted machine with one YubiKey that driver serves both sluis and session: one card, one key socket and the slot `9d`. The driver does no per-caller scoping, by the owner's decision of 2026-12-09. The risk is accepted ([Accepted risk](../key/slotplan/docs/slot-plan.md#accepted-risk)).
 - **The audit:** the spool sidecar, `transport/spool`.
 - **The first step is off the nodes, in CI,** with no card and no PIN: `rqlited`, `store-rqlite` and the `key/software` thin main over sockets, then session's conformance suite against them, measuring its memory, the latency of a check and the behaviour when the rqlite leader is killed.
 
