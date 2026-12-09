@@ -536,3 +536,90 @@ func (r *recorder) contains(s string) bool {
 	defer r.mu.Unlock()
 	return slices.ContainsFunc(r.lines, func(l string) bool { return strings.Contains(l, s) })
 }
+
+// The idempotency keys of an item (record 0044) live in a table of their own, and live and die with the item: a put, an item made again
+// after its expiry, a delete and the sweeper each leave none of its keys, and a key that the item no longer holds counts again.
+func TestIdempotencyKeysGoWithTheirItem(t *testing.T) {
+	s := newStore(t)
+	now := time.Now()
+	s.svc.SetClock(func() time.Time { return now })
+	ctx := context.Background()
+	add := func(key, idem string, expires *timestamppb.Timestamp) *storev1alpha1.AddResponse {
+		t.Helper()
+		res, err := s.c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte(key), Delta: 1, Ceiling: 100, IdempotencyKey: idem, ExpiresAt: expires}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Msg
+	}
+	keys := func() int {
+		t.Helper()
+		var n int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM "`+s.schema+`".keys`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// The item is made by a keyed add, and a repeat answers it.
+	if got := add("k/put", "op", nil); got.GetReplayed() || got.GetCounter() != 1 {
+		t.Fatalf("the first add: %v", got)
+	}
+	if got := add("k/put", "op", nil); !got.GetReplayed() || got.GetCounter() != 1 || got.GetVersion() != 1 {
+		t.Fatalf("the repeat: %v", got)
+	}
+	if n := keys(); n != 1 {
+		t.Fatalf("%d key rows, want 1", n)
+	}
+	// A put starts the counter at 0 and forgets the key.
+	s.put(t, "k/put", false, nil)
+	if n := keys(); n != 0 {
+		t.Fatalf("%d key rows after a put, want 0", n)
+	}
+	if got := add("k/put", "op", nil); got.GetReplayed() || got.GetCounter() != 1 {
+		t.Fatalf("the add after the put: %v", got)
+	}
+	// An item past its expiry that an add makes again forgets its keys.
+	soon := timestamppb.New(now.Add(time.Minute))
+	add("k/ttl", "op", soon)
+	s.svc.SetClock(func() time.Time { return now.Add(2 * time.Minute) })
+	if got := add("k/ttl", "op", nil); got.GetReplayed() || got.GetCounter() != 1 {
+		t.Fatalf("the add over the expired item: %v", got)
+	}
+	// The sweeper frees an item and its keys; a delete does too.
+	s.svc.SetClock(func() time.Time { return now.Add(3 * time.Minute) })
+	add("k/swept", "op", timestamppb.New(now.Add(5*time.Minute)))
+	s.svc.SetClock(func() time.Time { return now.Add(10 * time.Minute) })
+	if _, err := s.svc.SweepOnce(ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.c.Transact(ctx, connect.NewRequest(&storev1alpha1.TransactRequest{Deletes: []*storev1alpha1.Delete{{Key: []byte("k/put")}}})); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM "`+s.schema+`".keys WHERE key <> 'k/ttl'`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d key rows of a swept or deleted item, %v", left, err)
+	}
+	// A key refused at the ceiling is not recorded.
+	if _, err := s.c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("k/full"), Delta: 1, Ceiling: 0, IdempotencyKey: "op"})); reason(err) != "resource_exhausted/ceiling" {
+		t.Fatalf("an add past the ceiling: %v", err)
+	}
+}
+
+// A store made before the idempotency keys has every other table right, and gains the table of the keys when the driver starts.
+func TestAStoreMadeBeforeTheKeysGainsTheirTable(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `DROP TABLE "`+s.schema+`".keys`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.CheckSchema(ctx, s.pool, s.schema); !errors.Is(err, postgres.ErrNoSchema) {
+		t.Fatalf("CheckSchema without the table of the keys: %v", err)
+	}
+	if err := postgres.EnsureSchema(ctx, s.pool, s.schema); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("k/1"), Delta: 1, Ceiling: 10, IdempotencyKey: "op"}))
+	if err != nil || res.Msg.GetCounter() != 1 {
+		t.Fatalf("an add with a key: %v, %v", res, err)
+	}
+}

@@ -86,6 +86,9 @@ pub struct CountOpts {
     /// The lifetime of an item the call makes, within the kind's maximum; without it the kind's default applies. A live item keeps
     /// its expiry.
     pub ttl: Option<Duration>,
+    /// The idempotency key of the add (record 0044), or none: a repeat of a `count` with the same key, on the same item, adds nothing
+    /// and answers the first answer (`Counted::replayed`). 1 to 64 bytes of printable ASCII without a space.
+    pub idempotency_key: Option<String>,
 }
 
 /// A counter after a `count`.
@@ -95,6 +98,9 @@ pub struct Counted {
     pub counter: i64,
     /// The item's version after the add.
     pub version: u64,
+    /// True when the call was a repeat of one that its idempotency key names: nothing was added now, and `counter` and `version` are those
+    /// of the first answer (record 0044).
+    pub replayed: bool,
 }
 
 /// Why a call did not give an item.
@@ -540,12 +546,14 @@ impl<K: Kind> State<K> {
             ceiling,
             ttl: Self::wire_ttl(opts.ttl)?.into(),
             authorization: opts.authorization.clone(),
+            idempotency_key: opts.idempotency_key.clone().unwrap_or_default(),
             ..CountRequest::default()
         };
         let resp = self.client.count(req).await?.into_owned();
         Ok(Counted {
             counter: resp.counter,
             version: resp.version,
+            replayed: resp.replayed,
         })
     }
 }

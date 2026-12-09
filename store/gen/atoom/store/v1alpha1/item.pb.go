@@ -117,13 +117,17 @@ func (*CapabilitiesRequest) Descriptor() ([]byte, []int) {
 // here, so that a caller and the conformance kit know without trying (plan R4). A driver that does not serve Capabilities (it answers
 // unimplemented) is taken to offer every optional call, as the drivers did before this call existed.
 type CapabilitiesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Store         string                 `protobuf:"bytes,1,opt,name=store,proto3" json:"store,omitempty"`                                                 // the engine behind the driver: "memory", "rqlite", "dynamodb" or "postgres"
-	TailLog       bool                   `protobuf:"varint,2,opt,name=tail_log,json=tailLog,proto3" json:"tail_log,omitempty"`                             // true when the driver keeps the change log: TailLog is served, a put or delete with log set is accepted, and a query names a log head and epoch
-	Durability    Durability             `protobuf:"varint,3,opt,name=durability,proto3,enum=atoom.store.v1alpha1.Durability" json:"durability,omitempty"` // what an acknowledged write survives (records 0012 and 0017); unset for a driver that declares none
-	Counter       bool                   `protobuf:"varint,4,opt,name=counter,proto3" json:"counter,omitempty"`                                            // true when the driver serves Add, each as one conditional write; false: Add answers unimplemented
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Store      string                 `protobuf:"bytes,1,opt,name=store,proto3" json:"store,omitempty"`                                                 // the engine behind the driver: "memory", "rqlite", "dynamodb" or "postgres"
+	TailLog    bool                   `protobuf:"varint,2,opt,name=tail_log,json=tailLog,proto3" json:"tail_log,omitempty"`                             // true when the driver keeps the change log: TailLog is served, a put or delete with log set is accepted, and a query names a log head and epoch
+	Durability Durability             `protobuf:"varint,3,opt,name=durability,proto3,enum=atoom.store.v1alpha1.Durability" json:"durability,omitempty"` // what an acknowledged write survives (records 0012 and 0017); unset for a driver that declares none
+	Counter    bool                   `protobuf:"varint,4,opt,name=counter,proto3" json:"counter,omitempty"`                                            // true when the driver serves Add, each as one conditional write; false: Add answers unimplemented
+	// true when the driver serves the idempotency key of Add (record 0044): a repeat of an add with the same key adds nothing and answers the
+	// first answer. Only a driver that serves counters can. false: an Add that names a key answers unimplemented (reason idempotency_key),
+	// and the driver never serves it as a plain add.
+	CounterIdempotent bool `protobuf:"varint,5,opt,name=counter_idempotent,json=counterIdempotent,proto3" json:"counter_idempotent,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
@@ -180,6 +184,13 @@ func (x *CapabilitiesResponse) GetDurability() Durability {
 func (x *CapabilitiesResponse) GetCounter() bool {
 	if x != nil {
 		return x.Counter
+	}
+	return false
+}
+
+func (x *CapabilitiesResponse) GetCounterIdempotent() bool {
+	if x != nil {
+		return x.CounterIdempotent
 	}
 	return false
 }
@@ -982,13 +993,18 @@ func (x *TailLogResponse) GetDeleted() bool {
 // AddRequest adds delta to the counter of a key, an integer the driver keeps beside the item's value (docs/store-port.md
 // "Counters"). The driver applies it in one conditional write: it never reads the counter and then writes it back.
 type AddRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Key           []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`                              // the key
-	Delta         int64                  `protobuf:"varint,2,opt,name=delta,proto3" json:"delta,omitempty"`                         // what to add: 1 or more
-	Ceiling       int64                  `protobuf:"varint,3,opt,name=ceiling,proto3" json:"ceiling,omitempty"`                     // the most the counter may hold after the add: 0 or more
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // the expiry of an item the add makes (unset: none); a live item keeps its own
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Key       []byte                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`                              // the key
+	Delta     int64                  `protobuf:"varint,2,opt,name=delta,proto3" json:"delta,omitempty"`                         // what to add: 1 or more
+	Ceiling   int64                  `protobuf:"varint,3,opt,name=ceiling,proto3" json:"ceiling,omitempty"`                     // the most the counter may hold after the add: 0 or more
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // the expiry of an item the add makes (unset: none); a live item keeps its own
+	// Optional (record 0044): names this add, so that a repeat of it adds nothing. 1 to 64 bytes of printable ASCII without a space; empty:
+	// no key, and the add is as it was before the field. The scope of a key is the item of `key`: the same key on another item is another
+	// add. A key is remembered for the life of the item (at most to its expiry), and is forgotten when the item is put, deleted or made
+	// again. The driver does not compare the delta and the ceiling of a repeat with the first call's: the key names the operation.
+	IdempotencyKey string `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AddRequest) Reset() {
@@ -1049,11 +1065,21 @@ func (x *AddRequest) GetExpiresAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *AddRequest) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
 // AddResponse is the counter after the add.
 type AddResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Counter       int64                  `protobuf:"varint,1,opt,name=counter,proto3" json:"counter,omitempty"` // the counter after the add
-	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // the item's version after the add
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Counter int64                  `protobuf:"varint,1,opt,name=counter,proto3" json:"counter,omitempty"` // the counter after the add
+	Version uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // the item's version after the add
+	// true when the call was a repeat of an add that its idempotency key names, so that nothing was added now; the counter and the version
+	// are those of the first answer.
+	Replayed      bool `protobuf:"varint,3,opt,name=replayed,proto3" json:"replayed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1102,19 +1128,27 @@ func (x *AddResponse) GetVersion() uint64 {
 	return 0
 }
 
+func (x *AddResponse) GetReplayed() bool {
+	if x != nil {
+		return x.Replayed
+	}
+	return false
+}
+
 var File_atoom_store_v1alpha1_item_proto protoreflect.FileDescriptor
 
 const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\n" +
 	"\x1fatoom/store/v1alpha1/item.proto\x12\x14atoom.store.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"atoom/common/v1alpha1/common.proto\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xa3\x01\n" +
+	"\x13CapabilitiesRequest\"\xd2\x01\n" +
 	"\x14CapabilitiesResponse\x12\x14\n" +
 	"\x05store\x18\x01 \x01(\tR\x05store\x12\x19\n" +
 	"\btail_log\x18\x02 \x01(\bR\atailLog\x12@\n" +
 	"\n" +
 	"durability\x18\x03 \x01(\x0e2 .atoom.store.v1alpha1.DurabilityR\n" +
 	"durability\x12\x18\n" +
-	"\acounter\x18\x04 \x01(\bR\acounter\"\xe0\x01\n" +
+	"\acounter\x18\x04 \x01(\bR\acounter\x12-\n" +
+	"\x12counter_idempotent\x18\x05 \x01(\bR\x11counterIdempotent\"\xe0\x01\n" +
 	"\n" +
 	"DriverItem\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\x18\n" +
@@ -1173,17 +1207,19 @@ const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\bsequence\x18\x01 \x01(\x04R\bsequence\x12\x10\n" +
 	"\x03key\x18\x02 \x01(\fR\x03key\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x04R\aversion\x12\x18\n" +
-	"\adeleted\x18\x04 \x01(\bR\adeleted\"\x89\x01\n" +
+	"\adeleted\x18\x04 \x01(\bR\adeleted\"\xb2\x01\n" +
 	"\n" +
 	"AddRequest\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\x14\n" +
 	"\x05delta\x18\x02 \x01(\x03R\x05delta\x12\x18\n" +
 	"\aceiling\x18\x03 \x01(\x03R\aceiling\x129\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"A\n" +
+	"expires_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12'\n" +
+	"\x0fidempotency_key\x18\x05 \x01(\tR\x0eidempotencyKey\"]\n" +
 	"\vAddResponse\x12\x18\n" +
 	"\acounter\x18\x01 \x01(\x03R\acounter\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x04R\aversion*U\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
+	"\breplayed\x18\x03 \x01(\bR\breplayed*U\n" +
 	"\n" +
 	"Durability\x12\x1a\n" +
 	"\x16DURABILITY_UNSPECIFIED\x10\x00\x12\x15\n" +

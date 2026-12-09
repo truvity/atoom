@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -36,7 +37,13 @@ type stored struct {
 	hasExp  bool
 	indexes []entry // sorted by name, then value, without repeats
 	counter int64   // the counter Add keeps beside the value; 0 after a put
+	// The idempotency keys of the adds that made the counter, each with the counter and the version that add answered (record 0044);
+	// none after a put.
+	keys map[string]keyed
 }
+
+// keyed is the first answer of an add that carried an idempotency key.
+type keyed struct{ counter, version int64 }
 
 // live reports whether the item is present to a reader: one past its expiry is absent, whatever the table still holds.
 func (s *stored) live(nowMs int64) bool {
@@ -121,6 +128,13 @@ func (s *stored) attributes() map[string]types.AttributeValue {
 		m[attrExpires] = num(s.expMs)
 		m[attrTTL] = num(ttlSeconds(s.expMs))
 	}
+	if len(s.keys) > 0 {
+		m[attrKeyN] = num(int64(len(s.keys)))
+		for k, a := range s.keys {
+			m[prefixKeyCounter+k] = num(a.counter)
+			m[prefixKeyVersion+k] = num(a.version)
+		}
+	}
 	if len(s.indexes) > 0 {
 		list := make([]types.AttributeValue, 0, len(s.indexes))
 		for _, e := range s.indexes {
@@ -171,6 +185,26 @@ func decode(m map[string]types.AttributeValue) (*stored, error) {
 			return nil, errBadItem
 		}
 		s.counter = n
+	}
+	for name, av := range m {
+		k, ok := strings.CutPrefix(name, prefixKeyCounter)
+		if !ok {
+			continue
+		}
+		c, okc := av.(*types.AttributeValueMemberN)
+		j, okj := m[prefixKeyVersion+k].(*types.AttributeValueMemberN)
+		if !okc || !okj {
+			return nil, errBadItem
+		}
+		counter, errc := strconv.ParseInt(c.Value, 10, 64)
+		version, errv := strconv.ParseInt(j.Value, 10, 64)
+		if errc != nil || errv != nil {
+			return nil, errBadItem
+		}
+		if s.keys == nil {
+			s.keys = map[string]keyed{}
+		}
+		s.keys[k] = keyed{counter: counter, version: version}
 	}
 	if e, ok := m[attrExpires].(*types.AttributeValueMemberN); ok {
 		ms, err := strconv.ParseInt(e.Value, 10, 64)

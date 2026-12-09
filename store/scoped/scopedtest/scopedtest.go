@@ -61,6 +61,7 @@ func Run(t *testing.T, newStore func(t *testing.T) storev1alpha1connect.ItemServ
 		{"a_transaction_is_all_or_none_in_a_scope", allOrNone, nil},
 		{"expiry_is_the_drivers_and_is_per_item", expiry, nil},
 		{"a_counter_is_per_scope", counter, func(c *storev1alpha1.CapabilitiesResponse) bool { return c.GetCounter() }},
+		{"an_idempotency_key_is_per_scope", idempotencyKey, func(c *storev1alpha1.CapabilitiesResponse) bool { return c.GetCounterIdempotent() }},
 		{"the_change_log_is_filtered_to_the_scope", changeLog, func(c *storev1alpha1.CapabilitiesResponse) bool { return c.GetTailLog() }},
 		{"a_prefix_that_is_not_a_scope_is_refused", badPrefix, nil},
 	} {
@@ -552,6 +553,32 @@ func counter(t *testing.T, e *env) {
 		t.Fatalf("a's counter reads %v", it)
 	}
 	if it := mustGet(t, e.raw, e.pb+"hits"); it.GetCounter() != 2 {
+		t.Fatalf("the driver's counter under b's prefix reads %v", it)
+	}
+}
+
+// idempotencyKey: the key of an add names an add of the scope's own item (record 0044): the same key in another scope is another add, and a
+// repeat in a scope is answered from that scope's item.
+func idempotencyKey(t *testing.T, e *env) {
+	ctx := context.Background()
+	add := func(c storev1alpha1connect.ItemServiceClient, delta int64) *storev1alpha1.AddResponse {
+		t.Helper()
+		res, err := c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("keyed"), Delta: delta, Ceiling: 10, IdempotencyKey: "op"}))
+		if err != nil {
+			t.Fatalf("an add with a key: %v", err)
+		}
+		return res.Msg
+	}
+	if r := add(e.a, 2); r.GetCounter() != 2 || r.GetReplayed() {
+		t.Fatalf("a's first add: %v", r)
+	}
+	if r := add(e.b, 3); r.GetCounter() != 3 || r.GetReplayed() {
+		t.Fatalf("b's add with the key a used: %v", r)
+	}
+	if r := add(e.a, 2); r.GetCounter() != 2 || !r.GetReplayed() {
+		t.Fatalf("a's repeat: %v", r)
+	}
+	if it := mustGet(t, e.raw, e.pb+"keyed"); it.GetCounter() != 3 {
 		t.Fatalf("the driver's counter under b's prefix reads %v", it)
 	}
 }

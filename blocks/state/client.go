@@ -26,6 +26,9 @@ var (
 	// resource_exhausted with the reason ceiling: a Count would pass its ceiling, and nothing was added. The refusal carries no value
 	// of the counter.
 	ErrCeiling = errors.New("state: the count would pass its ceiling")
+	// resource_exhausted with the reason idempotency_keys: the item holds as many idempotency keys as its store lets it hold (a store that
+	// bounds them, record 0044), and a Count with a new key was refused. A Count with no key, or with a key the item holds, is not.
+	ErrKeysFull = errors.New("state: the item holds as many idempotency keys as its store allows")
 )
 
 // MaxBatch is the most operations a write carries.
@@ -106,8 +109,11 @@ func mapErr(op string, err error) error {
 	case connect.CodeAborted:
 		sentinel = ErrVersion
 	case connect.CodeResourceExhausted:
-		if r, _ := refusal.Reason(err); r == "ceiling" {
+		switch r, _ := refusal.Reason(err); r {
+		case "ceiling":
 			sentinel = ErrCeiling
+		case "idempotency_keys":
+			sentinel = ErrKeysFull
 		}
 	}
 	if sentinel != nil {
@@ -224,9 +230,10 @@ func (c *Client[T]) List(ctx context.Context, tenant string, opts ...ListOption)
 type WriteOption func(*writeOpts)
 
 type writeOpts struct {
-	authorization []byte
-	ttl           time.Duration
-	indexes       []*commonv1alpha1.IndexEntry
+	authorization  []byte
+	ttl            time.Duration
+	indexes        []*commonv1alpha1.IndexEntry
+	idempotencyKey string
 }
 
 // WithAuthorization attaches the host's authorization to a write (WriteRequest.authorization: sluis's sealed grant, say). The client
@@ -235,6 +242,11 @@ func WithAuthorization(b []byte) WriteOption { return func(o *writeOpts) { o.aut
 
 // WithTTL sets a lifetime within the kind's maximum; without it the kind's default applies.
 func WithTTL(d time.Duration) WriteOption { return func(o *writeOpts) { o.ttl = d } }
+
+// WithIdempotencyKey names a Count (record 0044), so that a repeat of it, from a caller that did not see the answer, adds nothing and gets
+// the first answer, with Counted.Replayed set. 1 to 64 bytes of printable ASCII without a space. The scope of a key is the item. A Count
+// with a store that does not serve the key is refused unimplemented (reason idempotency_key). Only Count takes it.
+func WithIdempotencyKey(key string) WriteOption { return func(o *writeOpts) { o.idempotencyKey = key } }
 
 // WithIndex adds an entry of a declared index of the kind; the writer computes its value.
 func WithIndex(name string, value []byte) WriteOption {
@@ -374,12 +386,16 @@ func (c *Client[T]) Delete(ctx context.Context, tenant, id string, ifVersion uin
 type Counted struct {
 	Counter int64  // the counter after the add
 	Version uint64 // the item's version after the add
+	// Replayed is true when the Count was a repeat of one that its idempotency key names: nothing was added now, and Counter and Version are
+	// those of the first answer.
+	Replayed bool
 }
 
 // Count adds delta (1 or more) to the counter of an item of a counter kind, only if the sum is at most ceiling (0 or more; a caller
 // with no ceiling passes math.MaxInt64), in one conditional write of the store (record 0041). An absent or expired item starts from 0.
 // A sum past the ceiling is ErrCeiling, and nothing is added. WithAuthorization and WithTTL apply (a TTL sets the lifetime of an item
-// the call makes; a live item keeps its expiry); a counter kind declares no index, and WithIndex is refused before the call.
+// the call makes; a live item keeps its expiry) and WithIdempotencyKey apply; a counter kind declares no index, and WithIndex is refused
+// before the call.
 func (c *Client[T]) Count(ctx context.Context, tenant, id string, delta, ceiling int64, opts ...WriteOption) (Counted, error) {
 	addr, err := c.address(tenant, id)
 	if err != nil {
@@ -389,7 +405,7 @@ func (c *Client[T]) Count(ctx context.Context, tenant, id string, delta, ceiling
 	if len(o.indexes) > 0 {
 		return Counted{}, describe("count", refusal.New(connect.CodeInvalidArgument, "index", "indexes"))
 	}
-	req := &statev1alpha1.CountRequest{Address: addr, Delta: delta, Ceiling: ceiling, Authorization: o.authorization}
+	req := &statev1alpha1.CountRequest{Address: addr, Delta: delta, Ceiling: ceiling, Authorization: o.authorization, IdempotencyKey: o.idempotencyKey}
 	if o.ttl != 0 {
 		if o.ttl < 0 {
 			return Counted{}, describe("count", refusal.New(connect.CodeInvalidArgument, "ttl", "ttl"))
@@ -400,5 +416,5 @@ func (c *Client[T]) Count(ctx context.Context, tenant, id string, delta, ceiling
 	if err != nil {
 		return Counted{}, mapErr("count", err)
 	}
-	return Counted{Counter: res.Msg.GetCounter(), Version: res.Msg.GetVersion()}, nil
+	return Counted{Counter: res.Msg.GetCounter(), Version: res.Msg.GetVersion(), Replayed: res.Msg.GetReplayed()}, nil
 }

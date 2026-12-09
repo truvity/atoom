@@ -41,6 +41,9 @@ type Require struct {
 	TailLog bool
 	// Counter requires the counters (Capabilities.counter: the call Add).
 	Counter bool
+	// CounterIdempotent requires the idempotency key of an add (Capabilities.counter_idempotent, record 0044): a store that does not
+	// declare it refuses an add that names a key, so a host that sends keys requires it.
+	CounterIdempotent bool
 
 	// Key port.
 
@@ -56,7 +59,9 @@ type Require struct {
 	Watch []string
 }
 
-func (r Require) forStore() bool  { return r.Durability != "" || r.TailLog || r.Counter }
+func (r Require) forStore() bool {
+	return r.Durability != "" || r.TailLog || r.Counter || r.CounterIdempotent
+}
 func (r Require) forKey() bool    { return len(r.Purposes) > 0 || r.Attests }
 func (r Require) forSource() bool { return len(r.Watch) > 0 }
 
@@ -133,7 +138,8 @@ func checkStore[C any](ctx context.Context, e Entry[C], c storeCaps, req Require
 		caps = res.Msg
 	case connect.CodeOf(err) == connect.CodeUnimplemented:
 		// A driver that does not serve Capabilities is taken to offer every optional call and to declare no durability (store port,
-		// "Capabilities"): so tail_log and counter pass, and a required durability is refused below.
+		// "Capabilities"): so tail_log and counter pass, and a required durability is refused below. A driver that serves no Capabilities
+		// predates the idempotency key, and does not serve it.
 		caps = &storev1alpha1.CapabilitiesResponse{TailLog: true, Counter: true}
 	default:
 		return unanswered(e, req, err)
@@ -152,6 +158,9 @@ func checkStore[C any](ctx context.Context, e Entry[C], c storeCaps, req Require
 	}
 	if req.Counter && !caps.GetCounter() {
 		return refused(e, req, "requires counter, the driver declared counter false")
+	}
+	if req.CounterIdempotent && !caps.GetCounterIdempotent() {
+		return refused(e, req, "requires counter_idempotent, the driver declared counter_idempotent false")
 	}
 	return nil
 }

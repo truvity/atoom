@@ -29,6 +29,8 @@ pub struct Ns {
     pub log: String,
     /// `<ns>_meta`.
     pub meta: String,
+    /// `<ns>_keys`: the idempotency keys of the adds that made a counter, one row for each key of an item (record 0044).
+    pub keys: String,
     /// `<ns>_guard`: always empty; a failed condition inserts a NULL into it.
     pub guard: String,
 }
@@ -49,6 +51,7 @@ impl Ns {
             index: format!("{name}_index"),
             log: format!("{name}_log"),
             meta: format!("{name}_meta"),
+            keys: format!("{name}_keys"),
             guard: format!("{name}_guard"),
         })
     }
@@ -64,6 +67,7 @@ impl Ns {
             index,
             log,
             meta,
+            keys,
             guard,
         } = self;
         let none = Vec::new;
@@ -136,6 +140,16 @@ impl Ns {
                 format!(
                     "INSERT INTO {log}(seq, key, version, deleted, logged_at) SELECT 1, '', 0, 0, 0 \
                      WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = '{log}')"
+                ),
+                none(),
+            ),
+            // The idempotency keys of an item (record 0044): the counter and the version the add that made the key answered. A
+            // row lives as long as the item's index entries do: it goes when the item is put, deleted, swept, or made again after
+            // its expiry. A store made before the keys gains the table here, with no row.
+            Stmt::new(
+                format!(
+                    "CREATE TABLE IF NOT EXISTS {keys}(key TEXT NOT NULL, idem TEXT NOT NULL, counter INTEGER NOT NULL, \
+                     version INTEGER NOT NULL, PRIMARY KEY(key, idem))"
                 ),
                 none(),
             ),
@@ -370,6 +384,15 @@ impl Ns {
         )
     }
 
+    /// Removes the idempotency keys of a key (record 0044): with the item's put or delete, as for its index entries.
+    #[must_use]
+    pub fn delete_keys(&self, key: &str) -> Stmt {
+        Stmt::new(
+            format!("DELETE FROM {} WHERE key = ?", self.keys),
+            vec![Param::Text(key.to_owned())],
+        )
+    }
+
     /// Removes an item, live or not.
     #[must_use]
     pub fn delete_item(&self, key: &str) -> Stmt {
@@ -408,20 +431,79 @@ impl Ns {
 
     /// The guard of an `Add`: fails, with `SQLITE_CONSTRAINT_NOTNULL`, when the item is live and its counter is above `most`
     /// (the ceiling less the delta), so that the add would pass the ceiling; inserts nothing otherwise. An absent or expired item
-    /// starts from 0, and `most` is 0 or more by then ([`crate::Driver`] refuses a negative one before it writes).
+    /// starts from 0, and `most` is 0 or more by then ([`crate::Driver`] refuses a negative one before it writes). An add whose
+    /// idempotency key the item holds (`idem`, empty for none; the keys of an expired item are removed before the guard) is a
+    /// repeat, and is never refused for the counter (record 0044).
     #[must_use]
-    pub fn counter_guard(&self, key: &str, most: i64, now: i64) -> Stmt {
+    pub fn counter_guard(&self, key: &str, most: i64, now: i64, idem: &str) -> Stmt {
         Stmt::new(
             format!(
                 "INSERT INTO {}(ok) SELECT NULL WHERE EXISTS (SELECT 1 FROM {} WHERE key = ? \
-                 AND (expires_at IS NULL OR expires_at > ?) AND counter > ?)",
-                self.guard, self.items
+                 AND (expires_at IS NULL OR expires_at > ?) AND counter > ?) \
+                 AND NOT EXISTS (SELECT 1 FROM {} WHERE key = ? AND idem = ?)",
+                self.guard, self.items, self.keys
             ),
             vec![
                 Param::Text(key.to_owned()),
                 Param::Int(now),
                 Param::Int(most),
+                Param::Text(key.to_owned()),
+                Param::Text(idem.to_owned()),
             ],
+        )
+    }
+
+    /// Removes the idempotency keys of an item that is past its expiry, before an `Add` makes the item again; a live item keeps
+    /// them (record 0044).
+    #[must_use]
+    pub fn delete_expired_keys(&self, key: &str, now: i64) -> Stmt {
+        Stmt::new(
+            format!(
+                "DELETE FROM {keys} WHERE key = ? AND NOT EXISTS \
+                 (SELECT 1 FROM {items} WHERE key = ? AND (expires_at IS NULL OR expires_at > ?))",
+                keys = self.keys,
+                items = self.items
+            ),
+            vec![
+                Param::Text(key.to_owned()),
+                Param::Text(key.to_owned()),
+                Param::Int(now),
+            ],
+        )
+    }
+
+    /// Records the idempotency key of the add that was just made: the item's counter and version, as the add answered them. It
+    /// inserts nothing for an empty key, nor for a key the item already holds (a repeat), so it follows [`Ns::add`] in the same
+    /// transaction.
+    #[must_use]
+    pub fn record_key(&self, key: &str, idem: &str) -> Stmt {
+        Stmt::new(
+            format!(
+                "INSERT INTO {keys}(key, idem, counter, version) SELECT key, ?, counter, version FROM {items} \
+                 WHERE key = ? AND ? <> '' AND NOT EXISTS (SELECT 1 FROM {keys} WHERE key = ? AND idem = ?)",
+                keys = self.keys,
+                items = self.items
+            ),
+            vec![
+                Param::Text(idem.to_owned()),
+                Param::Text(key.to_owned()),
+                Param::Text(idem.to_owned()),
+                Param::Text(key.to_owned()),
+                Param::Text(idem.to_owned()),
+            ],
+        )
+    }
+
+    /// The counter and the version that the add with an idempotency key answered the first time (record 0044): the answer to a
+    /// repeat.
+    #[must_use]
+    pub fn get_key(&self, key: &str, idem: &str) -> Stmt {
+        Stmt::new(
+            format!(
+                "SELECT counter, version FROM {} WHERE key = ? AND idem = ?",
+                self.keys
+            ),
+            vec![Param::Text(key.to_owned()), Param::Text(idem.to_owned())],
         )
     }
 
@@ -448,9 +530,17 @@ impl Ns {
     /// counter and raises the version, and keeps the value, the expiry and whether it is logged; an absent item is made with an
     /// empty value, the counter `delta` and the expiry `expires_ms`; over an expired item not yet swept the same, with the
     /// version continuing. `RETURNING` hands back the counter and the version it wrote. Every assignment reads the row as it was
-    /// before the statement, so `live` is the old row's.
+    /// before the statement, so `live` is the old row's. An add whose idempotency key the item holds (`idem`, empty for none) is a
+    /// repeat and changes nothing: the update does not apply, and `RETURNING` hands back no row (record 0044).
     #[must_use]
-    pub fn add(&self, key: &str, delta: i64, expires_ms: Option<i64>, now: i64) -> Stmt {
+    pub fn add(
+        &self,
+        key: &str,
+        delta: i64,
+        expires_ms: Option<i64>,
+        now: i64,
+        idem: &str,
+    ) -> Stmt {
         let items = &self.items;
         let live = format!("({items}.expires_at IS NULL OR {items}.expires_at > ?)");
         let expires = || expires_ms.map_or(Param::Null, Param::Int);
@@ -459,6 +549,7 @@ impl Ns {
             Param::Int(delta),
             Param::Int(now),
         );
+        let (skey, sidem) = (key.clone(), Param::Text(idem.to_owned()));
         Stmt::new(
             format!(
                 "INSERT INTO {items}(key, version, value, expires_at, logged, counter) VALUES (?, 1, x'', ?, 0, ?) \
@@ -468,7 +559,9 @@ impl Ns {
                  value = CASE WHEN {live} THEN {items}.value ELSE x'' END, \
                  expires_at = CASE WHEN {live} THEN {items}.expires_at ELSE ? END, \
                  logged = CASE WHEN {live} THEN {items}.logged ELSE 0 END \
-                 RETURNING counter, version"
+                 WHERE NOT EXISTS (SELECT 1 FROM {keys} WHERE key = ? AND idem = ?) \
+                 RETURNING counter, version",
+                keys = self.keys
             ),
             // In the order of the placeholders.
             vec![
@@ -482,6 +575,8 @@ impl Ns {
                 now.clone(),
                 expires(),
                 now,
+                skey,
+                sidem,
             ],
         )
     }
@@ -518,12 +613,12 @@ impl Ns {
 
     // ---- the sweeper ------------------------------------------------------------------------
 
-    /// The three statements that free one batch of expired items and their index entries, and log
+    /// The four statements that free one batch of expired items, their index entries and their idempotency keys, and log
     /// the removal of each one that was written with a log row (expiry is delivered to a watcher as
-    /// a delete, store/docs/store-port.md "The change log"). The third one's `rows_affected` is the batch
-    /// size. All three pick the same keys: they run in one transaction.
+    /// a delete, store/docs/store-port.md "The change log"). The last one's `rows_affected` is the batch
+    /// size. All four pick the same keys: they run in one transaction.
     #[must_use]
-    pub fn sweep_expired(&self, now: i64, batch: i64) -> [Stmt; 3] {
+    pub fn sweep_expired(&self, now: i64, batch: i64) -> [Stmt; 4] {
         let pick = format!(
             "SELECT key FROM {} WHERE expires_at IS NOT NULL AND expires_at <= ? \
              ORDER BY expires_at, key LIMIT ?",
@@ -542,6 +637,10 @@ impl Ns {
             ),
             Stmt::new(
                 format!("DELETE FROM {} WHERE key IN ({pick})", self.index),
+                params.clone(),
+            ),
+            Stmt::new(
+                format!("DELETE FROM {} WHERE key IN ({pick})", self.keys),
                 params.clone(),
             ),
             Stmt::new(
@@ -618,10 +717,13 @@ mod tests {
             ns().guard("k", Expected::Version(2), 1),
             ns().upsert("k", b"v", Some(9), true),
             ns().sweep_expired(1, 500)[0].clone(),
-            ns().counter_guard("k", 4, 1),
+            ns().counter_guard("k", 4, 1, "i"),
             ns().delete_expired_index("k", 1),
-            ns().add("k", 2, Some(9), 1),
-            ns().add("k", 2, None, 1),
+            ns().delete_expired_keys("k", 1),
+            ns().record_key("k", "i"),
+            ns().get_key("k", "i"),
+            ns().add("k", 2, Some(9), 1, "i"),
+            ns().add("k", 2, None, 1, ""),
         ] {
             assert_eq!(s.sql.matches('?').count(), s.params.len(), "{}", s.sql);
         }
@@ -662,10 +764,14 @@ mod tests {
         all.push(n.insert_index("k", "i", b"v"));
         all.push(n.add_counter_column());
         all.push(n.counter_column());
-        all.push(n.counter_guard("k", 3, 1));
+        all.push(n.counter_guard("k", 3, 1, "i"));
         all.push(n.delete_expired_index("k", 1));
+        all.push(n.delete_expired_keys("k", 1));
+        all.push(n.delete_keys("k"));
+        all.push(n.record_key("k", "i"));
+        all.push(n.get_key("k", "i"));
         for expiry in [None, Some(9)] {
-            all.push(n.add("k", 2, expiry, 1));
+            all.push(n.add("k", 2, expiry, 1, "i"));
         }
         all.push(n.log_put("k", 1));
         all.extend(n.sweep_expired(1, 5));
@@ -691,6 +797,10 @@ mod tests {
             "counter_column",
             "counter_guard",
             "delete_expired_index",
+            "delete_expired_keys",
+            "delete_keys",
+            "record_key",
+            "get_key",
             "add",
             "insert_index",
             "log_put",

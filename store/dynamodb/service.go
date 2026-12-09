@@ -31,7 +31,7 @@ func (s *Service) nowMs() int64 { return s.now().UnixMilli() }
 // keeps it. It serves Add: the add to a live counter is one conditional UpdateItem.
 func (*Service) Capabilities(context.Context, *connect.Request[storev1alpha1.CapabilitiesRequest]) (*connect.Response[storev1alpha1.CapabilitiesResponse], error) {
 	return connect.NewResponse(&storev1alpha1.CapabilitiesResponse{
-		Store: "dynamodb", TailLog: false, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true,
+		Store: "dynamodb", TailLog: false, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true, CounterIdempotent: true,
 	}), nil
 }
 

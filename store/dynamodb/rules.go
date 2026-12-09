@@ -23,6 +23,14 @@ const (
 	// maxKey is the longest key a driver takes.
 	maxKey = 512
 
+	// maxIdempotencyKey is the longest idempotency key of an Add (record 0044).
+	maxIdempotencyKey = 64
+
+	// maxIdempotencyKeys is how many idempotency keys one item holds (record 0044). Each key is two attributes of the item (about 100 bytes
+	// for a key of 36), and DynamoDB bills an update for the size of the item, so the bound keeps an add under about 13 write units. A new
+	// key past it is refused (`resource_exhausted`/`idempotency_keys`); no key is ever forgotten to make room.
+	maxIdempotencyKeys = 128
+
 	// maxActions is the most writes one DynamoDB transaction holds. It is DynamoDB's limit, and lower than the contract's: a Transact that
 	// needs more is refused (batch), never split, because a split is not all or none. Each put is one write and one more for each index
 	// entry it adds or removes, each delete one and one more for each entry it removes, and a condition on a key that is not written one.
@@ -159,6 +167,9 @@ func checkAdd(req *storev1alpha1.AddRequest) (int64, error) {
 	if err := checkKey(req.GetKey(), "key"); err != nil {
 		return 0, err
 	}
+	if err := checkIdempotencyKey(req.GetIdempotencyKey()); err != nil {
+		return 0, err
+	}
 	if req.GetDelta() < 1 {
 		return 0, refuse(connect.CodeInvalidArgument, "counter", "delta")
 	}
@@ -166,6 +177,20 @@ func checkAdd(req *storev1alpha1.AddRequest) (int64, error) {
 		return 0, refuse(connect.CodeInvalidArgument, "counter", "ceiling")
 	}
 	return req.GetCeiling() - req.GetDelta(), nil
+}
+
+// checkIdempotencyKey holds the idempotency key of an Add (record 0044) to the contract: none (empty), or 1 to maxIdempotencyKey bytes of
+// printable ASCII without a space (rules::check_idempotency_key of the Rust engines).
+func checkIdempotencyKey(key string) error {
+	if len(key) > maxIdempotencyKey {
+		return refuse(connect.CodeInvalidArgument, "idempotency_key", "idempotency_key")
+	}
+	for i := range len(key) {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return refuse(connect.CodeInvalidArgument, "idempotency_key", "idempotency_key")
+		}
+	}
+	return nil
 }
 
 // ceilingRefused is the refusal of an Add whose sum would pass its ceiling: nothing is written.

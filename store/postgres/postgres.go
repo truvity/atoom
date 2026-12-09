@@ -1,5 +1,5 @@
 // Package postgres is the PostgreSQL driver of the item port of atoom, atoom.store.v1alpha1.ItemService: versioned items with an expiry,
-// declared indexes and a change log, kept in four tables of one PostgreSQL schema. The Go module is github.com/truvity/atoom/store/postgres.
+// declared indexes and a change log, kept in five tables of one PostgreSQL schema. The Go module is github.com/truvity/atoom/store/postgres.
 //
 // It is a library and a thin main. The library is the Connect handler and the logic behind it: New takes a pgx pool and the name of the
 // schema and returns a Service that a program mounts in process (Handler), or on a server the host provides (Run); RunSweeper frees

@@ -21,6 +21,8 @@ pub const DEFAULT_PAGE: usize = 100;
 pub const MAX_OPS: usize = 256;
 /// The longest key a driver takes (the address is at most 300 bytes in the consumer's address encoding).
 pub const MAX_KEY: usize = 512;
+/// The longest idempotency key of an `Add` (record 0044).
+pub const MAX_IDEMPOTENCY_KEY: usize = 64;
 
 /// A new epoch for a change log: a random nonzero value below 2^63, so it fits a signed 64-bit column and never equals
 /// the 0 that means "no epoch" (docs/store-port.md "The contract"). Two logs share one with probability 2^-63. It is read
@@ -192,10 +194,12 @@ pub fn check_transact(req: &TransactRequest) -> Result<Vec<Expected>, ConnectErr
 ///
 /// # Errors
 ///
-/// `invalid_argument` with `address` for a bad key, and with `counter` for a `delta` below 1 or a `ceiling` below 0 (the field
-/// path names which).
+/// `invalid_argument` with `address` for a bad key, with `counter` for a `delta` below 1 or a `ceiling` below 0 (the field
+/// path names which), and with `idempotency_key` for a key that is not 1 to [`MAX_IDEMPOTENCY_KEY`] bytes of printable ASCII
+/// without a space (an empty key is none).
 pub fn check_add(req: &AddRequest) -> Result<i64, ConnectError> {
     check_key(&req.key, "key")?;
+    check_idempotency_key(&req.idempotency_key)?;
     if req.delta < 1 {
         return Err(refusal::new(ErrorCode::InvalidArgument, "counter", "delta"));
     }
@@ -207,6 +211,44 @@ pub fn check_add(req: &AddRequest) -> Result<i64, ConnectError> {
         ));
     }
     Ok(req.ceiling - req.delta)
+}
+
+/// An idempotency key is empty (none) or 1 to [`MAX_IDEMPOTENCY_KEY`] bytes of printable ASCII without a space (record 0044).
+///
+/// # Errors
+///
+/// `invalid_argument` with the reason `idempotency_key` and the field path `idempotency_key`.
+pub fn check_idempotency_key(key: &str) -> Result<(), ConnectError> {
+    if key.len() > MAX_IDEMPOTENCY_KEY || !key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+        return Err(refusal::new(
+            ErrorCode::InvalidArgument,
+            "idempotency_key",
+            "idempotency_key",
+        ));
+    }
+    Ok(())
+}
+
+/// The refusal of an `Add` that names an idempotency key, of a driver that does not serve it (`Capabilities.counter_idempotent`
+/// false): `unimplemented` with the reason `idempotency_key`. Nothing is written, and the add is never made as a plain one.
+#[must_use]
+pub fn idempotency_unimplemented() -> ConnectError {
+    refusal::new(
+        ErrorCode::Unimplemented,
+        "idempotency_key",
+        "idempotency_key",
+    )
+}
+
+/// The refusal of an `Add` of a new idempotency key that an item has no room for: `resource_exhausted` with the reason
+/// `idempotency_keys` (a driver that bounds the keys of an item). Nothing is written.
+#[must_use]
+pub fn idempotency_keys_full() -> ConnectError {
+    refusal::new(
+        ErrorCode::ResourceExhausted,
+        "idempotency_keys",
+        "idempotency_key",
+    )
 }
 
 /// The refusal of an `Add` whose sum would pass its ceiling: `resource_exhausted` with the reason `ceiling`. Nothing is written.
@@ -263,6 +305,22 @@ mod tests {
             assert_eq!(e.code, ErrorCode::InvalidArgument);
             let r = refusal::detail(&e).unwrap();
             assert_eq!(r.field_path, path);
+        }
+    }
+
+    #[test]
+    fn an_idempotency_key_is_empty_or_printable_ascii() {
+        for ok in ["", "a", "01JABC-def_9.x", &"k".repeat(MAX_IDEMPOTENCY_KEY)] {
+            assert!(check_idempotency_key(ok).is_ok(), "{ok:?}");
+        }
+        for bad in ["a b", "a\u{0}b", "é", &"k".repeat(MAX_IDEMPOTENCY_KEY + 1)] {
+            let e = check_idempotency_key(bad).unwrap_err();
+            assert_eq!(e.code, ErrorCode::InvalidArgument);
+            let r = refusal::detail(&e).unwrap();
+            assert_eq!(
+                (r.reason.as_str(), r.field_path.as_str()),
+                ("idempotency_key", "idempotency_key")
+            );
         }
     }
 

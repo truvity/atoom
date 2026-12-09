@@ -29,7 +29,9 @@
 //! - **`Add`** adds `delta` (1 or more) to a counter kept beside the value, in one conditional write, and answers the counter
 //!   and the version; a sum past `ceiling` (0 or more) is `resource_exhausted/ceiling` and writes nothing
 //!   ([`rules::check_add`]). An absent or expired item starts from 0 on an empty value (the version continues over an
-//!   expired one) with the call's expiry, a live one keeps its value, indexes and expiry, and a put starts the counter at 0.
+//!   expired one) with the call's expiry, a live one keeps its value, indexes and expiry, and a put starts the counter at 0. An
+//!   add that names an idempotency key (record 0044) is added once for the item and the key: a repeat answers the first answer
+//!   with `replayed`, judged after the arguments and before the ceiling, and a put or an expiry forgets the keys.
 
 pub mod rules;
 mod suite;

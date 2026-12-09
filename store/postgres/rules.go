@@ -23,6 +23,9 @@ const (
 	// maxKey is the longest key a driver takes.
 	maxKey = 512
 
+	// maxIdempotencyKey is the longest idempotency key of an Add (record 0044).
+	maxIdempotencyKey = 64
+
 	// maxIndexName and maxIndexValue bound an index entry. Its name, value and key are one row of a B-tree index, whose rows PostgreSQL
 	// holds to about 2,700 bytes; the bounds keep the three below that with room to spare. They are the DynamoDB driver's bounds too.
 	maxIndexName  = 255
@@ -157,6 +160,9 @@ func checkAdd(req *storev1alpha1.AddRequest) (int64, error) {
 	if err := checkKey(req.GetKey(), "key"); err != nil {
 		return 0, err
 	}
+	if err := checkIdempotencyKey(req.GetIdempotencyKey()); err != nil {
+		return 0, err
+	}
 	if req.GetDelta() < 1 {
 		return 0, refuse(connect.CodeInvalidArgument, "counter", "delta")
 	}
@@ -164,6 +170,20 @@ func checkAdd(req *storev1alpha1.AddRequest) (int64, error) {
 		return 0, refuse(connect.CodeInvalidArgument, "counter", "ceiling")
 	}
 	return req.GetCeiling() - req.GetDelta(), nil
+}
+
+// checkIdempotencyKey holds the idempotency key of an Add (record 0044) to the contract: none (empty), or 1 to maxIdempotencyKey bytes of
+// printable ASCII without a space (rules::check_idempotency_key of the Rust engines).
+func checkIdempotencyKey(key string) error {
+	if len(key) > maxIdempotencyKey {
+		return refuse(connect.CodeInvalidArgument, "idempotency_key", "idempotency_key")
+	}
+	for i := range len(key) {
+		if key[i] < 0x21 || key[i] > 0x7e {
+			return refuse(connect.CodeInvalidArgument, "idempotency_key", "idempotency_key")
+		}
+	}
+	return nil
 }
 
 // ceilingRefused is the refusal of an Add whose sum would pass its ceiling: nothing is written.

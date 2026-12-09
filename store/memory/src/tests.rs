@@ -26,6 +26,7 @@ async fn the_memory_engine_passes_the_item_suite() {
     // The memory driver declares lossy: a restart loses every write (record 0017).
     let expect = Claims {
         durability: Some(Durability::DURABILITY_LOSSY),
+        counter_idempotent: true,
     };
     let cases = item_suite_expecting(atoom_socket::dial(&socket), expect).await;
     let mut out = Vec::new();

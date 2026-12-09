@@ -61,6 +61,11 @@ pub(crate) enum AddError {
     Ceiling,
     /// The driver does not serve `Add` (record 0041): it answered `unimplemented`.
     Unimplemented,
+    /// The call names an idempotency key, and the driver does not declare that it serves it (`Capabilities.counter_idempotent`,
+    /// record 0044): the call is not sent, so a driver from before the field never adds without the key's protection.
+    KeyUnsupported,
+    /// The item holds as many idempotency keys as the driver lets it (`resource_exhausted`, reason `idempotency_keys`).
+    KeysFull,
     /// The driver is down, slow or answered something outside its contract.
     Unavailable,
 }
@@ -97,6 +102,8 @@ pub(crate) struct Declared {
     /// Whether the driver serves `Add`, each as one conditional write. A driver that does not serve `Capabilities` predates the
     /// counter call, and is taken to serve none (record 0041).
     pub(crate) counter: bool,
+    /// Whether the driver serves the idempotency key of `Add` (record 0044). A driver that does not serve `Capabilities` serves none.
+    pub(crate) counter_idempotent: bool,
 }
 
 /// The store of one class.
@@ -104,6 +111,8 @@ pub(crate) struct Declared {
 pub(crate) struct Store {
     client: ItemServiceClient<Transport>,
     class: &'static str,
+    /// What the driver declared at the start (record 0044); false until the block has asked.
+    counter_idempotent: bool,
 }
 
 /// The index in a `conditions[N]` field path.
@@ -119,7 +128,13 @@ impl Store {
         Self {
             client: ItemServiceClient::new(binding.client.transport(), binding.client.config()),
             class,
+            counter_idempotent: false,
         }
+    }
+
+    /// Takes what the driver declared: whether it serves the idempotency key of `Add`.
+    pub(crate) fn declare(&mut self, d: &Declared) {
+        self.counter_idempotent = d.counter_idempotent;
     }
 
     fn down(&self, e: &connectrpc::ConnectError) -> StoreError {
@@ -149,12 +164,14 @@ impl Store {
                         .as_known()
                         .unwrap_or(Durability::DURABILITY_UNSPECIFIED),
                     counter: c.counter,
+                    counter_idempotent: c.counter_idempotent,
                 })
             }
             Err(e) if e.code == ErrorCode::Unimplemented => Ok(Declared {
                 store: String::new(),
                 durability: Durability::DURABILITY_UNSPECIFIED,
                 counter: false,
+                counter_idempotent: false,
             }),
             Err(e) => Err(self.down(&e)),
         }
@@ -205,6 +222,14 @@ impl Store {
 
     /// Adds to the counter of a key, in one conditional write of the driver.
     pub(crate) async fn add(&self, request: AddRequest) -> Result<AddResponse, AddError> {
+        // A driver that does not declare the key must not see one: it could ignore the field and count a repeat twice.
+        if !request.idempotency_key.is_empty() && !self.counter_idempotent {
+            tracing::warn!(
+                class = self.class,
+                "the store driver does not serve the idempotency key of Add"
+            );
+            return Err(AddError::KeyUnsupported);
+        }
         match self.client.add(request).await {
             Ok(r) => Ok(r.into_owned()),
             Err(e)
@@ -212,6 +237,18 @@ impl Store {
                     && atoom_common::refusal::reason(&e).as_deref() == Some("ceiling") =>
             {
                 Err(AddError::Ceiling)
+            }
+            Err(e)
+                if e.code == ErrorCode::ResourceExhausted
+                    && atoom_common::refusal::reason(&e).as_deref() == Some("idempotency_keys") =>
+            {
+                Err(AddError::KeysFull)
+            }
+            Err(e)
+                if e.code == ErrorCode::Unimplemented
+                    && atoom_common::refusal::reason(&e).as_deref() == Some("idempotency_key") =>
+            {
+                Err(AddError::KeyUnsupported)
             }
             Err(e) if e.code == ErrorCode::Unimplemented => {
                 tracing::warn!(class = self.class, "the store driver does not serve Add");

@@ -239,8 +239,8 @@ func TestCapabilitiesDeclareNoChangeLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if res.Msg.GetStore() != "dynamodb" || res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT ||
-		!res.Msg.GetCounter() {
-		t.Fatalf("capabilities %v: want store dynamodb, tail_log false, durability strict and counter", res.Msg)
+		!res.Msg.GetCounter() || !res.Msg.GetCounterIdempotent() {
+		t.Fatalf("capabilities %v: want store dynamodb, tail_log false, durability strict, counter and counter_idempotent", res.Msg)
 	}
 	stream, err := e.client.TailLog(context.Background(), connect.NewRequest(&storev1alpha1.TailLogRequest{}))
 	if err == nil {
@@ -559,5 +559,92 @@ func TestAnAddToALiveCounterIsOneUpdateItem(t *testing.T) {
 	}
 	if len(out.Item) != 0 {
 		t.Fatalf("the index entry of the expired item is still in the table")
+	}
+}
+
+// An add with an idempotency key (record 0044) is the same one UpdateItem as an add without: the add and the record of its key are one
+// write; a repeat is one failed update whose failure carries the item, so it needs no read and writes nothing; an item takes
+// at most 128 keys, and a key past it is refused while a repeat of one it has, and an add with no key, are not.
+func TestAnIdempotentAddIsOneUpdateItem(t *testing.T) {
+	e := start(t)
+	ctx := context.Background()
+	add := func(key string, delta, ceiling int64, idem string) (*storev1alpha1.AddResponse, error) {
+		res, err := e.client.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte(key), Delta: delta, Ceiling: ceiling, IdempotencyKey: idem}))
+		if err != nil {
+			return nil, err
+		}
+		return res.Msg, nil
+	}
+	counts := func() (int, int, int) {
+		e.api.mu.Lock()
+		defer e.api.mu.Unlock()
+		return e.api.updates, e.api.puts, e.api.transacts
+	}
+	if _, err := add("k/1", 1, 1000, "first"); err != nil {
+		t.Fatal(err)
+	}
+	u0, p0, x0 := counts()
+	for i := range 5 {
+		got, err := add("k/1", 1, 1000, fmt.Sprintf("op-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetReplayed() || got.GetCounter() != int64(i)+2 || got.GetVersion() != uint64(i)+2 {
+			t.Fatalf("add %d answered counter %d at version %d (replayed %v)", i, got.GetCounter(), got.GetVersion(), got.GetReplayed())
+		}
+	}
+	u1, p1, x1 := counts()
+	if u1-u0 != 5 || p1 != p0 || x1 != x0 {
+		t.Fatalf("five adds with a key made %d updates, %d puts and %d transactions, want 5, 0 and 0", u1-u0, p1-p0, x1-x0)
+	}
+	// A repeat of the third add: one failed update, no put, no transaction, the first answer.
+	got, err := add("k/1", 1, 1000, "op-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.GetReplayed() || got.GetCounter() != 4 || got.GetVersion() != 4 {
+		t.Fatalf("the repeat answered counter %d at version %d (replayed %v), want 4 at 4, replayed", got.GetCounter(), got.GetVersion(), got.GetReplayed())
+	}
+	u2, p2, x2 := counts()
+	if u2-u1 != 1 || p2 != p1 || x2 != x1 {
+		t.Fatalf("a repeat made %d updates, %d puts and %d transactions, want 1, 0 and 0", u2-u1, p2-p1, x2-x1)
+	}
+	if it, err := e.get(t, "k/1"); err != nil || it.GetCounter() != 6 || it.GetVersion() != 6 {
+		t.Fatalf("the item after the repeat: %v, %v, want counter 6 at version 6", it, err)
+	}
+	// The keys go with a put, which starts the counter again at 0.
+	e.mustTransact(t, &storev1alpha1.TransactRequest{Puts: []*storev1alpha1.Put{{Key: []byte("k/1"), Value: []byte("v")}}})
+	got, err = add("k/1", 1, 1000, "op-2")
+	if err != nil || got.GetReplayed() || got.GetCounter() != 1 {
+		t.Fatalf("a key was remembered across a put: %v, %v", got, err)
+	}
+}
+
+func TestAnItemTakesAtMost128IdempotencyKeys(t *testing.T) {
+	e := start(t)
+	ctx := context.Background()
+	add := func(idem string) (*storev1alpha1.AddResponse, error) {
+		res, err := e.client.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("k/full"), Delta: 1, Ceiling: 100000, IdempotencyKey: idem}))
+		if err != nil {
+			return nil, err
+		}
+		return res.Msg, nil
+	}
+	for i := range 128 {
+		if _, err := add(fmt.Sprintf("op-%d", i)); err != nil {
+			t.Fatalf("key %d: %v", i, err)
+		}
+	}
+	_, err := add("op-128")
+	wantRefusal(t, err, connect.CodeResourceExhausted, "idempotency_keys")
+	// A repeat of a key it holds is answered, and an add with no key is not bound by the keys.
+	if got, err := add("op-5"); err != nil || !got.GetReplayed() || got.GetCounter() != 6 {
+		t.Fatalf("the repeat of a key the full item holds: %v, %v", got, err)
+	}
+	if got, err := add(""); err != nil || got.GetCounter() != 129 {
+		t.Fatalf("an add with no key to a full item: %v, %v", got, err)
+	}
+	if it, err := e.get(t, "k/full"); err != nil || it.GetCounter() != 129 {
+		t.Fatalf("the item after the refusal: %v, %v, want counter 129", it, err)
 	}
 }

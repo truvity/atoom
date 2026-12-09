@@ -187,6 +187,7 @@ func TestAWeakerBindingIsRefusedAtStart(t *testing.T) {
 		{"none", &fakeStore{caps: &storev1alpha1.CapabilitiesResponse{Store: "old"}}},
 		{"nolog", &fakeStore{caps: &storev1alpha1.CapabilitiesResponse{Store: "nolog", Durability: storev1alpha1.Durability_DURABILITY_STRICT}}},
 		{"silent", &fakeStore{}},
+		{"plain", &fakeStore{caps: strict()}},
 	} {
 		if err := reg.Add(inProcess(f.name, f.f, &opened, &closed)); err != nil {
 			t.Fatal(err)
@@ -202,6 +203,9 @@ func TestAWeakerBindingIsRefusedAtStart(t *testing.T) {
 		{"none", "", driver.Require{Durability: driver.DurabilityLossy}, []string{`store "none"`, `durability "lossy"`, "declared none"}},
 		{"nolog", "", driver.Require{TailLog: true}, []string{"tail_log", "declared tail_log false"}},
 		{"nolog", "", driver.Require{Counter: true}, []string{"counter", "declared counter false"}},
+		// A store that serves counters and not the key of an add is refused by a host that sends keys (record 0044).
+		{"plain", "", driver.Require{CounterIdempotent: true}, []string{"counter_idempotent", "declared counter_idempotent false"}},
+		{"silent", "", driver.Require{CounterIdempotent: true}, []string{"counter_idempotent", "declared counter_idempotent false"}},
 		// A driver with no Capabilities offers every optional call and declares no durability.
 		{"silent", "", driver.Require{Durability: driver.DurabilityLossy}, []string{`store "silent"`, "declared none"}},
 	} {

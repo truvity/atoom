@@ -38,7 +38,7 @@ pub async fn sweep_once(driver: &Driver, retention: Duration) -> anyhow::Result<
         if let Some((i, _, message)) = first_failure(&out) {
             bail!("sweep statement {i} failed: {message}");
         }
-        let Some(Outcome::Done { affected, .. }) = out.get(2) else {
+        let Some(Outcome::Done { affected, .. }) = out.get(3) else {
             bail!("the sweep answered no result");
         };
         freed += usize::try_from(*affected).unwrap_or(0);
