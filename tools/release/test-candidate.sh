@@ -36,12 +36,17 @@ expect "going back to Unreleased is no candidate" "run=false reason=the head of 
 f=$(heading "## 0.3.0-rc.1" 6)
 expect "a pre-release version is no candidate" "run=false reason=the head of CHANGELOG.md is '## 0.3.0-rc.1': '0.3.0-rc.1' is not a release version (X.Y.Z) " "$(scope "$e" "$f")"
 
-# publish.sh against a stand-in for gh: the order (draft, check, publish, immutability) and the refusals
+# publish.sh against a stand-in for gh: the order (draft, check, publish, immutability), the batches of the uploads and the one retry of a
+# batch that the secondary rate limit refused, and the refusals
 bin=$tmp/bin
 mkdir "$bin" "$tmp/assets" "$tmp/dup"
 cat >"$bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# A stand-in for gh: it logs every call and answers what publish.sh asks. FAKE_IMMUTABLE and FAKE_DROP shape the answers.
+# A stand-in for gh: it logs every call and answers what publish.sh asks. FAKE_IMMUTABLE and FAKE_DROP shape the answers. A `release create`
+# makes a draft with the assets it is given (publish.sh gives none), and a `release upload` adds files to it; an asset that is already there
+# is refused unless --clobber is given. FAKE_FAIL_FILE names a file: an upload of a batch that holds it fails FAKE_FAIL_TIMES times
+# (default 1), after it has stored the first file of the batch, with the answer FAKE_FAIL_KIND (`rate`: gh's 403 of the secondary rate
+# limit, or `other`: a 500).
 echo "$*" >>"$FAKE_LOG"
 case "$1 $2" in
     "release create")
@@ -49,6 +54,29 @@ case "$1 $2" in
         : >"$FAKE_STATE"
         while [ "$#" -gt 0 ]; do
             case "$1" in --title | --notes-file) shift 2 ;; --draft | --verify-tag) shift ;; *) basename "$1" >>"$FAKE_STATE"; shift ;; esac
+        done
+        ;;
+    "release upload")
+        shift 3; clobber=false; files=()
+        for a in "$@"; do if [ "$a" = --clobber ]; then clobber=true; else files+=("$(basename "$a")"); fi; done
+        if [ -n "${FAKE_FAIL_FILE:-}" ] && printf '%s\n' "${files[@]}" | grep -qx "$FAKE_FAIL_FILE"; then
+            done_before=$(cat "$FAKE_STATE.fails" 2>/dev/null || echo 0)
+            if [ "$done_before" -lt "${FAKE_FAIL_TIMES:-1}" ]; then
+                echo $((done_before + 1)) >"$FAKE_STATE.fails"
+                if ! grep -qx "${files[0]}" "$FAKE_STATE"; then echo "${files[0]}" >>"$FAKE_STATE"; fi
+                case "${FAKE_FAIL_KIND:-rate}" in
+                    rate) echo "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (https://uploads.example.invalid/x)" >&2 ;;
+                    *) echo "HTTP 500: Server Error" >&2 ;;
+                esac
+                exit 1
+            fi
+        fi
+        for f in "${files[@]}"; do
+            if grep -qx "$f" "$FAKE_STATE"; then
+                if [ "$clobber" = true ]; then grep -vx "$f" "$FAKE_STATE" >"$FAKE_STATE.new" || true; mv "$FAKE_STATE.new" "$FAKE_STATE"
+                else echo "HTTP 422: Validation Failed: already_exists $f" >&2; exit 1; fi
+            fi
+            echo "$f" >>"$FAKE_STATE"
         done
         ;;
     "release view")
@@ -65,7 +93,18 @@ STUB
 chmod +x "$bin/gh"
 echo notes >"$tmp/notes.md"
 echo a >"$tmp/assets/a"; echo b >"$tmp/assets/b"; echo c >"$tmp/dup/a"
-pub() { PATH="$bin:$PATH" GITHUB_REPOSITORY=o/r FAKE_LOG="$tmp/gh.log" FAKE_STATE="$tmp/gh.state" "$@" "$here/publish.sh" v0.2.0 "$tmp/notes.md" "$tmp/assets/a" "$tmp/assets/b"; }
+# pub ENV...: publish.sh of two assets; the pauses are 0 seconds so that the test does not wait.
+pub() { PATH="$bin:$PATH" GITHUB_REPOSITORY=o/r FAKE_LOG="$tmp/gh.log" FAKE_STATE="$tmp/gh.state" RELEASE_UPLOAD_PAUSE=0 RELEASE_UPLOAD_RETRY_WAIT=0 "$@" "$here/publish.sh" v0.2.0 "$tmp/notes.md" "$tmp/assets/a" "$tmp/assets/b"; }
+# pubn ENV...: publish.sh of the seven assets f1..f7 in batches of 3 (3, 3 and 1), with a fresh log and state.
+mkdir "$tmp/many"
+for i in 1 2 3 4 5 6 7; do echo "f$i" >"$tmp/many/f$i"; done
+pubn() {
+    : >"$tmp/gh.log"; rm -f "$tmp/gh.state.fails"
+    PATH="$bin:$PATH" GITHUB_REPOSITORY=o/r FAKE_LOG="$tmp/gh.log" FAKE_STATE="$tmp/gh.state" RELEASE_UPLOAD_BATCH=3 RELEASE_UPLOAD_PAUSE=0 RELEASE_UPLOAD_RETRY_WAIT=0 "$@" \
+        "$here/publish.sh" v0.2.0 "$tmp/notes.md" "$tmp/many"/f1 "$tmp/many"/f2 "$tmp/many"/f3 "$tmp/many"/f4 "$tmp/many"/f5 "$tmp/many"/f6 "$tmp/many"/f7
+}
+# uploads: the files of every `release upload` of the log, one batch a line, without --clobber (names only).
+uploads() { grep '^release upload' "$tmp/gh.log" | grep -v -- '--clobber' | sed -e 's#[^ ]*/##g' -e 's/^release upload v0.2.0 //'; }
 : >"$tmp/gh.log"
 if out=$(pub env 2>&1); then ok "publish: a draft with every asset is published"; else no "publish: a good release is refused"; echo "$out" >&2; fi
 create=$(grep -n '^release create' "$tmp/gh.log" | head -1 | cut -d: -f1); edit=$(grep -n '^release edit' "$tmp/gh.log" | head -1 | cut -d: -f1)
@@ -74,6 +113,26 @@ if out=$(pub env FAKE_IMMUTABLE=false 2>&1); then no "publish: a release that is
 if out=$(pub env FAKE_DROP=b 2>&1); then no "publish: a draft that lacks an asset passed"; else ok "publish: a draft that lacks an asset is refused"; fi
 if out=$(PATH="$bin:$PATH" GITHUB_REPOSITORY=o/r FAKE_LOG="$tmp/gh.log" FAKE_STATE="$tmp/gh.state" "$here/publish.sh" v0.2.0 "$tmp/notes.md" "$tmp/assets/a" "$tmp/dup/a" 2>&1); then no "publish: two assets of one name passed"; else ok "publish: two assets of one name are refused"; fi
 if out=$(PATH="$bin:$PATH" GITHUB_REPOSITORY=o/r FAKE_LOG="$tmp/gh.log" FAKE_STATE="$tmp/gh.state" "$here/publish.sh" 0.2.0 "$tmp/notes.md" "$tmp/assets/a" 2>&1); then no "publish: a tag without v passed"; else ok "publish: a tag that is not vX.Y.Z is refused"; fi
+
+# (a) the draft is made with no asset; (b) the uploads are batches of at most 3 that hold every asset once
+if out=$(pubn env 2>&1); then ok "publish: seven assets in batches of three are published"; else no "publish: seven assets in batches of three are refused"; echo "$out" >&2; fi
+expect "publish: the draft is created with no asset" "release create v0.2.0 --draft --verify-tag --title atoom 0.2.0 --notes-file $tmp/notes.md" "$(grep '^release create' "$tmp/gh.log")"
+expect "publish: the uploads are batches of at most three" "f1 f2 f3|f4 f5 f6|f7" "$(uploads | paste -sd'|')"
+expect "publish: every asset is uploaded exactly once" "f1 f2 f3 f4 f5 f6 f7" "$(uploads | tr ' ' '\n' | sort | paste -sd' ')"
+expect "publish: a clean run has no retry" "0" "$(grep -c -- '--clobber' "$tmp/gh.log" || true)"
+# (c) a batch that the secondary rate limit refused once is tried again once with --clobber, and the run succeeds
+if out=$(pubn env FAKE_FAIL_FILE=f4 FAKE_FAIL_KIND=rate 2>&1); then ok "publish: a batch refused once by the rate limit is retried and the run succeeds"; else no "publish: one rate limit failed the run"; echo "$out" >&2; fi
+expect "publish: the retry is of the failed batch only, once, with --clobber" "release upload v0.2.0 --clobber $tmp/many/f4 $tmp/many/f5 $tmp/many/f6" "$(grep -- '--clobber' "$tmp/gh.log")"
+expect "publish: the batches after the retry go on" "f1 f2 f3|f4 f5 f6|f7" "$(uploads | paste -sd'|')"
+# (d) two refusals of the same batch fail the run, naming the draft and the way out
+if out=$(pubn env FAKE_FAIL_FILE=f4 FAKE_FAIL_KIND=rate FAKE_FAIL_TIMES=2 2>&1); then no "publish: two rate limits of one batch passed"; else ok "publish: a batch refused twice by the rate limit fails the run"; fi
+expect "publish: a second refusal is not retried again" "1" "$(grep -c -- '--clobber' "$tmp/gh.log" || true)"
+case $out in *"delete the draft by its id, then re-run the failed job"*) ok "publish: the failure says what to do with the draft";; *) no "publish: the failure does not say what to do with the draft: $out";; esac
+if grep -q '^release edit' "$tmp/gh.log"; then no "publish: a draft of a failed upload was published"; else ok "publish: a draft of a failed upload is not published"; fi
+# (e) another error fails at once, with no retry
+if out=$(pubn env FAKE_FAIL_FILE=f4 FAKE_FAIL_KIND=other 2>&1); then no "publish: a server error passed"; else ok "publish: an error that is not the rate limit fails the run"; fi
+expect "publish: such an error is not retried" "0" "$(grep -c -- '--clobber' "$tmp/gh.log" || true)"
+expect "publish: such an error stops the uploads" "f1 f2 f3|f4 f5 f6" "$(uploads | paste -sd'|')"
 
 # the two kinds of row, drivers and blocks: their names (docs/packages.md) and the check of the table against the tree
 (

@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Fixed
+
+- **The release uploads its assets in batches, and a batch refused by the secondary rate limit is tried once more** (`tools/release/publish.sh`). v0.16.0's release run (2026-12-10) made the draft with about 400 assets in one `gh release create` and GitHub answered HTTP 403 "You have exceeded a secondary rate limit" part way through, twice, which left a half-filled draft and no GitHub release (the tags, Go modules and images of v0.16.0 are published). The draft is now made with the notes only; the assets follow with `gh release upload` in batches of 40 (`RELEASE_UPLOAD_BATCH`) with 45 seconds between them (`RELEASE_UPLOAD_PAUSE`); a batch that gets the secondary rate limit waits 120 seconds (`RELEASE_UPLOAD_RETRY_WAIT`) and is uploaded once more with `--clobber`; a second failure or any other error fails the step. The checks of the draft, the exact asset set, the publication and the immutability are unchanged. [`docs/release.md`](docs/release.md) gains "When the release step fails" (delete the half-filled draft by id, run the job again). No library changes.
+
 ## 0.16.0 - 2026-12-10
 
 One version for the whole repository: every library is tagged 0.16.0, changed or not.
