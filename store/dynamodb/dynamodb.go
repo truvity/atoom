@@ -103,8 +103,10 @@ type Options struct {
 	IdempotencyKeys int
 }
 
-// DefaultIdempotencyKeys is the number of the newest idempotency keys of an item that the driver keeps for sure when the host names none.
-const DefaultIdempotencyKeys = 128
+// DefaultIdempotencyKeys is the number of the newest idempotency keys of an item that the driver keeps for sure when the host names none
+// (record 0044): the item then holds 16 to 32 keys, a few KB, so an add costs a few write units. A hot counter raises it, up to
+// MaxIdempotencyKeys, at the cost of the item's size.
+const DefaultIdempotencyKeys = 16
 
 // MaxIdempotencyKeys is the most Options.IdempotencyKeys takes. The write that forgets the older generation of keys removes two attributes
 // for each of its keys, and DynamoDB's expression has at most 300 operands.
