@@ -21,10 +21,24 @@ One version for the whole repository ([record 0005](decisions/0005-one-version-f
    - `gate`: the tag is on `master`, CI on `master` is green, the tag set is whole, and a green candidate run holds the files of this commit;
    - `consume`: `go get` of every module through the public proxy and a Rust crate against the tag;
    - `attest`: holds every file to the table of the drivers and to the evidence, and makes a GitHub provenance attestation of `SHA256SUMS` (the one job with an id-token);
-   - `release`: holds every file again, pushes the images (the tarballs' executables in a base image; kept if this commit pushed them already, refused if another commit did), checks that every image can be pulled with no credential, makes the SBOMs of the images, creates the GitHub release as a **draft** with every asset, checks that the draft holds exactly those assets, makes it public, and reads the `immutable` field of the published release: the job fails if it is not `true` (immutable releases off): check the release by hand.
+   - `release`: holds every file again, pushes the images (the tarballs' executables in a base image; kept if this commit pushed them already, refused if another commit did), checks that every image can be pulled with no credential, makes the SBOMs of the images, creates the GitHub release as a **draft** with the notes, uploads the assets to it in batches of 40 with a pause of 45 seconds between them (about 400 uploads in one burst hit GitHub's secondary rate limit), checks that the draft holds exactly those assets, makes it public, and reads the `immutable` field of the published release: the job fails if it is not `true` (immutable releases off): check the release by hand.
 7. Check the result: `gh release view vX.Y.Z`, `gh attestation verify <file> --repo truvity/atoom`, and `docker buildx imagetools inspect ghcr.io/truvity/atoom-<port>-<driver>:X.Y.Z`.
 
 A tag is never moved. A wrong set is repaired with the next patch version.
+
+## When the release step fails
+
+`tools/release/publish.sh` (the step "Draft, check, publish") makes the draft, then uploads the assets in batches of `RELEASE_UPLOAD_BATCH` files (40) with `RELEASE_UPLOAD_PAUSE` seconds (45) between two batches. A batch that GitHub answers with HTTP 403 "secondary rate limit" is waited for (`RELEASE_UPLOAD_RETRY_WAIT`, 120 seconds) and tried once more with `--clobber`; a second refusal, or any other error, fails the step and leaves a half-filled **draft**. The draft is not public and, being a draft, can still be removed; the tag and the Go modules and images of the release are not touched. Repair it so:
+
+1. Find the draft's id. List the releases and take the one that is a draft with this tag:
+   `gh api repos/truvity/atoom/releases --jq '.[] | select(.draft and .tag_name == "vX.Y.Z") | {id, draft, tag_name, assets: (.assets | length)}'`
+2. Read it again before deleting: `gh api repos/truvity/atoom/releases/<id> --jq '{draft, tag_name, assets: (.assets | length)}'` must say `draft` is `true`, the `tag_name` is the tag of this release, and the asset count is the partial one. Never delete a release that is published.
+3. Delete it by id: `gh api -X DELETE repos/truvity/atoom/releases/<id>`. Never `gh release delete --cleanup-tag`: a tag is never moved or deleted, and the id is what makes sure that nothing but the draft goes.
+4. Run the failed job again: `gh run rerun <run> --failed`. The job is built to be run again (the images are kept if this commit pushed them, the draft is made new).
+
+If it fails again, stop and fix forward: a patch version with the cause repaired (step 1 of "A release"), not a third try.
+
+v0.16.0 has no GitHub release for this reason: its release run was refused by the secondary rate limit twice while it uploaded the assets. Its tags, Go modules and images are published and are not touched. v0.16.1 is the same code plus the batched upload.
 
 ## What the release holds
 
