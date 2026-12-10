@@ -18,6 +18,10 @@ pub const SCHEMA_VERSION: i64 = 2;
 /// The most log rows one poll of a tail takes.
 pub const TAIL_BATCH: i64 = 500;
 
+/// How many of the newest idempotency keys of an item the driver keeps (record 0044): the add that records a key past it forgets the
+/// oldest of the item, in the same transaction, and no add is refused for it. The capability `counter_idempotent_keys` says it.
+pub const IDEMPOTENT_KEYS: i64 = 128;
+
 /// The tables of one namespace (`durable` or `temp`).
 #[derive(Clone, Debug)]
 pub struct Ns {
@@ -494,6 +498,25 @@ impl Ns {
         )
     }
 
+    /// Forgets the oldest idempotency keys of an item beyond its newest `keep` (record 0044), by the order the rows were made in
+    /// (`rowid`, which only grows while the item holds keys): the add that recorded a key past `keep` leaves `keep`. It follows
+    /// [`Ns::record_key`] in the same transaction and deletes nothing while the item holds `keep` keys or fewer.
+    #[must_use]
+    pub fn evict_keys(&self, key: &str, keep: i64) -> Stmt {
+        Stmt::new(
+            format!(
+                "DELETE FROM {keys} WHERE key = ? AND rowid <= \
+                 (SELECT rowid FROM {keys} WHERE key = ? ORDER BY rowid DESC LIMIT 1 OFFSET ?)",
+                keys = self.keys
+            ),
+            vec![
+                Param::Text(key.to_owned()),
+                Param::Text(key.to_owned()),
+                Param::Int(keep),
+            ],
+        )
+    }
+
     /// The counter and the version that the add with an idempotency key answered the first time (record 0044): the answer to a
     /// repeat.
     #[must_use]
@@ -721,6 +744,7 @@ mod tests {
             ns().delete_expired_index("k", 1),
             ns().delete_expired_keys("k", 1),
             ns().record_key("k", "i"),
+            ns().evict_keys("k", 3),
             ns().get_key("k", "i"),
             ns().add("k", 2, Some(9), 1, "i"),
             ns().add("k", 2, None, 1, ""),
@@ -769,6 +793,7 @@ mod tests {
         all.push(n.delete_expired_keys("k", 1));
         all.push(n.delete_keys("k"));
         all.push(n.record_key("k", "i"));
+        all.push(n.evict_keys("k", 3));
         all.push(n.get_key("k", "i"));
         for expiry in [None, Some(9)] {
             all.push(n.add("k", 2, expiry, 1, "i"));
@@ -800,6 +825,7 @@ mod tests {
             "delete_expired_keys",
             "delete_keys",
             "record_key",
+            "evict_keys",
             "get_key",
             "add",
             "insert_index",

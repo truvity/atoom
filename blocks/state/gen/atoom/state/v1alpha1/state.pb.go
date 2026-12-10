@@ -1313,7 +1313,8 @@ type CountRequest struct {
 	Authorization []byte               `protobuf:"bytes,5,opt,name=authorization,proto3" json:"authorization,omitempty"` // opaque to the block: the host's rules hook reads it, as for a write
 	// Optional (record 0044): names this add, so that a repeat of it, from a caller that did not see the answer, adds nothing and gets the
 	// first answer. 1 to 64 bytes of printable ASCII without a space (else invalid_argument, reason idempotency_key); empty: none. The key is
-	// the store's, kept for the life of the item, and its scope is the item of `address`. A store that does not serve it (Capabilities
+	// the store's, kept while it is among the newest of the item and for no longer than the item lives, and its scope is the item of
+	// `address`: a repeat of a key that many newer keys have pushed out adds again. A store that does not serve it (Capabilities
 	// counter_idempotent) refuses the call unimplemented, reason idempotency_key.
 	IdempotencyKey string `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields

@@ -7,7 +7,7 @@
 
 #![allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; a concrete type is fine
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::ops::Bound;
 use std::path::Path;
@@ -32,6 +32,40 @@ use connectrpc::{
 const TAIL_BATCH: usize = 500;
 const TAIL_POLL: Duration = Duration::from_millis(50);
 
+/// How many of the newest idempotency keys of an item the driver keeps (record 0044): the add that records a key past it forgets the
+/// oldest of the item, and no add is refused for it. The capability `counter_idempotent_keys` says it.
+const IDEMPOTENT_KEYS: usize = 128;
+
+/// The idempotency keys of an item, each with the counter and the version of the add that made it, and the order they came in.
+#[derive(Default)]
+struct Keys {
+    answers: HashMap<String, (i64, u64)>,
+    order: VecDeque<String>,
+}
+
+impl Keys {
+    fn one(key: &str, counter: i64, version: u64) -> Self {
+        let mut keys = Self::default();
+        keys.record(key, counter, version);
+        keys
+    }
+
+    fn get(&self, key: &str) -> Option<(i64, u64)> {
+        self.answers.get(key).copied()
+    }
+
+    /// Records a key the item does not hold, and forgets the oldest ones beyond the newest `IDEMPOTENT_KEYS`.
+    fn record(&mut self, key: &str, counter: i64, version: u64) {
+        self.answers.insert(key.to_owned(), (counter, version));
+        self.order.push_back(key.to_owned());
+        while self.order.len() > IDEMPOTENT_KEYS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.answers.remove(&oldest);
+            }
+        }
+    }
+}
+
 struct Row {
     version: u64,
     value: Vec<u8>,
@@ -44,7 +78,7 @@ struct Row {
     counter: i64,
     /// The idempotency keys of the adds that made the counter, each with the counter and the version that add answered (record
     /// 0044): empty when the item is put, and for an item an add makes again.
-    keys: HashMap<String, (i64, u64)>,
+    keys: Keys,
 }
 
 impl Row {
@@ -224,6 +258,7 @@ impl ItemService for MemoryEngine {
             counter: true,
             // The key is looked up and recorded in the same step.
             counter_idempotent: true,
+            counter_idempotent_keys: u32::try_from(IDEMPOTENT_KEYS).unwrap_or(u32::MAX),
             ..CapabilitiesResponse::default()
         })
     }
@@ -348,7 +383,7 @@ impl ItemService for MemoryEngine {
                 logged: p.log,
                 indexes,
                 counter: 0,
-                keys: HashMap::new(),
+                keys: Keys::default(),
             };
             written.push(row.item(&p.key));
             st.items.insert(p.key.clone(), row);
@@ -381,7 +416,7 @@ impl ItemService for MemoryEngine {
             Some(row) if row.live(now) => {
                 // A key this item has seen is a repeat: the first answer, and nothing added (record 0044). It is judged before the
                 // ceiling, so a repeat of an add that was made is never refused for what the counter is now.
-                if let Some(&(counter, version)) = row.keys.get(&req.idempotency_key) {
+                if let Some((counter, version)) = row.keys.get(&req.idempotency_key) {
                     return Response::ok(AddResponse {
                         counter,
                         version,
@@ -396,7 +431,7 @@ impl ItemService for MemoryEngine {
                 row.version += 1;
                 if !req.idempotency_key.is_empty() {
                     row.keys
-                        .insert(req.idempotency_key.clone(), (row.counter, row.version));
+                        .record(&req.idempotency_key, row.counter, row.version);
                 }
                 (row.counter, row.version)
             }
@@ -414,9 +449,9 @@ impl ItemService for MemoryEngine {
                         indexes: Vec::new(),
                         counter: req.delta,
                         keys: if req.idempotency_key.is_empty() {
-                            HashMap::new()
+                            Keys::default()
                         } else {
-                            HashMap::from([(req.idempotency_key.clone(), (req.delta, version))])
+                            Keys::one(&req.idempotency_key, req.delta, version)
                         },
                     },
                 );

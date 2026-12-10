@@ -149,6 +149,21 @@ pub async fn item_suite_expecting(client: Client, expect: Claims) -> Vec<Case> {
                 )
                 .await,
             );
+            let declared = caps.as_ref().map_or(0, |c| c.counter_idempotent_keys);
+            if (1..=MAX_DECLARED_KEYS).contains(&declared) {
+                cases.push(
+                    run_case(
+                        "counter_idempotent_newest",
+                        s.counter_idempotent_newest(declared),
+                    )
+                    .await,
+                );
+            } else {
+                cases.push(skip_case(
+                    "counter_idempotent_newest",
+                    "the driver declares no counter_idempotent_keys (counter_idempotent_declared fails)",
+                ));
+            }
             cases
                 .push(run_case("idempotency_key_is_checked", s.idempotency_key_is_checked()).await);
         } else {
@@ -159,6 +174,7 @@ pub async fn item_suite_expecting(client: Client, expect: Claims) -> Vec<Case> {
                 "counter_idempotent_keys",
                 "counter_idempotent_refusal",
                 "counter_idempotent_forgotten",
+                "counter_idempotent_newest",
                 "idempotency_key_is_checked",
             ] {
                 cases.push(skip_case(name, none));
@@ -195,6 +211,10 @@ pub struct Claims {
     pub counter_idempotent: bool,
 }
 
+/// The most keys of an item that a driver may declare it keeps (`counter_idempotent_keys`): the kit adds more than twice as many to see
+/// the oldest forgotten, so the bound keeps a run short.
+const MAX_DECLARED_KEYS: u32 = 4096;
+
 /// The case `counter_idempotent_declared`: a driver that is expected to serve the idempotency key of an add declares it. Without
 /// an expectation it is skipped.
 async fn counter_idempotent_declared_case(
@@ -208,10 +228,15 @@ async fn counter_idempotent_declared_case(
         );
     }
     let declared = caps.is_some_and(|c| c.counter && c.counter_idempotent);
+    let keys = caps.map_or(0, |c| c.counter_idempotent_keys);
     run_case("counter_idempotent_declared", async move {
         ensure!(
             declared,
             "the driver must declare counter and counter_idempotent (record 0044)"
+        );
+        ensure!(
+            (1..=MAX_DECLARED_KEYS).contains(&keys),
+            "the driver must declare counter_idempotent_keys, 1 to {MAX_DECLARED_KEYS} (it says {keys})"
         );
         Ok(())
     })
@@ -1903,6 +1928,54 @@ impl Suite {
         ensure!(
             (r.counter, r.replayed) == (3, false),
             "a key was remembered past the expiry of its item: counter {} (replayed: {})",
+            r.counter,
+            r.replayed
+        );
+        Ok(())
+    }
+
+    /// An item keeps the newest `n` keys (`counter_idempotent_keys`) and at most `2n`, and never refuses an add because it holds many:
+    /// `2n + 1` distinct keys all count (past `n`, and past `2n`, as much as before), the newest `n` still answer as repeats, with
+    /// their own first answers, when the item has held `n + 1` and when it has held `2n + 1`, and the first key, replayed after `2n`
+    /// newer ones, counts again.
+    async fn counter_idempotent_newest(&self, n: u32) -> anyhow::Result<()> {
+        let n = usize::try_from(n)?;
+        let k = self.key("counter-idem-newest", "k");
+        let ceiling = 1_i64 << 40;
+        let name = |i: usize| format!("op-{i}");
+        for i in 1..=2 * n + 1 {
+            let counter = i64::try_from(i)?;
+            let r = self.add_keyed(&k, 1, ceiling, &name(i)).await?;
+            ensure!(
+                (r.counter, r.version, r.replayed) == (counter, u64::try_from(i)?, false),
+                "the add of key {i} answered counter {} at version {} (replayed: {}), want {i} at version {i}, not a repeat: the item \
+                 refused or forgot a key it should count",
+                r.counter,
+                r.version,
+                r.replayed
+            );
+            if i == n + 1 || i == 2 * n + 1 {
+                for j in i - n + 1..=i {
+                    let r = self.add_keyed(&k, 1, ceiling, &name(j)).await?;
+                    ensure!(
+                        r.replayed
+                            && r.counter == i64::try_from(j)?
+                            && r.version == u64::try_from(j)?,
+                        "after {i} keys the repeat of key {j}, one of the newest {n}, answered counter {} at version {} (replayed: {}), \
+                         want {j} at version {j}, a repeat",
+                        r.counter,
+                        r.version,
+                        r.replayed
+                    );
+                }
+            }
+        }
+        let counter = i64::try_from(2 * n + 2)?;
+        let r = self.add_keyed(&k, 1, ceiling, &name(1)).await?;
+        ensure!(
+            (r.counter, r.replayed) == (counter, false),
+            "the first key was still held after {} newer keys: counter {} (replayed: {}), want an add to {counter}",
+            2 * n,
             r.counter,
             r.replayed
         );

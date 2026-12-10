@@ -126,8 +126,12 @@ type CapabilitiesResponse struct {
 	// first answer. Only a driver that serves counters can. false: an Add that names a key answers unimplemented (reason idempotency_key),
 	// and the driver never serves it as a plain add.
 	CounterIdempotent bool `protobuf:"varint,5,opt,name=counter_idempotent,json=counterIdempotent,proto3" json:"counter_idempotent,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The number N of the newest idempotency keys of an item that the driver keeps for sure (record 0044); set when counter_idempotent is
+	// true. The driver never keeps more than 2N keys of an item and never refuses an add because it holds many: it forgets the oldest, and a
+	// repeat of a key it forgot adds again.
+	CounterIdempotentKeys uint32 `protobuf:"varint,6,opt,name=counter_idempotent_keys,json=counterIdempotentKeys,proto3" json:"counter_idempotent_keys,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *CapabilitiesResponse) Reset() {
@@ -193,6 +197,13 @@ func (x *CapabilitiesResponse) GetCounterIdempotent() bool {
 		return x.CounterIdempotent
 	}
 	return false
+}
+
+func (x *CapabilitiesResponse) GetCounterIdempotentKeys() uint32 {
+	if x != nil {
+		return x.CounterIdempotentKeys
+	}
+	return 0
 }
 
 // DriverItem is an item as a driver keeps it; the driver never knows what a kind means.
@@ -1000,8 +1011,10 @@ type AddRequest struct {
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"` // the expiry of an item the add makes (unset: none); a live item keeps its own
 	// Optional (record 0044): names this add, so that a repeat of it adds nothing. 1 to 64 bytes of printable ASCII without a space; empty:
 	// no key, and the add is as it was before the field. The scope of a key is the item of `key`: the same key on another item is another
-	// add. A key is remembered for the life of the item (at most to its expiry), and is forgotten when the item is put, deleted or made
-	// again. The driver does not compare the delta and the ceiling of a repeat with the first call's: the key names the operation.
+	// add. A key is remembered for the life of the item (at most to its expiry) while it is among the newest, and is forgotten when the item is put, deleted or made
+	// again. A driver keeps the newest keys of an item only (Capabilities counter_idempotent_keys), so a repeat of a key that many newer
+	// keys have pushed out adds again. The driver does not compare the delta and the ceiling of a repeat with the first call's: the key
+	// names the operation.
 	IdempotencyKey string `protobuf:"bytes,5,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -1140,7 +1153,7 @@ var File_atoom_store_v1alpha1_item_proto protoreflect.FileDescriptor
 const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\n" +
 	"\x1fatoom/store/v1alpha1/item.proto\x12\x14atoom.store.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\"atoom/common/v1alpha1/common.proto\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xd2\x01\n" +
+	"\x13CapabilitiesRequest\"\x8a\x02\n" +
 	"\x14CapabilitiesResponse\x12\x14\n" +
 	"\x05store\x18\x01 \x01(\tR\x05store\x12\x19\n" +
 	"\btail_log\x18\x02 \x01(\bR\atailLog\x12@\n" +
@@ -1148,7 +1161,8 @@ const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"durability\x18\x03 \x01(\x0e2 .atoom.store.v1alpha1.DurabilityR\n" +
 	"durability\x12\x18\n" +
 	"\acounter\x18\x04 \x01(\bR\acounter\x12-\n" +
-	"\x12counter_idempotent\x18\x05 \x01(\bR\x11counterIdempotent\"\xe0\x01\n" +
+	"\x12counter_idempotent\x18\x05 \x01(\bR\x11counterIdempotent\x126\n" +
+	"\x17counter_idempotent_keys\x18\x06 \x01(\rR\x15counterIdempotentKeys\"\xe0\x01\n" +
 	"\n" +
 	"DriverItem\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\fR\x03key\x12\x18\n" +

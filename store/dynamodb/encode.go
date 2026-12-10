@@ -38,8 +38,9 @@ type stored struct {
 	indexes []entry // sorted by name, then value, without repeats
 	counter int64   // the counter Add keeps beside the value; 0 after a put
 	// The idempotency keys of the adds that made the counter, each with the counter and the version that add answered (record 0044);
-	// none after a put.
-	keys map[string]keyed
+	// none after a put. keysNew and keysOld are their names by generation, the oldest of each first: keys holds the two together.
+	keys             map[string]keyed
+	keysNew, keysOld []string
 }
 
 // keyed is the first answer of an add that carried an idempotency key.
@@ -128,12 +129,15 @@ func (s *stored) attributes() map[string]types.AttributeValue {
 		m[attrExpires] = num(s.expMs)
 		m[attrTTL] = num(ttlSeconds(s.expMs))
 	}
-	if len(s.keys) > 0 {
-		m[attrKeyN] = num(int64(len(s.keys)))
-		for k, a := range s.keys {
-			m[prefixKeyCounter+k] = num(a.counter)
-			m[prefixKeyVersion+k] = num(a.version)
-		}
+	for k, a := range s.keys {
+		m[prefixKeyCounter+k] = num(a.counter)
+		m[prefixKeyVersion+k] = num(a.version)
+	}
+	if len(s.keysNew) > 0 {
+		m[attrKeysNew] = nameList(s.keysNew)
+	}
+	if len(s.keysOld) > 0 {
+		m[attrKeysOld] = nameList(s.keysOld)
 	}
 	if len(s.indexes) > 0 {
 		list := make([]types.AttributeValue, 0, len(s.indexes))
@@ -206,6 +210,12 @@ func decode(m map[string]types.AttributeValue) (*stored, error) {
 		}
 		s.keys[k] = keyed{counter: counter, version: version}
 	}
+	if s.keysNew, err = decodeNames(m[attrKeysNew]); err != nil {
+		return nil, err
+	}
+	if s.keysOld, err = decodeNames(m[attrKeysOld]); err != nil {
+		return nil, err
+	}
 	if e, ok := m[attrExpires].(*types.AttributeValueMemberN); ok {
 		ms, err := strconv.ParseInt(e.Value, 10, 64)
 		if err != nil {
@@ -241,4 +251,33 @@ func (s *stored) driverItem() *storev1alpha1.DriverItem {
 		it.Indexes = append(it.Indexes, &commonv1alpha1.IndexEntry{Name: e.name, Value: bytes.Clone(e.value)})
 	}
 	return it
+}
+
+// nameList is the list attribute of the names of idempotency keys.
+func nameList(names []string) types.AttributeValue {
+	l := make([]types.AttributeValue, len(names))
+	for i, n := range names {
+		l[i] = &types.AttributeValueMemberS{Value: n}
+	}
+	return &types.AttributeValueMemberL{Value: l}
+}
+
+// decodeNames reads a list attribute of the names of idempotency keys; an absent attribute is none.
+func decodeNames(av types.AttributeValue) ([]string, error) {
+	if av == nil {
+		return nil, nil
+	}
+	l, ok := av.(*types.AttributeValueMemberL)
+	if !ok {
+		return nil, errBadItem
+	}
+	out := make([]string, len(l.Value))
+	for i, e := range l.Value {
+		n, ok := e.(*types.AttributeValueMemberS)
+		if !ok {
+			return nil, errBadItem
+		}
+		out[i] = n.Value
+	}
+	return out, nil
 }

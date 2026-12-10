@@ -135,9 +135,6 @@ func (f *fake) Count(_ context.Context, r *connect.Request[statev1alpha1.CountRe
 	if first, ok := f.keyed[k+"|"+idem]; ok && idem != "" {
 		return connect.NewResponse(&statev1alpha1.CountResponse{Counter: first.GetCounter(), Version: first.GetVersion(), Replayed: true}), nil
 	}
-	if idem == "full" {
-		return nil, refusal.New(connect.CodeResourceExhausted, "idempotency_keys", "idempotency_key")
-	}
 	if cur.GetCounter()+r.Msg.GetDelta() > r.Msg.GetCeiling() {
 		return nil, refusal.New(connect.CodeResourceExhausted, "ceiling", "ceiling")
 	}
@@ -437,8 +434,7 @@ func TestTheClientCountsAndReadsTheCounter(t *testing.T) {
 	}
 }
 
-// WithIdempotencyKey sends the key of a Count, a repeat is answered as one (Counted.Replayed), and the refusal of an item that holds as many
-// keys as its store allows is ErrKeysFull (record 0044).
+// WithIdempotencyKey sends the key of a Count, and a repeat is answered as one (Counted.Replayed, record 0044).
 func TestTheClientSendsTheIdempotencyKeyOfACount(t *testing.T) {
 	ctx := context.Background()
 	c, f := newClient(t)
@@ -455,8 +451,5 @@ func TestTheClientSendsTheIdempotencyKeyOfACount(t *testing.T) {
 	}
 	if got, err := c.Count(ctx, "acme", "hits/k", 1, 10); err != nil || got.Replayed || got.Counter != 3 {
 		t.Fatalf("a count with no key: %+v %v", got, err)
-	}
-	if _, err := c.Count(ctx, "acme", "hits/k", 1, 10, state.WithIdempotencyKey("full")); !errors.Is(err, state.ErrKeysFull) {
-		t.Errorf("a new key on an item that holds as many as it may: %v", err)
 	}
 }

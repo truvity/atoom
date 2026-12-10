@@ -100,8 +100,11 @@ func SchemaSQL(name string) ([]string, error) {
 	idem text COLLATE "C" NOT NULL,
 	counter bigint NOT NULL,
 	version bigint NOT NULL,
+	n bigint GENERATED ALWAYS AS IDENTITY,
 	PRIMARY KEY (key, idem)
 )`, t.keys, t.items),
+		// n orders the keys of an item by age: the add that records a key beyond the newest N removes the oldest of the item.
+		fmt.Sprintf(`CREATE INDEX IF NOT EXISTS keys_by_age ON %s (key, n)`, t.keys),
 		// logged_at is the driver's clock, used only to trim old rows.
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (
 	seq bigint PRIMARY KEY,
