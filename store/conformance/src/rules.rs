@@ -240,17 +240,6 @@ pub fn idempotency_unimplemented() -> ConnectError {
     )
 }
 
-/// The refusal of an `Add` of a new idempotency key that an item has no room for: `resource_exhausted` with the reason
-/// `idempotency_keys` (a driver that bounds the keys of an item). Nothing is written.
-#[must_use]
-pub fn idempotency_keys_full() -> ConnectError {
-    refusal::new(
-        ErrorCode::ResourceExhausted,
-        "idempotency_keys",
-        "idempotency_key",
-    )
-}
-
 /// The refusal of an `Add` whose sum would pass its ceiling: `resource_exhausted` with the reason `ceiling`. Nothing is written.
 #[must_use]
 pub fn ceiling_refusal() -> ConnectError {

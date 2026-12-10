@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 
 	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -21,6 +22,13 @@ import (
 // failure names (or reads it): a live item above the bound is the refusal ceiling; an absent or expired one is made, with the counter delta,
 // by one put guarded on the version that was read, as a Transact put is (the index entries of an expired item are removed with it). A write
 // that lost a race reads and decides again, up to eight times.
+//
+// An add with an idempotency key (record 0044) is the same one UpdateItem, which also records its key in the item. The item keeps its keys
+// in two generations of at most N each: the add appends its key to the newer while that holds fewer than N, and the add that finds it
+// full makes it the older generation, drops the older one with the attributes of its keys, and starts a new one with its own key, in one
+// conditional UpdateItem built from the item the failed update returned (addRoll). So the item keeps at least the last N keys and at most
+// 2N, no add is ever refused for holding many, and the add that rolls is one write more than the others only when the first attempt, which
+// does not know the item, failed on the full generation: once for every N new keys.
 func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.AddRequest]) (*connect.Response[storev1alpha1.AddResponse], error) {
 	m := req.Msg
 	most, err := checkAdd(m)
@@ -52,8 +60,14 @@ func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.Ad
 			if old.item.counter > most {
 				return nil, s.refused(ctx, "Add", ceilingRefused())
 			}
-			if m.GetIdempotencyKey() != "" && len(old.item.keys) >= maxIdempotencyKeys {
-				return nil, s.refused(ctx, "Add", refuse(connect.CodeResourceExhausted, "idempotency_keys", "idempotency_key"))
+			if m.GetIdempotencyKey() != "" && len(old.item.keysNew) >= s.idemKeys {
+				lost, err := s.addRoll(ctx, key, old.item, m, now)
+				if err != nil {
+					return nil, s.failed(ctx, "Add", err)
+				}
+				if !lost {
+					return connect.NewResponse(&storev1alpha1.AddResponse{Counter: old.item.counter + m.GetDelta(), Version: old.item.version + 1}), nil
+				}
 			}
 			continue // the item changed between the update and the read
 		}
@@ -90,10 +104,12 @@ func (s *Service) addLive(ctx context.Context, key []byte, delta, most, now int6
 	if idem != "" {
 		// The key is recorded by the same write that adds, from the values the write makes: a SET reads the item as it was, so the
 		// counter and the version it records are the old ones plus the same terms the sets above use.
-		update += ", #ic = if_not_exists(#c, :zero) + :d, #iv = #v + :one, #nk = if_not_exists(#nk, :zero) + :one"
-		cond += " AND attribute_not_exists(#ic) AND (attribute_not_exists(#nk) OR #nk < :cap)"
-		names["#ic"], names["#iv"], names["#nk"] = prefixKeyCounter+idem, prefixKeyVersion+idem, attrKeyN
-		values[":cap"] = num(maxIdempotencyKeys)
+		update += ", #ic = if_not_exists(#c, :zero) + :d, #iv = #v + :one, #ka = list_append(if_not_exists(#ka, :none), :k)"
+		cond += " AND attribute_not_exists(#ic) AND (attribute_not_exists(#ka) OR size(#ka) < :n)"
+		names["#ic"], names["#iv"], names["#ka"] = prefixKeyCounter+idem, prefixKeyVersion+idem, attrKeysNew
+		values[":none"] = &types.AttributeValueMemberL{Value: []types.AttributeValue{}}
+		values[":k"] = nameList([]string{idem})
+		values[":n"] = num(int64(s.idemKeys))
 	}
 	out, err := s.api.UpdateItem(ctx, &awsdynamodb.UpdateItemInput{
 		TableName:                           aws.String(s.table),
@@ -148,6 +164,7 @@ func (s *Service) addCreate(ctx context.Context, key []byte, old *stored, m *sto
 	}
 	if idem := m.GetIdempotencyKey(); idem != "" {
 		next.keys = map[string]keyed{idem: {counter: next.counter, version: int64(next.version)}} //nolint:gosec // a version is never negative
+		next.keysNew = []string{idem}
 	}
 	if m.GetExpiresAt() != nil {
 		next.expMs, next.hasExp = tsToMs(m.GetExpiresAt()), true
@@ -166,4 +183,51 @@ func (s *Service) addCreate(ctx context.Context, key []byte, old *stored, m *sto
 	}
 	lost, err := s.write(ctx, actions)
 	return next.version, lost, err
+}
+
+// addRoll is the add of a key to an item whose newer generation of keys is full: one conditional UpdateItem, guarded on the version that was
+// read (so the counter, the generations and their names are as they were read, and the answer is known here), that adds, records the key
+// as the first of a new newer generation, makes the full one the older generation, and removes the attributes of the keys of the older
+// generation it replaces, two for each. It needs at most 2N+8 operands, which is why N is at most MaxIdempotencyKeys. lost reports a
+// guard that failed: another writer changed the item since the read.
+func (s *Service) addRoll(ctx context.Context, key []byte, old *stored, m *storev1alpha1.AddRequest, now int64) (bool, error) {
+	idem := m.GetIdempotencyKey()
+	counter, version := old.counter+m.GetDelta(), old.version+1
+	update := "SET #c = :c, #v = :nv, #ic = :c, #iv = :nv, #ka = :k, #kp = :p"
+	names := map[string]string{
+		"#c": attrCounter, "#v": attrVersion, "#pk": attrPK, "#exp": attrExpires,
+		"#ic": prefixKeyCounter + idem, "#iv": prefixKeyVersion + idem, "#ka": attrKeysNew, "#kp": attrKeysOld,
+	}
+	values := map[string]types.AttributeValue{
+		":c": num(counter), ":nv": unum(version), ":ver": unum(old.version), ":now": num(now),
+		":k": nameList([]string{idem}), ":p": nameList(old.keysNew),
+	}
+	var drops []string
+	for i, name := range old.keysOld {
+		if name == idem {
+			continue
+		}
+		a, b := "#r"+strconv.Itoa(i), "#s"+strconv.Itoa(i)
+		names[a], names[b] = prefixKeyCounter+name, prefixKeyVersion+name
+		drops = append(drops, a, b)
+	}
+	if len(drops) > 0 {
+		update += " REMOVE " + strings.Join(drops, ", ")
+	}
+	_, err := s.api.UpdateItem(ctx, &awsdynamodb.UpdateItemInput{
+		TableName:                 aws.String(s.table),
+		Key:                       itemKey(key),
+		UpdateExpression:          aws.String(update),
+		ConditionExpression:       aws.String("attribute_exists(#pk) AND #v = :ver AND (attribute_not_exists(#exp) OR #exp > :now) AND attribute_not_exists(#ic)"),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
+	})
+	if err != nil {
+		var failed *types.ConditionalCheckFailedException
+		if errors.As(err, &failed) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
 }

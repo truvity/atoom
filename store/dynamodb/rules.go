@@ -26,11 +26,6 @@ const (
 	// maxIdempotencyKey is the longest idempotency key of an Add (record 0044).
 	maxIdempotencyKey = 64
 
-	// maxIdempotencyKeys is how many idempotency keys one item holds (record 0044). Each key is two attributes of the item (about 100 bytes
-	// for a key of 36), and DynamoDB bills an update for the size of the item, so the bound keeps an add under about 13 write units. A new
-	// key past it is refused (`resource_exhausted`/`idempotency_keys`); no key is ever forgotten to make room.
-	maxIdempotencyKeys = 128
-
 	// maxActions is the most writes one DynamoDB transaction holds. It is DynamoDB's limit, and lower than the contract's: a Transact that
 	// needs more is refused (batch), never split, because a split is not all or none. Each put is one write and one more for each index
 	// entry it adds or removes, each delete one and one more for each entry it removes, and a condition on a key that is not written one.

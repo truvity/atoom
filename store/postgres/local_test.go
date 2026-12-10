@@ -623,3 +623,56 @@ func TestAStoreMadeBeforeTheKeysGainsTheirTable(t *testing.T) {
 		t.Fatalf("an add with a key: %v, %v", res, err)
 	}
 }
+
+// An item keeps its newest N idempotency keys (record 0044): the add that records a key past N deletes the oldest of the item in the same
+// statement, never refuses for it, and touches no other item; a repeat of a key that was deleted adds again.
+func TestAnItemKeepsItsNewestIdempotencyKeysAndNeverRefusesForThem(t *testing.T) {
+	const n = 3
+	s := newStore(t, func(o *postgres.Options) { o.IdempotencyKeys = n })
+	ctx := context.Background()
+	add := func(key, idem string) *storev1alpha1.AddResponse {
+		t.Helper()
+		res, err := s.c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte(key), Delta: 1, Ceiling: 1000, IdempotencyKey: idem}))
+		if err != nil {
+			t.Fatalf("add %q: %v", idem, err)
+		}
+		return res.Msg
+	}
+	rows := func(key string) int {
+		t.Helper()
+		var c int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM "`+s.schema+`".keys WHERE key = $1`, key).Scan(&c); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if caps, err := s.c.Capabilities(ctx, connect.NewRequest(&storev1alpha1.CapabilitiesRequest{})); err != nil || caps.Msg.GetCounterIdempotentKeys() != n {
+		t.Fatalf("capabilities %v, %v: want counter_idempotent_keys %d", caps, err, n)
+	}
+	add("k/other", "op-1") // another item's key stays
+	for i := 1; i <= 3*n; i++ {
+		if got := add("k/full", fmt.Sprintf("op-%d", i)); got.GetReplayed() || got.GetCounter() != int64(i) {
+			t.Fatalf("add %d: %v", i, got)
+		}
+		if c := rows("k/full"); c != min(i, n) {
+			t.Fatalf("after %d adds the item holds %d keys, want %d", i, c, min(i, n))
+		}
+	}
+	// The newest N answer as repeats; the older one, whose key was deleted, adds again.
+	for i := 2*n + 1; i <= 3*n; i++ {
+		if got := add("k/full", fmt.Sprintf("op-%d", i)); !got.GetReplayed() || got.GetCounter() != int64(i) || got.GetVersion() != uint64(i) {
+			t.Fatalf("the repeat of %d: %v", i, got)
+		}
+	}
+	if got := add("k/full", "op-1"); got.GetReplayed() || got.GetCounter() != 3*n+1 {
+		t.Fatalf("the repeat of a forgotten key: %v, want an add to %d", got, 3*n+1)
+	}
+	if c := rows("k/other"); c != 1 {
+		t.Fatalf("another item holds %d keys, want 1", c)
+	}
+	for _, bad := range []int{-1, postgres.MaxIdempotencyKeys + 1} {
+		if _, err := postgres.New(postgres.Options{Pool: s.pool, IdempotencyKeys: bad}); err == nil {
+			t.Fatalf("IdempotencyKeys %d was accepted", bad)
+		}
+	}
+}

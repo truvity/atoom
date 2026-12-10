@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -114,7 +115,10 @@ type env struct {
 }
 
 // start makes a table of its own on DynamoDB Local and serves the driver on an in-process HTTP server, as a consumer that links it does.
-func start(t *testing.T) *env {
+func start(t *testing.T) *env { return startKeys(t, 0) }
+
+// startKeys is start with Options.IdempotencyKeys set to n (0 is the default).
+func startKeys(t *testing.T, n int) *env {
 	t.Helper()
 	raw := localClient(t)
 	table := fmt.Sprintf("atoom-test-%d-%d", os.Getpid(), tableSeq.Add(1))
@@ -124,7 +128,7 @@ func start(t *testing.T) *env {
 	}
 	t.Cleanup(func() { _, _ = raw.DeleteTable(ctx, &awsdynamodb.DeleteTableInput{TableName: aws.String(table)}) })
 	h := &hooked{Client: raw}
-	svc, err := dynamodb.New(dynamodb.Options{DynamoDB: h, Table: table})
+	svc, err := dynamodb.New(dynamodb.Options{DynamoDB: h, Table: table, IdempotencyKeys: n})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +241,9 @@ func TestCapabilitiesDeclareNoChangeLog(t *testing.T) {
 	res, err := e.client.Capabilities(context.Background(), connect.NewRequest(&storev1alpha1.CapabilitiesRequest{}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if res.Msg.GetCounterIdempotentKeys() != 128 {
+		t.Fatalf("counter_idempotent_keys %d, want 128", res.Msg.GetCounterIdempotentKeys())
 	}
 	if res.Msg.GetStore() != "dynamodb" || res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT ||
 		!res.Msg.GetCounter() || !res.Msg.GetCounterIdempotent() {
@@ -563,8 +570,7 @@ func TestAnAddToALiveCounterIsOneUpdateItem(t *testing.T) {
 }
 
 // An add with an idempotency key (record 0044) is the same one UpdateItem as an add without: the add and the record of its key are one
-// write; a repeat is one failed update whose failure carries the item, so it needs no read and writes nothing; an item takes
-// at most 128 keys, and a key past it is refused while a repeat of one it has, and an add with no key, are not.
+// write; a repeat is one failed update whose failure carries the item, so it needs no read and writes nothing.
 func TestAnIdempotentAddIsOneUpdateItem(t *testing.T) {
 	e := start(t)
 	ctx := context.Background()
@@ -620,31 +626,101 @@ func TestAnIdempotentAddIsOneUpdateItem(t *testing.T) {
 	}
 }
 
-func TestAnItemTakesAtMost128IdempotencyKeys(t *testing.T) {
-	e := start(t)
+// An item keeps at least the last N idempotency keys and at most 2N, and never refuses an add because it holds many: the add that finds the
+// newer generation full makes it the older one and drops the older one, in one UpdateItem (record 0044).
+func TestAnItemForgetsItsOldestIdempotencyKeysAndNeverRefusesForThem(t *testing.T) {
+	const n = 4
+	e := startKeys(t, n)
 	ctx := context.Background()
-	add := func(idem string) (*storev1alpha1.AddResponse, error) {
+	add := func(idem string) *storev1alpha1.AddResponse {
+		t.Helper()
 		res, err := e.client.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("k/full"), Delta: 1, Ceiling: 100000, IdempotencyKey: idem}))
 		if err != nil {
-			return nil, err
+			t.Fatalf("add %q: %v", idem, err)
 		}
-		return res.Msg, nil
+		return res.Msg
 	}
-	for i := range 128 {
-		if _, err := add(fmt.Sprintf("op-%d", i)); err != nil {
-			t.Fatalf("key %d: %v", i, err)
+	updates := func() int {
+		e.api.mu.Lock()
+		defer e.api.mu.Unlock()
+		return e.api.updates
+	}
+	// The keys of 1 to 3N+2 adds: each counts, and the last N are always answered as repeats, whatever has been rolled.
+	for i := 1; i <= 3*n+2; i++ {
+		if got := add(fmt.Sprintf("op-%d", i)); got.GetReplayed() || got.GetCounter() != int64(i) || got.GetVersion() != uint64(i) {
+			t.Fatalf("add %d answered counter %d at version %d (replayed %v)", i, got.GetCounter(), got.GetVersion(), got.GetReplayed())
+		}
+		u := updates()
+		for j := max(1, i-n+1); j <= i; j++ {
+			got := add(fmt.Sprintf("op-%d", j))
+			if !got.GetReplayed() || got.GetCounter() != int64(j) || got.GetVersion() != uint64(j) {
+				t.Fatalf("after %d adds the repeat of %d answered counter %d at version %d (replayed %v)", i, j, got.GetCounter(), got.GetVersion(), got.GetReplayed())
+			}
+		}
+		if got := updates() - u; got != min(i, n) {
+			t.Fatalf("after %d adds the repeats made %d updates, want %d (one each, and no write)", i, got, min(i, n))
 		}
 	}
-	_, err := add("op-128")
-	wantRefusal(t, err, connect.CodeResourceExhausted, "idempotency_keys")
-	// A repeat of a key it holds is answered, and an add with no key is not bound by the keys.
-	if got, err := add("op-5"); err != nil || !got.GetReplayed() || got.GetCounter() != 6 {
-		t.Fatalf("the repeat of a key the full item holds: %v, %v", got, err)
+	it, err := e.get(t, "k/full")
+	if err != nil || it.GetCounter() != 3*n+2 {
+		t.Fatalf("the item: %v, %v, want counter %d", it, err, 3*n+2)
 	}
-	if got, err := add(""); err != nil || got.GetCounter() != 129 {
-		t.Fatalf("an add with no key to a full item: %v, %v", got, err)
+	// The table holds at most 2N keys of the item: a key forgotten is gone from the item, not only from the answer.
+	scan, err := e.raw.Scan(ctx, &awsdynamodb.ScanInput{TableName: aws.String(e.table), ConsistentRead: aws.Bool(true)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if it, err := e.get(t, "k/full"); err != nil || it.GetCounter() != 129 {
-		t.Fatalf("the item after the refusal: %v, %v, want counter 129", it, err)
+	held := 0
+	for _, row := range scan.Items {
+		if sk, ok := row["sk"].(*types.AttributeValueMemberB); !ok || string(sk.Value) != "k/full" {
+			continue
+		}
+		for name := range row {
+			if strings.HasPrefix(name, "i#") {
+				held++
+			}
+		}
+	}
+	if held < n || held > 2*n {
+		t.Fatalf("the item holds %d keys, want %d to %d", held, n, 2*n)
+	}
+	// A key that was forgotten adds again; an add with no key is not bound by the keys.
+	if got := add("op-1"); got.GetReplayed() || got.GetCounter() != 3*n+3 {
+		t.Fatalf("the repeat of a forgotten key: %v, want an add to %d", got, 3*n+3)
+	}
+}
+
+// The write that rolls the generations of keys is one expression: at the most N the driver takes (128) it is accepted by DynamoDB, with
+// two attributes removed for each key of the older generation.
+func TestTheRollOfFullGenerationsOfTheLargestSizeIsOneUpdate(t *testing.T) {
+	e := startKeys(t, dynamodb.MaxIdempotencyKeys)
+	ctx := context.Background()
+	add := func(i int) *storev1alpha1.AddResponse {
+		t.Helper()
+		res, err := e.client.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("k/big"), Delta: 1, Ceiling: 100000, IdempotencyKey: fmt.Sprintf("0190a6c8-7b1e-7000-8000-%012d", i)}))
+		if err != nil {
+			t.Fatalf("add %d: %v", i, err)
+		}
+		return res.Msg
+	}
+	n := dynamodb.MaxIdempotencyKeys
+	for i := 1; i <= 3*n+1; i++ { // two rolls that drop 128 keys of 36 bytes, 256 attributes
+		if got := add(i); got.GetReplayed() || got.GetCounter() != int64(i) {
+			t.Fatalf("add %d: %v", i, got)
+		}
+	}
+	if got := add(3*n + 1); !got.GetReplayed() || got.GetCounter() != int64(3*n+1) {
+		t.Fatalf("the repeat of the last add: %v", got)
+	}
+	if got := add(1); got.GetReplayed() {
+		t.Fatalf("the first key is still held after %d newer ones: %v", 3*n, got)
+	}
+}
+
+func TestOptionsIdempotencyKeysIsOneToTheLargest(t *testing.T) {
+	for _, bad := range []int{-1, dynamodb.MaxIdempotencyKeys + 1} {
+		if _, err := dynamodb.New(dynamodb.Options{DynamoDB: &awsdynamodb.Client{}, IdempotencyKeys: bad}); err == nil {
+			t.Fatalf("IdempotencyKeys %d was accepted", bad)
+		}
 	}
 }

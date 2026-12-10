@@ -16,6 +16,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -50,7 +51,17 @@ type Options struct {
 	Caller func(context.Context) string
 	// Logger receives every line the driver writes. nil means slog.Default(), read at each line; the host decides where the lines go.
 	Logger *slog.Logger
+	// IdempotencyKeys is the number N of the newest idempotency keys of an item that the driver keeps (record 0044): the add that records
+	// a key past N removes the oldest of the item in the same statement, and never refuses for it. 0 is DefaultIdempotencyKeys; the most
+	// is MaxIdempotencyKeys.
+	IdempotencyKeys int
 }
+
+// DefaultIdempotencyKeys is the number of the newest idempotency keys of an item that the driver keeps when the host names none.
+const DefaultIdempotencyKeys = 128
+
+// MaxIdempotencyKeys is the most Options.IdempotencyKeys takes.
+const MaxIdempotencyKeys = 4096
 
 // Host is what a program that runs the driver provides.
 type Host struct {
@@ -68,6 +79,8 @@ type Service struct {
 	caller func(context.Context) string
 	logger *slog.Logger
 	now    func() time.Time
+	// idemKeys is how many idempotency keys of an item are kept (Options.IdempotencyKeys).
+	idemKeys int
 }
 
 // New returns the service. It calls nothing: EnsureSchema makes the tables.
@@ -82,7 +95,14 @@ func New(opts Options) (*Service, error) {
 	if err := CheckSchemaName(schema); err != nil {
 		return nil, err
 	}
-	return &Service{pool: opts.Pool, t: tablesOf(schema), caller: opts.Caller, logger: opts.Logger, now: time.Now}, nil
+	idem := opts.IdempotencyKeys
+	if idem == 0 {
+		idem = DefaultIdempotencyKeys
+	}
+	if idem < 1 || idem > MaxIdempotencyKeys {
+		return nil, fmt.Errorf("postgres: Options.IdempotencyKeys is %d, want 1 to %d", idem, MaxIdempotencyKeys)
+	}
+	return &Service{pool: opts.Pool, t: tablesOf(schema), caller: opts.Caller, logger: opts.Logger, now: time.Now, idemKeys: idem}, nil
 }
 
 // log is the logger of the driver: the host's Options.Logger, or slog.Default() read now when the host gave none.

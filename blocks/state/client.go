@@ -26,9 +26,6 @@ var (
 	// resource_exhausted with the reason ceiling: a Count would pass its ceiling, and nothing was added. The refusal carries no value
 	// of the counter.
 	ErrCeiling = errors.New("state: the count would pass its ceiling")
-	// resource_exhausted with the reason idempotency_keys: the item holds as many idempotency keys as its store lets it hold (a store that
-	// bounds them, record 0044), and a Count with a new key was refused. A Count with no key, or with a key the item holds, is not.
-	ErrKeysFull = errors.New("state: the item holds as many idempotency keys as its store allows")
 )
 
 // MaxBatch is the most operations a write carries.
@@ -112,8 +109,6 @@ func mapErr(op string, err error) error {
 		switch r, _ := refusal.Reason(err); r {
 		case "ceiling":
 			sentinel = ErrCeiling
-		case "idempotency_keys":
-			sentinel = ErrKeysFull
 		}
 	}
 	if sentinel != nil {

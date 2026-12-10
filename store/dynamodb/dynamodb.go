@@ -44,11 +44,15 @@ const (
 	attrTTL     = "ttl" // N: the expiry in whole seconds, rounded up, which DynamoDB's time to live reads
 	attrIndexes = "ix"  // L of M{n: S, v: B}: the declared index entries of the item
 	attrCounter = "c"   // N: the counter Add keeps beside the value; absent is 0
-	attrKeyN    = "nk"  // N: how many idempotency keys the item holds; absent is 0 (record 0044)
+	attrKeysNew = "ka"  // L of S: the idempotency keys of the newer generation, oldest first; absent is none (record 0044)
+	attrKeysOld = "kp"  // L of S: the idempotency keys of the older generation, oldest first; absent is none
 
 	// An idempotency key K of an Add is two attributes of the item, named by the key: "i#K" (N) holds the counter that the add which made
 	// the key answered, and "j#K" (N) the version (record 0044). They are attributes of the item, so that one UpdateItem both adds and
 	// records the key, and they go with the item: a put replaces the item whole, and an item made again after its expiry is a new one.
+	// The two lists above hold the names of the keys by generation, and are what forgets the oldest: an add appends its key to the newer
+	// generation while that holds fewer than N keys; the add that finds it full makes it the older one, drops the older one with the
+	// attributes of its keys, and starts a new one with its own key, all in its one write.
 	prefixKeyCounter = "i#"
 	prefixKeyVersion = "j#"
 )
@@ -93,7 +97,18 @@ type Options struct {
 	// Logger receives every line the driver writes. nil means slog.Default(), read at each line; the host decides where the lines go,
 	// or that they go nowhere.
 	Logger *slog.Logger
+	// IdempotencyKeys is the number N of the newest idempotency keys of an item that the driver keeps for sure (record 0044): it keeps at
+	// least N and at most 2N, and forgets the oldest. 0 is DefaultIdempotencyKeys; the most is MaxIdempotencyKeys, which the one write that
+	// forgets a generation of keys (two attributes for each key, in one expression of at most 300 operands) bounds.
+	IdempotencyKeys int
 }
+
+// DefaultIdempotencyKeys is the number of the newest idempotency keys of an item that the driver keeps for sure when the host names none.
+const DefaultIdempotencyKeys = 128
+
+// MaxIdempotencyKeys is the most Options.IdempotencyKeys takes. The write that forgets the older generation of keys removes two attributes
+// for each of its keys, and DynamoDB's expression has at most 300 operands.
+const MaxIdempotencyKeys = 128
 
 // Host is what a program that runs the driver provides.
 type Host struct {
@@ -111,6 +126,8 @@ type Service struct {
 	caller func(context.Context) string
 	logger *slog.Logger
 	now    func() time.Time
+	// idemKeys is the size of a generation of idempotency keys (Options.IdempotencyKeys).
+	idemKeys int
 }
 
 // New returns the service. It calls nothing: the table is the host's (EnsureTable makes one for a test or a first start).
@@ -125,7 +142,14 @@ func New(opts Options) (*Service, error) {
 	if err := checkTableName(table); err != nil {
 		return nil, err
 	}
-	return &Service{api: opts.DynamoDB, table: table, caller: opts.Caller, logger: opts.Logger, now: time.Now}, nil
+	idem := opts.IdempotencyKeys
+	if idem == 0 {
+		idem = DefaultIdempotencyKeys
+	}
+	if idem < 1 || idem > MaxIdempotencyKeys {
+		return nil, fmt.Errorf("dynamodb: Options.IdempotencyKeys is %d, want 1 to %d", idem, MaxIdempotencyKeys)
+	}
+	return &Service{api: opts.DynamoDB, table: table, caller: opts.Caller, logger: opts.Logger, now: time.Now, idemKeys: idem}, nil
 }
 
 // log is the logger of the driver: the host's Options.Logger, or slog.Default() read now when the host gave none.

@@ -6,7 +6,7 @@ One set of tables per namespace, `durable` or `temp` (the two ports of a consume
 
 | Table | Holds |
 | --- | --- |
-| `<ns>_keys` | the idempotency keys of the adds that made a counter: `key` (the item), `idem`, and the `counter` and `version` that add answered; the primary key is `(key, idem)` |
+| `<ns>_keys` | the idempotency keys of the adds that made a counter: `key` (the item), `idem`, and the `counter` and `version` that add answered; the primary key is `(key, idem)`, and the rows of an item are kept in the order they were made, the newest 128 |
 | `<ns>_items` | the items: `key` (text), `version`, `value` (blob), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
 | `<ns>_index` | one row per index entry: `(name, value, key)` |
 | `<ns>_log` | the change log: `seq` (autoincrement), `key`, `version`, `deleted`, `logged_at` (the driver's clock, used only to trim old rows) |
@@ -33,7 +33,8 @@ Every statement is in [`sql.rs`](../src/sql.rs), one function per shape, so that
 3. A guard that fails (`SQLITE_CONSTRAINT_NOTNULL`) when the item is live and its counter is above `ceiling - delta`, unless the item already holds the call's idempotency key: the refusal `resource_exhausted/ceiling`, and the transaction writes nothing.
 4. An upsert with `RETURNING counter, version`: on a live item it adds `delta` and raises the version, keeping the value, the expiry and `logged`; otherwise it makes the item with an empty value, the counter `delta` and the add's expiry, the version continuing over an expired row not yet swept. It does not apply, and returns no row, when the item holds the call's key (a repeat).
 5. An insert into `<ns>_keys` of the call's key with the counter and the version the item has now, which inserts nothing for no key and nothing for a key the item holds.
-6. A read of the key's row: the answer to a repeat (the upsert returned no row), `replayed: true`.
+6. A delete of the item's keys older than its newest 128 (by `rowid`, which grows with each insert), which deletes nothing while the item holds 128 or fewer (record 0044; `counter_idempotent_keys` is 128). No add is refused for the number of keys.
+7. A read of the key's row: the answer to a repeat (the upsert returned no row), `replayed: true`.
 
 The sum and the comparison are made by SQLite on the leader, inside the Raft entry; it is never a read and then a compare-and-set. A put sets `counter = 0`. A put, a delete of the item and the sweeper remove its rows of `<ns>_keys` with its index entries; the table (`CREATE TABLE IF NOT EXISTS`) appears when `serve` runs the schema, in a store made before it.
 

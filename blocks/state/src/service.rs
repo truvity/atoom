@@ -1591,11 +1591,6 @@ impl StateBlock {
                         "idempotency_key",
                         "idempotency_key",
                     ),
-                    AddError::KeysFull => refuse(
-                        ErrorCode::ResourceExhausted,
-                        "idempotency_keys",
-                        "idempotency_key",
-                    ),
                     AddError::Unavailable => engine_down(),
                 })
             })?;

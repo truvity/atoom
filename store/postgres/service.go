@@ -31,9 +31,10 @@ func (s *Service) nowMs() int64 { return s.now().UnixMilli() }
 // Capabilities says what the driver offers: every call, the change log and the counter included. Its durability is strict (record 0012): every session
 // commits with synchronous_commit on, the server is refused at start when it runs with fsync off, and a failover keeps an acknowledged
 // write when the cluster has a synchronous standby, which is the host's part (record 0029, docs/design.md).
-func (*Service) Capabilities(context.Context, *connect.Request[storev1alpha1.CapabilitiesRequest]) (*connect.Response[storev1alpha1.CapabilitiesResponse], error) {
+func (s *Service) Capabilities(context.Context, *connect.Request[storev1alpha1.CapabilitiesRequest]) (*connect.Response[storev1alpha1.CapabilitiesResponse], error) {
 	return connect.NewResponse(&storev1alpha1.CapabilitiesResponse{
 		Store: "postgres", TailLog: true, Durability: storev1alpha1.Durability_DURABILITY_STRICT, Counter: true, CounterIdempotent: true,
+		CounterIdempotentKeys: uint32(s.idemKeys), //nolint:gosec // 1 to MaxIdempotencyKeys
 	}), nil
 }
 
@@ -365,7 +366,7 @@ func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.Ad
 		b.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1 AND `+notLive, s.t.keys, s.t.items), key, now)
 		// Every expression reads the row as it was before the statement, so live is the old row's. The CTE prior is the answer a repeat
 		// gets; it is empty for a call with no key. The upsert does not apply to a repeat, and the key is recorded from what the upsert
-		// returned, in the same statement.
+		// returned, in the same statement, and the oldest keys of the item beyond the newest N-1 (the new one is the Nth) are deleted by it too.
 		live := "(it.expires_at IS NULL OR it.expires_at > $4)"
 		b.Queue(fmt.Sprintf(`WITH prior AS (SELECT counter, version FROM %[3]s WHERE key = $1 AND idem = $6::text),
 u AS (INSERT INTO %[1]s AS it (key, version, value, expires_at, logged, counter) VALUES ($1, 1, ''::bytea, $3, false, $2)
@@ -377,9 +378,11 @@ ON CONFLICT (key) DO UPDATE SET
 	logged = CASE WHEN %[2]s THEN it.logged ELSE false END
 WHERE (NOT %[2]s OR it.counter <= $5) AND NOT EXISTS (SELECT 1 FROM prior)
 RETURNING counter, version),
-r AS (INSERT INTO %[3]s (key, idem, counter, version) SELECT $1, $6::text, u.counter, u.version FROM u WHERE $6::text <> '')
+r AS (INSERT INTO %[3]s (key, idem, counter, version) SELECT $1, $6::text, u.counter, u.version FROM u WHERE $6::text <> ''),
+d AS (DELETE FROM %[3]s WHERE key = $1 AND $6::text <> '' AND EXISTS (SELECT 1 FROM u)
+	AND n <= (SELECT n FROM %[3]s WHERE key = $1 ORDER BY n DESC OFFSET $7::bigint - 1 LIMIT 1))
 SELECT counter, version, false FROM u UNION ALL SELECT counter, version, true FROM prior`, s.t.items, live, s.t.keys),
-			key, m.GetDelta(), expires, now, most, m.GetIdempotencyKey()).Query(func(rows pgx.Rows) error {
+			key, m.GetDelta(), expires, now, most, m.GetIdempotencyKey(), s.idemKeys).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				if err := rows.Scan(&counter, &version, &replayed); err != nil {
 					return err

@@ -64,8 +64,6 @@ pub(crate) enum AddError {
     /// The call names an idempotency key, and the driver does not declare that it serves it (`Capabilities.counter_idempotent`,
     /// record 0044): the call is not sent, so a driver from before the field never adds without the key's protection.
     KeyUnsupported,
-    /// The item holds as many idempotency keys as the driver lets it (`resource_exhausted`, reason `idempotency_keys`).
-    KeysFull,
     /// The driver is down, slow or answered something outside its contract.
     Unavailable,
 }
@@ -237,12 +235,6 @@ impl Store {
                     && atoom_common::refusal::reason(&e).as_deref() == Some("ceiling") =>
             {
                 Err(AddError::Ceiling)
-            }
-            Err(e)
-                if e.code == ErrorCode::ResourceExhausted
-                    && atoom_common::refusal::reason(&e).as_deref() == Some("idempotency_keys") =>
-            {
-                Err(AddError::KeysFull)
             }
             Err(e)
                 if e.code == ErrorCode::Unimplemented

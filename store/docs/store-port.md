@@ -30,6 +30,7 @@ The port has six calls:
 - `tail_log`: whether the driver keeps the change log;
 - `counter`: whether the driver serves `Add`, each add as one conditional write ([Counters](#counters));
 - `counter_idempotent`: whether the driver serves the idempotency key of `Add` ([record 0044](../../docs/decisions/0044-an-idempotency-key-on-add-and-count.md); [Counters](#counters)). It is true only where `counter` is;
+- `counter_idempotent_keys`: the number N of the newest idempotency keys of an item that the driver keeps for sure (1 to 4096; 128 for every driver by default), set when `counter_idempotent` is true. The driver keeps no more than 2N, forgets the oldest, and never refuses an add for the number of keys it holds ([Counters](#counters)).
 - `durability` ([records 0012](../../docs/decisions/0012-store-durability.md) and [0017](../../docs/decisions/0017-the-memory-store-is-lossy.md)): what an acknowledged write survives. `DURABILITY_STRICT`: it survives a crash and a failover. `DURABILITY_LOSSY`: a failover or a restart can lose it. Unset (`DURABILITY_UNSPECIFIED`): the driver declares none, which is a driver from before the field. `store/dynamodb`, `store/postgres` and `store/rqlite` declare `strict`, `store/memory` declares `lossy`. A consumer refuses a binding that is weaker than its data needs, and one that declares nothing where its data needs a durability.
 
 The kit holds a driver to a value of the record, and the conformance run of this repository to the value in the table of drivers below; it cannot crash an engine behind a socket, so a driver's own test does (the rqlite driver kills `rqlited` and finds every acknowledged write after the restart, with the kit's `durability_before_crash` and `durability_after_restart`).
@@ -80,7 +81,7 @@ The exact shape was chosen in the pull request of the port call, to be settled a
 - **The scope is the item**: the same key on another item is another add.
 - **A repeat** (a call whose key the item holds) writes nothing and answers the counter and the version of the first answer, with `replayed: true`. The driver does not compare the `delta`, `ceiling` and `expires_at` of a repeat with the first call's: the key names the operation. A repeat is judged after the arguments are checked and before the ceiling, so a counter at its ceiling still answers the repeat of the add that took it there.
 - **A refusal is not remembered.** A call refused at the ceiling wrote nothing; a repeat is judged again, and stays refused while the counter and the ceiling are as they were.
-- **Retention.** A key is kept as long as the counter it was added to: for the period the counter's `expires_at` ends, and until the item is put, deleted, swept or made again. A driver never forgets a key to make room; one that has no room for a new key refuses it with `resource_exhausted` and the reason `idempotency_keys`, and adds nothing (`store/dynamodb`, at 128 keys on an item).
+- **Retention: the newest N keys.** A key is kept no longer than the counter it was added to: not past the counter's `expires_at`, and not past the item's put, delete, sweep or making again. Within that life a driver keeps the newest N keys of an item and forgets the oldest; N is `Capabilities.counter_idempotent_keys` (128 for each driver by default). It keeps at least N and never more than 2N, so a key is forgotten for certain once 2N newer keys have been recorded. **An add is never refused because the item holds many keys.** A repeat of a key that was forgotten adds again: a counter is approximate, and a repeat is answered for the retries of one operation, which come soon.
 - **One write.** The look for the key, the ceiling, the add and the record of the key are one conditional write. Callers that send one key at once add once, and each is answered the same.
 
 ## The change log
@@ -107,7 +108,6 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | `unimplemented` | `log` | a put or a delete asks for a log row of a driver that keeps no change log (`puts[i].log`, `deletes[i].log`) |
 | `invalid_argument` | `counter` | an `Add` with a `delta` below 1 or a `ceiling` below 0 (`delta`, `ceiling`) |
 | `invalid_argument` | `idempotency_key` | an `Add` with an idempotency key that is not 1 to 64 bytes of printable ASCII without a space (`idempotency_key`) |
-| `resource_exhausted` | `idempotency_keys` | an `Add` with a new idempotency key on an item that holds as many as the driver lets it (`idempotency_key`); nothing is written |
 | `unimplemented` | `idempotency_key` | an `Add` with an idempotency key on a driver that declares `counter_idempotent: false` |
 | `resource_exhausted` | `ceiling` | an `Add` whose sum would pass its ceiling (`ceiling`); nothing is written |
 | `unimplemented` | | `Add` on a driver that declares `counter: false` |
@@ -117,10 +117,10 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 
 | Driver | Engine | Durability | Counter (`Add`) | Idempotency key | Where it fits |
 | --- | --- | --- | --- | --- | --- |
-| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | yes | yes, a table of keys | a board or a local installation, one node or a cluster |
-| [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | yes | yes | tests, and a consumer that needs no backend |
-| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | yes | yes, at most 128 keys on an item | AWS, serverless; a Go library that links into a Lambda function; no change log |
-| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | yes | yes, a table of keys | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
+| [store/rqlite](../rqlite/README.md) | rqlite (replicated SQLite on Raft) | strict | yes | yes, a table of keys, the newest 128 of an item | a board or a local installation, one node or a cluster |
+| [store/memory](../memory/README.md) | a map under a mutex | lossy: a restart loses every write | yes | yes, the newest 128 keys of an item | tests, and a consumer that needs no backend |
+| [store/dynamodb](../dynamodb/README.md) | DynamoDB | strict | yes | yes, the newest 128 keys of an item (N to 2N) | AWS, serverless; a Go library that links into a Lambda function; no change log |
+| [store/postgres](../postgres/README.md) | PostgreSQL | strict: an acknowledged commit survives a crash; a failover keeps it with a synchronous standby, which is the host's | yes | yes, a table of keys, the newest 128 of an item (an option) | Kubernetes on CloudNativePG, or any PostgreSQL; a Go library or a sidecar (unreleased) |
 
 ## A scoped handler
 

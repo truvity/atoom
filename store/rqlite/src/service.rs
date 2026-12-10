@@ -24,7 +24,7 @@ use connectrpc::{
 use serde_json::Value;
 
 use crate::client::{Level, NOT_NULL_FAILED, Outcome, Rq, first_failure, rows, unhex};
-use crate::sql::{Ns, SCHEMA_VERSION};
+use crate::sql::{IDEMPOTENT_KEYS, Ns, SCHEMA_VERSION};
 
 /// How often a tail looks for new log rows (polled every 200 ms).
 const TAIL_POLL: Duration = Duration::from_millis(200);
@@ -233,6 +233,7 @@ impl ItemService for Driver {
             // 0044): the statements that look for it, record it and answer it are in the same request.
             counter: true,
             counter_idempotent: true,
+            counter_idempotent_keys: u32::try_from(IDEMPOTENT_KEYS).unwrap_or(u32::MAX),
             ..CapabilitiesResponse::default()
         })
     }
@@ -405,7 +406,8 @@ impl ItemService for Driver {
 
     /// One request, one transaction, one Raft entry: the removal of the index entries and the idempotency keys of an expired item,
     /// the guard of the ceiling, the upsert that adds and returns the counter and the version, and the record of the add's
-    /// idempotency key (record 0044). Never a read and then a compare-and-set.
+    /// idempotency key (record 0044) with the removal of the oldest keys of the item past the newest `IDEMPOTENT_KEYS`. Never a read
+    /// and then a compare-and-set.
     async fn add(
         &self,
         _ctx: RequestContext,
@@ -431,6 +433,7 @@ impl ItemService for Driver {
             ns.counter_guard(&key, most, now, idem),
             ns.add(&key, req.delta, expires, now, idem),
             ns.record_key(&key, idem),
+            ns.evict_keys(&key, IDEMPOTENT_KEYS),
             ns.get_key(&key, idem),
         ];
         let out = self.rq.request(&stmts, true).await.map_err(engine_down)?;
@@ -450,7 +453,7 @@ impl ItemService for Driver {
         let (row, replayed) = match made {
             Some(row) => (row, false),
             None if !idem.is_empty() => (
-                rows(&out, 5)
+                rows(&out, 6)
                     .map_err(engine_down)?
                     .first()
                     .cloned()
