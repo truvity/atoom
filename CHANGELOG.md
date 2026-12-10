@@ -5,7 +5,27 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## 0.16.0 - 2026-12-10
+
+One version for the whole repository: every library is tagged 0.16.0, changed or not.
+
+Libraries that changed since v0.15.0:
+- `blocks/state`
+- `driver`
+- `key`
+- `key/awskms`
+- `key/pivattest`
+- `key/slotplan`
+- `key/software`
+- `key/yubikey`
+- `key/yubikeypiv`
+- `source`
+- `store`
+- `store/conformance`
+- `store/dynamodb`
+- `store/memory`
+- `store/postgres`
+- `store/rqlite`
 
 ### Added
 
