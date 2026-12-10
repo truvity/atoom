@@ -5,7 +5,14 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## 0.16.1 - 2026-12-10
+
+One version for the whole repository: every library is tagged 0.16.1, changed or not.
+
+Libraries that changed since v0.16.0:
+- no library changed (the release re-tags every library at the new version)
+
+0.16.1 carries the same code as 0.16.0 plus the repair of the release step below, so that the release exists: the assets are uploaded in batches, and a batch that GitHub refuses with its secondary rate limit is tried once more. v0.16.0 has no GitHub release, because its release step hit that limit twice; its tags, Go modules and images are published and are not touched.
 
 ### Fixed
 
