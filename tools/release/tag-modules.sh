@@ -43,6 +43,8 @@ while IFS= read -r problem; do
     [ -z "$problem" ] || refuse "$problem"
 done < <(tree_problems "$version")
 
+# An origin that cannot be read gives an empty list here (it fails open). That is harmless: a tag that is there at another commit is then not seen,
+# and the atomic push below is rejected by origin for it (a tag is never moved), so nothing is overwritten and the job fails.
 remote_tags=$(git ls-remote --tags origin 2>/dev/null || true)
 new=()
 for dir in $(go_libraries); do
