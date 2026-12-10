@@ -328,21 +328,22 @@ shell-lint:
 workflow-lint:
     actionlint
 
-# The release (docs/archive/extraction-plan.md, "Library release flow"). The maintainer chooses X.Y.Z, runs `release-prepare` on a branch, opens the PR
-# and, after the rebase merge, runs `release-tag` on the merge commit. Nothing here pushes.
+# The release (docs/archive/extraction-plan.md, "Library release flow", decision 0045). The maintainer chooses X.Y.Z, runs `release-prepare` on a branch
+# and opens the PR, titled `chore: release vX.Y.Z`; after the rebase merge the release bot cuts the tag (.github/workflows/auto-release.yaml) and the
+# release workflow makes the module tags. `release-tag` is the break-glass way: an owner makes the signed tags by hand. Nothing here pushes.
 #
 # Set the version of the Rust workspace and the requires between Go libraries, remove their replace lines, and write the changelog
 # section. It makes no commit and no tag.
 release-prepare version *flags:
     tools/release/prepare.sh {{ flags }} {{ version }}
 
-# The tags of one release: vX.Y.Z and <dir>/vX.Y.Z for every Go library, all or none, signed by hand. `just release-tag X.Y.Z --dry-run`
-# runs every check and prints the tags without making one.
+# Break-glass: the tags of one release, vX.Y.Z and <dir>/vX.Y.Z for every Go library, all or none, signed by hand (the release bot makes them
+# otherwise, decision 0045). `just release-tag X.Y.Z --dry-run` runs every check and prints the tags without making one.
 release-tag version *flags:
     tools/release/tag.sh {{ flags }} {{ version }}
 
 # The rehearsal of the release flow on a throw-away copy of the repository with fixture libraries: release-prepare, release-tag as a
-# dry run (and its refusals), the post-tag consumption check as a listing, and the isolation check on a deliberately wrong dependency.
+# dry run (and its refusals), the module tags that the release workflow makes (tag-modules.sh), the post-tag consumption check as a listing, and the isolation check on a deliberately wrong dependency.
 # It makes no tag in this repository and pushes nothing.
 release-rehearsal: rust-toolchain
     tools/release/rehearse.sh

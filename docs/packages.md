@@ -106,7 +106,7 @@ The packages come out as `atoom-driver-<id>_<version>-1_<amd64|arm64>.deb` and `
 - An **SPDX SBOM** beside every tarball and Lambda zip (syft; the Go modules from the build information of the executable, the Rust crates from the list `cargo auditable` records in it) and one for every image, made from the registry after the push.
 - A **GitHub artifact attestation** (keyless, Sigstore) of the digests in `SHA256SUMS`, made by the release workflow after it held every file to the evidence of the candidate: `gh attestation verify FILE --repo truvity/atoom`. It attests that these digests were published by that workflow run on that tag; the candidate run that built them is named in the evidence.
 - `release-images.txt`: the reference with the digest of every image.
-- Nothing is signed beyond that, as in sluis: the tag is signed by the maintainer by hand, and signing of artifacts waits.
+- Nothing is signed beyond that, as in sluis: the tags are annotated and unsigned, cut by the release bot ([record 0045](decisions/0045-release-tags-are-cut-by-the-release-bot.md); an owner's break-glass tags are signed), and signing of artifacts waits.
 
 ## Building it
 

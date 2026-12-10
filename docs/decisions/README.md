@@ -53,6 +53,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0042](0042-the-lease-form-of-a-temp-kind.md) | The lease form of a temp kind: a version, the fencing token, that only grows, because the block keeps the expired item for a `lease_hold` the declaration names; a release by `DELETE` ends the lease and keeps the item (refines 0028) | 2026-12-06 |
 | [0043](0043-a-scoped-handler-of-the-item-port.md) | A scoped handler of the item port: one tenant sees only the keys under its prefix, over any driver (proposed) | 2026-12-08 |
 | [0044](0044-an-idempotency-key-on-add-and-count.md) | An idempotency key on `Add` and `Count`: a repeat adds nothing and answers the first answer; kept as long as the counter; a capability, never emulated (proposed) | 2026-12-10 |
+| [0045](0045-release-tags-are-cut-by-the-release-bot.md) | Release tags are cut by the release bot, annotated and unsigned; the module tags are made by the release workflow; the heading of a release has the `v`; the signed hand-made tags stay as break-glass (partly supersedes 0007) | 2026-12-10 |
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
@@ -66,4 +67,4 @@ No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numb
 
 ## Archive
 
-[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017 and (its Valkey item) by 0034, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031, 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032, 0028 (a counter kind over a driver without `Add`) by 0041, 0026 (its working name `key/pivusb` and the place and name of the card administration service) by 0033 and 0010 (the architectures of the Lambda zip and its test on real Lambda) by 0038; each stays in place with a note in its status.
+[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017 and (its Valkey item) by 0034, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031, 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032, 0028 (a counter kind over a driver without `Add`) by 0041, 0026 (its working name `key/pivusb` and the place and name of the card administration service) by 0033 0010 (the architectures of the Lambda zip and its test on real Lambda) by 0038 and 0007 (the signed tag made by hand, and the ruleset that lets only the owner create it) by 0045; each stays in place with a note in its status.

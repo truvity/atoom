@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Is a push to master a release candidate? It is when the push changed the first section heading of CHANGELOG.md from `## Unreleased` (or
-# from the section of an earlier release) to a section named for a release version that has no tag yet: `just release-prepare` writes that
-# heading, and the pull request that merges it is this repository's own procedure for a release. Copied from sluis's
+# from the section of an earlier release) to a section named for a release version that has no tag yet (`## vX.Y.Z - <date>`): `just release-prepare`
+# writes that heading, and the pull request that merges it is this repository's own procedure for a release. The auto-release workflow
+# (.github/workflows/auto-release.yaml) asks the same question before it calls the release bot. Copied from sluis's
 # tools/release/candidate-scope.sh, with the names of this repository.
 #
 #   tools/release/candidate-scope.sh <commit before the push> <commit after the push>
@@ -26,8 +27,9 @@ new=$(head_of "$after")
 old=$(head_of "$before")
 [ -n "$new" ] || no "CHANGELOG.md has no section"
 [ "$new" != "$old" ] || no "the head of CHANGELOG.md did not change ($new)"
-# `## 0.2.0`, or `## 0.2.0 - 2026-11-20`, or `## [0.2.0]`.
-if [[ "$new" =~ ^##\ \[?([^] ]+)\]?(\ .*)?$ ]]; then
+# `## v0.2.0`, or `## v0.2.0 - 2026-11-20` (the heading that `just release-prepare` writes and the release bot reads, decision 0045), or the
+# `## 0.2.0` of the releases before 0.16.2, or `## [0.2.0]`.
+if [[ "$new" =~ ^##\ \[?v?([^] ]+)\]?(\ .*)?$ ]]; then
     version=${BASH_REMATCH[1]}
 else
     no "the head of CHANGELOG.md is '$new', not a release version"
