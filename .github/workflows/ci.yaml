@@ -114,7 +114,8 @@ jobs:
           ATOOM_CARD_PKG_CONFIG: /usr/bin/pkg-config
 
   # The rehearsal of the release flow on a throw-away copy with fixture libraries: release-prepare, release-tag (a dry run, and a real
-  # run with an unsigned tag in the copy), the tag verification, and the isolation check on a deliberately wrong dependency. It makes
+  # run with an unsigned tag in the copy), the module tags that the release workflow makes (tools/release/tag-modules.sh, pushed to a bare
+  # repository of the copy), the tag verification, and the isolation check on a deliberately wrong dependency. It makes
   # no tag in this repository.
   release-rehearsal:
     name: release rehearsal

@@ -1,6 +1,6 @@
 # 0007. atoom releases the driver binaries, packages and images
 
-Status: accepted, 2026-11-20
+Status: accepted, 2026-11-20. Partly superseded by [0045](0045-release-tags-are-cut-by-the-release-bot.md): from v0.16.1 the release tag is cut by the release bot, annotated and unsigned; the hand-made, signed tags stay as the break-glass way.
 
 ## Context
 
@@ -11,7 +11,7 @@ A consumer that cannot embed a driver (another language, or a process of its own
 - Libraries are released as Go modules and Rust crates under the one repository version ([0005](0005-one-version-for-the-repository.md)).
 - atoom also releases **the driver binaries**, under the same version. For each driver, in every shape it can run in ([0010](0010-distribution-per-driver-and-lambda.md)): tarballs for linux/amd64 and linux/arm64 (darwin for the pure Go drivers), `.deb` and `.rpm` packages, and OCI images as multi-architecture manifests.
 - **The practice is sluis v2's:**
-  - the maintainer makes and signs the release tag by hand; a tag ruleset lets only the owner create `v*` and `*/v*` and nobody update or delete one;
+  - the maintainer makes and signs the release tag by hand; a tag ruleset lets only the owner create `v*` and `*/v*` and nobody update or delete one (changed by [0045](0045-release-tags-are-cut-by-the-release-bot.md): the release bot cuts an annotated, unsigned tag);
   - a candidate workflow builds everything once with no write permission; the release workflow builds nothing and only promotes the candidate's bytes by digest after a gate (the tag is on `master`, CI is green, the candidate is green);
   - checksums, an SPDX SBOM for every tarball and image, a draft release until every check passes, immutable releases, and images that are public and pulled by digest with no credential.
 - **Provenance attestations are included:** a GitHub keyless attestation of `SHA256SUMS`, and a BuildKit provenance attestation in every image index. Signing of the artifacts themselves waits until sluis turns it on.

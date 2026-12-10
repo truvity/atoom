@@ -10,7 +10,7 @@
     "repository, and the pinned runtimes of versions.yaml.",
     "Merge shape: rebase merges only, and `check` is the one required status check with no required review, so",
     "GitHub's own auto-merge finishes a green non-major PR. Nothing a dependency PR merges releases anything: a",
-    "release starts only from a change of the first heading of CHANGELOG.md and a tag made by hand (docs/release.md)."
+    "release starts only from a release pull request that changes the first heading of CHANGELOG.md, and the tag is cut by the release bot when it merges (docs/release.md)."
   ],
   "osvVulnerabilityAlerts": true,
   "automerge": true,

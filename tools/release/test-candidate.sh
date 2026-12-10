@@ -36,6 +36,18 @@ expect "going back to Unreleased is no candidate" "run=false reason=the head of 
 f=$(heading "## 0.3.0-rc.1" 6)
 expect "a pre-release version is no candidate" "run=false reason=the head of CHANGELOG.md is '## 0.3.0-rc.1': '0.3.0-rc.1' is not a release version (X.Y.Z) " "$(scope "$e" "$f")"
 
+# The heading with the `v` (decision 0045), with and without a date, and the old one without it, are the same version; the bot's em dash too.
+g2=$(heading "## v0.4.0 - 2026-12-11" 7)
+expect "a v heading is a candidate" "run=true version=0.4.0 " "$(scope "$f" "$g2")"
+h2=$(heading "## v0.4.0" 8)
+expect "a v heading without a date is a candidate" "run=true version=0.4.0 " "$(scope "$f" "$h2")"
+i2=$(heading "## v0.4.0 — 2026-12-11" 9)
+expect "a v heading with the bot's dash is a candidate" "run=true version=0.4.0 " "$(scope "$f" "$i2")"
+j2=$(heading "## v0.5.0-rc.1" 10)
+expect "a v pre-release is no candidate" "run=false reason=the head of CHANGELOG.md is '## v0.5.0-rc.1': '0.5.0-rc.1' is not a release version (X.Y.Z) " "$(scope "$g2" "$j2")"
+k2=$(heading "## vault" 11)
+expect "a word that starts with v is no candidate" "run=false reason=the head of CHANGELOG.md is '## vault': 'ault' is not a release version (X.Y.Z) " "$(scope "$g2" "$k2")"
+
 # publish.sh against a stand-in for gh: the order (draft, check, publish, immutability), the batches of the uploads and the one retry of a
 # batch that the secondary rate limit refused, and the refusals
 bin=$tmp/bin

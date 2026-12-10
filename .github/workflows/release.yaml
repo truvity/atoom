@@ -1,6 +1,8 @@
-# The release of atoom (decision 0007, docs/archive/extraction-plan.md "Release management" and "Library release flow"). It starts on the root tag vX.Y.Z only,
-# which the maintainer makes and signs by hand (`just release-tag X.Y.Z`); this workflow never makes a tag. The tags of the Go libraries
-# (key/vX.Y.Z, ...) have a slash and do not match the trigger: they are pushed first, the root tag alone last.
+# The release of atoom (decisions 0007 and 0045, docs/archive/extraction-plan.md "Release management" and "Library release flow"). It starts on the root
+# tag vX.Y.Z only, which the release bot cuts (the shared auto-release workflow, .github/workflows/auto-release.yaml: one annotated, unsigned tag on the
+# merge commit of the release pull request, decision 0045) or, as the break-glass way, the maintainer makes and signs by hand (`just release-tag X.Y.Z`).
+# This workflow never makes the root tag; it makes the tags of the Go libraries (key/vX.Y.Z, ...) once the gate has passed (`tag-modules`). Those have a
+# slash and do not match the trigger.
 #
 # History. The first run, on the tag v0.1.0 (2026-11-19), passed `gate` and `consume` and failed in `release`: its pre-publish check of
 # `GET /repos/{repo}/immutable-releases` answers 403 to the workflow's GITHUB_TOKEN (that endpoint needs the Administration permission,
@@ -8,23 +10,25 @@
 # `release` below). v0.1.0 itself was published by hand with the same commands the job runs (`gh release create --draft`, then
 # `gh release edit --draft=false --latest`).
 #
-# Four jobs. `gate` refuses a tag that is not a release tag, a commit that is not on master or whose CI run on master is not green, and a tag
-# set that is not the whole release (tools/release/verify-tags.sh), and finds the run of the candidate (candidate.yaml) that built and
-# smoked this commit (tools/release/candidate-run.sh). `consume` proves that the libraries can be consumed: `go get` of every Go module
-# through the public proxy and a smoke Rust crate against the git tag. `attest` makes a provenance attestation of the files of the candidate
-# (GitHub artifact attestations, keyless): it is the one job with an id-token, and it holds no other write permission. `release` has the only
-# write permission over contents and packages, builds nothing, and: holds every file to the evidence of the candidate and to the table of the
+# Five jobs. `gate` refuses a tag that is not a release tag, a commit that is not on master or whose CI run on master is not green, and finds the run
+# of the candidate (candidate.yaml) that built and smoked this commit (tools/release/candidate-run.sh). `tag-modules` makes the tag of every Go library
+# on the commit of the root tag, annotated and unsigned, and pushes them together, with an installation token of the release App (the only identity that
+# the tag rulesets let create them; see the job), and then checks that the set is whole (tools/release/verify-tags.sh). `consume` proves that the
+# libraries can be consumed: `go get` of every Go module through the public proxy and a smoke Rust crate against the git tag. `attest` makes a provenance
+# attestation of the files of the candidate (GitHub artifact attestations, keyless): it is the one job with an id-token for that, and it holds no
+# other write permission. `release` has the only write permission over contents and packages, builds nothing, and: holds every file to the evidence of the candidate and to the table of the
 # drivers (tools/release/check-dist.sh, evidence.sh verify), pushes the images (the executables of the tarballs, byte for byte, in a base
 # image; tools/release/images.sh), checks that every image can be pulled with no credential, makes the SBOMs of the images, publishes the
 # GitHub release as a draft first with every asset, makes it public only when its checks pass, and then checks that the published release is
 # immutable (tools/release/publish.sh; fails the job if it is not).
 #
-# Nothing is signed (the tag is signed by the maintainer by hand; artifact signing waits, as in sluis). What carries trust: the SHA256SUMS and
-# a .sha256 beside every tarball and package, an SPDX SBOM beside every tarball and for every image, the GitHub attestation of the files, the
-# BuildKit provenance of every image, and release-images.txt with the digest of every image.
+# Nothing is signed (the tags are annotated and unsigned, decision 0045; artifact signing waits, as in sluis). What carries trust: the tag rulesets, which let
+# only the release App, and the maintainers in the break-glass case, create a tag and let nobody update or delete one; the GitHub attestation of the files; the
+# SHA256SUMS and a .sha256 beside every tarball and package, an SPDX SBOM beside every tarball and for every image, the BuildKit provenance of every image,
+# and release-images.txt with the digest of every image.
 #
-# Prerequisites that the maintainer sets once (plan R9, docs/release.md): a tag ruleset on `v*` and `*/v*` that lets only the owner create a
-# tag and nobody update or delete one, immutable releases, and, for the images, that the organisation lets a workflow publish public
+# Prerequisites that the maintainer sets once (plan R9, docs/release.md): a tag ruleset on `v*` and `*/v*` that lets only the release App and the
+# owners create a tag and nobody update or delete one, immutable releases, and, for the images, that the organisation lets a workflow publish public
 # packages (the release checks that every image can be pulled with no credential, and fails if one cannot). The gate is in this file and
 # GitHub runs the file of the tagged commit, so only that ruleset stops a tag on a branch whose copy of the workflow has no gate.
 name: Release
@@ -43,7 +47,7 @@ concurrency:
 
 jobs:
   gate:
-    name: gate (a release tag, on master, green, the whole set, a candidate)
+    name: gate (a release tag, on master, green, a candidate)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -71,11 +75,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/release/gate.sh "$GITHUB_SHA"
-      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
-      - name: The tag set
-        env:
-          TAG: ${{ github.ref_name }}
-        run: devbox run -- tools/release/verify-tags.sh "$TAG"
       # The run of candidate.yaml, from a push to master, that built and smoked this commit: green, and still holding its artifacts. What they
       # hold is checked by the jobs that use them, by digest; this only finds the run.
       - name: The candidate
@@ -87,9 +86,63 @@ jobs:
           run=$(tools/release/candidate-run.sh "$GITHUB_SHA")
           echo "run=$run" >>"$GITHUB_OUTPUT"
 
+  # The tags of the Go libraries, on the commit of the root tag, once the gate has passed. The bot cuts the root tag alone (the shared workflow knows no
+  # modules), and `go get github.com/truvity/atoom/store/dynamodb@vX.Y.Z` finds a module by a tag that carries its directory. The libraries are found, not
+  # listed: tools/release/tag-modules.sh takes them from the same source as `just release-tag` and verify-tags.sh (tools/release/common.sh), refuses a
+  # tree that is not the prepared release, keeps a tag that is already there on this commit and refuses one on another, makes the missing tags annotated
+  # and unsigned, and pushes them together (all or none), so the job can be run again.
+  #
+  # The tags are pushed with an installation token of the catalogue App (truvity-ci-automation), not GITHUB_TOKEN: the tag rulesets (`v*` and `*/v*`) name
+  # that App as a bypass actor and cannot name GitHub Actions, so the App is the one identity that this job can create them as. The job's OIDC token is
+  # exchanged at the issuer for it: no key, no secret in the repository. The issuer must grant this workflow file a token of the App for this repository
+  # (contents: write, which covers tags), and the repository must see the variable ACCESS_ROSTER_ISSUER; without it the job fails, loudly, rather than push
+  # with a token that a ruleset refuses. The break-glass way makes all the tags by hand with `just release-tag` and pushes them (the library tags first, then
+  # the root tag); this job then finds every tag there and has nothing to do.
+  tag-modules:
+    name: tag-modules (a tag for every Go library, on the commit of the root tag)
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The App's token holds the write permission; the job's own token only reads.
+    permissions:
+      contents: read
+      id-token: write # the token exchange
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit the tag names, and every tag (the script compares the tags that exist with this commit).
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # The token is passed to one push by the script, and no credential is left in .git/config.
+          persist-credentials: false
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
+      - name: The token of the release App
+        id: app
+        uses: truvity/ci-actions/token-exchange@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
+        with:
+          issuer: ${{ vars.ACCESS_ROSTER_ISSUER }}
+          github-app: truvity-ci-automation
+          repositories: ${{ github.event.repository.name }}
+          permissions: contents:write
+      - name: The module tags
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.github-token }}
+          GIT_COMMITTER_NAME: truvity-ci-automation[bot]
+          GIT_COMMITTER_EMAIL: truvity-ci-automation[bot]@users.noreply.github.com
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "tag-modules: refused: no token of the release App (is vars.ACCESS_ROSTER_ISSUER set for this repository, and does the issuer grant this workflow?)" >&2; exit 1; }
+          devbox run -- tools/release/tag-modules.sh "$TAG"
+      # The set is whole: the root tag names this commit, the tree is the prepared release, and every library has its tag on the same commit.
+      - name: The tag set
+        env:
+          TAG: ${{ github.ref_name }}
+        run: devbox run -- tools/release/verify-tags.sh "$TAG"
+
   consume:
     name: consume (go get through the proxy, a Rust crate against the tag)
-    needs: gate
+    needs: [gate, tag-modules]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -200,10 +253,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version=${TAG#v}
-          # The changelog section of this version, up to the next section.
-          awk -v h="## $version " 'index($0, h) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md >notes.md
-          [ -s notes.md ] || { echo "release: refused: CHANGELOG.md has no section for $version" >&2; exit 1; }
+          # The changelog section of this version (`## vX.Y.Z - <date>`; `## X.Y.Z - <date>` before 0.16.2), up to the next section.
+          tools/release/notes.sh "${TAG#v}" >notes.md
       - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - name: Log in to ghcr.io
         env:

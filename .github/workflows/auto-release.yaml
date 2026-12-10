@@ -1,0 +1,68 @@
+# The release bot (decision 0045). A person declares a release by merging the pull request that `just release-prepare X.Y.Z` makes, titled
+# `chore: release vX.Y.Z`: it writes the first heading of CHANGELOG.md as `## vX.Y.Z - <date>`, sets the Cargo version and the sibling requires of
+# the Go libraries. When that merges, the shared workflow (truvity/ci-workflows, which calls the ci-actions auto-release action) waits for the checks
+# of the merge commit, the candidate (candidate.yaml) among them, and cuts exactly that tag, one annotated and unsigned `vX.Y.Z`, on that commit.
+# The tag starts release.yaml, which makes the tags of the Go libraries and the rest of the release. There is no hand-pushed tag.
+#
+# ONLY A DECLARED RELEASE. The shared workflow can also cut the next patch by itself (weekly, or at once for a `fix:` merge); atoom does not take that
+# lane, because a tag that no release pull request prepared has no candidate and a tree whose version is the previous one, and release.yaml would
+# refuse it with the version number already spent. So: no schedule and no manual run; the push trigger is limited to changes of CHANGELOG.md; and the
+# `scope` job asks the question that candidate.yaml asks (tools/release/candidate-scope.sh: did the push change the first heading to an untagged
+# release version?) and calls the bot only when the answer is yes. A run that waited out its time (slow checks) is run again from the Actions page
+# ("Re-run jobs"): it cuts the same tag, and cuts nothing if the tag is there.
+#
+# THE SHARED WORKFLOW'S RULES. It cuts a version that is the next patch, minor or major of the newest tag, never one that skips; it refuses a first
+# release (a human cuts v0.1.0); it makes no tag for a module (release.yaml does); it needs the `v` in the heading, which is why `release-prepare`
+# writes it. It waits for the checks of the commit for `changelog-wait-minutes` (the candidate takes about 20 minutes, CI the same).
+#
+# DOUBLY GUARDED, off until the estate arms it: the issuer must be configured for the organisation AND vars.AUTO_RELEASE must be "true". The `v*` tag
+# ruleset must carry the tagging App's bypass or the push is rejected (it does; so does the `*/v*` one for the module tags).
+#
+# NO APP KEY HERE. The job exchanges its own GitHub identity token at the access-roster issuer for an installation token of the catalogue App,
+# narrowed to this repository. `id-token: write` below is what the exchange needs; the shared workflow can only narrow what is granted here.
+name: Auto Release
+
+on:
+  push:
+    branches: [master]
+    paths: [CHANGELOG.md]
+
+permissions:
+  contents: read
+  id-token: write # the token exchange, in the shared workflow's job
+
+jobs:
+  # Is this push a declared release? The same check that starts the candidate.
+  scope:
+    if: vars.AUTO_RELEASE == 'true' && vars.ACCESS_ROSTER_ISSUER != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+      version: ${{ steps.scope.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tags (a release's version has no tag) and the history (what a push changes).
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Is the first heading of CHANGELOG.md an untagged release version now
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          tools/release/candidate-scope.sh "$BEFORE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  tag:
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    uses: truvity/ci-workflows/.github/workflows/auto-release.yaml@548b059471cd0c6d34bd7387782a7d4de7e7411d # v7.6.0
+    with:
+      token-source: access-roster
+      access-roster-issuer: ${{ vars.ACCESS_ROSTER_ISSUER }}
+      github-app: truvity-ci-automation
+      # CI and the candidate take about 20 minutes each, and run together; the shared job's own limit is 45.
+      changelog-wait-minutes: "35"
