@@ -242,8 +242,8 @@ func TestCapabilitiesDeclareNoChangeLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Msg.GetCounterIdempotentKeys() != 128 {
-		t.Fatalf("counter_idempotent_keys %d, want 128", res.Msg.GetCounterIdempotentKeys())
+	if res.Msg.GetCounterIdempotentKeys() != 16 {
+		t.Fatalf("counter_idempotent_keys %d, want 16", res.Msg.GetCounterIdempotentKeys())
 	}
 	if res.Msg.GetStore() != "dynamodb" || res.Msg.GetTailLog() || res.Msg.GetDurability() != storev1alpha1.Durability_DURABILITY_STRICT ||
 		!res.Msg.GetCounter() || !res.Msg.GetCounterIdempotent() {
