@@ -5,18 +5,55 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## 0.16.1 - 2026-12-10
+## v0.16.1 - 2026-12-11
 
 One version for the whole repository: every library is tagged 0.16.1, changed or not.
 
 Libraries that changed since v0.16.0:
-- no library changed (the release re-tags every library at the new version)
+- `blob`
+- `blob/s3`
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `common`
+- `destination`
+- `driver`
+- `index`
+- `key`
+- `key/awskms`
+- `key/conformance`
+- `key/pinrelease`
+- `key/pivattest`
+- `key/slotplan`
+- `key/software`
+- `key/usbccid`
+- `key/yubikey`
+- `key/yubikeypiv`
+- `policy`
+- `signed`
+- `socket`
+- `source`
+- `source/appconfig`
+- `source/file`
+- `source/ssm`
+- `store`
+- `store/dynamodb`
+- `store/postgres`
+- `transport`
+- `transport/nats`
+- `transport/sqs`
 
-0.16.1 carries the same code as 0.16.0 plus the repair of the release step below, so that the release exists: the assets are uploaded in batches, and a batch that GitHub refuses with its secondary rate limit is tried once more. v0.16.0 has no GitHub release, because its release step hit that limit twice; its tags, Go modules and images are published and are not touched.
+0.16.1 repairs the release step of 0.16.0 (below), moves the Go toolchain to go1.27.5 for two standard-library advisories, takes the routine dependency updates, and is the first release that the release bot cuts. v0.16.0 has no GitHub release, because its release step hit GitHub's secondary rate limit twice; its tags, Go modules and images are published and are not touched.
 
 ### Fixed
 
-- **The release uploads its assets in batches, and a batch refused by the secondary rate limit is tried once more** (`tools/release/publish.sh`). v0.16.0's release run (2026-12-10) made the draft with about 400 assets in one `gh release create` and GitHub answered HTTP 403 "You have exceeded a secondary rate limit" part way through, twice, which left a half-filled draft and no GitHub release (the tags, Go modules and images of v0.16.0 are published). The draft is now made with the notes only; the assets follow with `gh release upload` in batches of 40 (`RELEASE_UPLOAD_BATCH`) with 45 seconds between them (`RELEASE_UPLOAD_PAUSE`); a batch that gets the secondary rate limit waits 120 seconds (`RELEASE_UPLOAD_RETRY_WAIT`) and is uploaded once more with `--clobber`; a second failure or any other error fails the step. The checks of the draft, the exact asset set, the publication and the immutability are unchanged. [`docs/release.md`](docs/release.md) gains "When the release step fails" (delete the half-filled draft by id, run the job again). No library changes.
+- **The release uploads its assets in batches, and a batch refused by the secondary rate limit is tried once more** (`tools/release/publish.sh`). v0.16.0's release run (2026-12-10) made the draft with about 400 assets in one `gh release create` and GitHub answered HTTP 403 "You have exceeded a secondary rate limit" part way through, twice, which left a half-filled draft and no GitHub release (the tags, Go modules and images of v0.16.0 are published). The draft is now made with the notes only; the assets follow with `gh release upload` in batches of 40 (`RELEASE_UPLOAD_BATCH`) with 45 seconds between them (`RELEASE_UPLOAD_PAUSE`); a batch that gets the secondary rate limit waits 120 seconds (`RELEASE_UPLOAD_RETRY_WAIT`) and is uploaded once more with `--clobber`; a second failure or any other error fails the step. The checks of the draft, the exact asset set, the publication and the immutability are unchanged. [`docs/release.md`](docs/release.md) gains "When the release step fails" (delete the half-filled draft by id, run the job again).
+- **The Go toolchain is go1.27.5, which fixes two standard-library advisories**: GO-2026-7052 (`encoding/json`) and GO-2026-7038 (`net/http`, HTTP/2). The `toolchain` directive of every Go library, `go.work`, `versions.yaml` and the checksums of the release toolchain (`tools/release/go-toolchain.sha256`) all say go1.27.5, so the advisory check scans the fixed standard library.
+
+### Changed
+
+- **Releases are cut by the release bot** (decision 0045). When the release pull request (`chore: release vX.Y.Z`) merges, the bot tags the merge commit with one annotated, unsigned `vX.Y.Z` after the checks of that commit are green, and the release workflow's new `tag-modules` job tags every Go library at the same version. The heading of a release in this file is now `## vX.Y.Z - <date>`, which the bot reads; `just release-prepare` writes it and the scripts that read a heading still accept the old form. `just release-tag` stays as the break-glass way, and the release rehearsal now covers the module tags.
+- **Dependencies are updated**: the non-major updates of the Rust lock file (two crates take a patch release) and the toolchain directive above.
 
 ## 0.16.0 - 2026-12-10
 
