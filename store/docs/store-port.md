@@ -71,7 +71,7 @@ A Go host that binds a store driver by name has the start hold it to these answe
 - **An add writes no change-log row.** A watcher does not see a counter change; a reader reads the counter when it needs it.
 - **Durability is the driver's**: an acknowledged add survives what an acknowledged put survives (`durability`). The kit's `durability_before_crash` and `durability_after_restart` hold a driver's crash test to its counter too.
 
-The exact shape was chosen in the pull request of the port call, to be settled against sluis's first caller of the limit check (record 0028, Q7 A).
+The exact shape was chosen in the pull request of the port call, to be settled against sluis's first caller of the limit check (record 0028).
 
 ### The idempotency key
 

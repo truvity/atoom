@@ -2,7 +2,7 @@
 
 ## Question
 
-The driver now connects to one reader only, the one the operator names (`--reader`, `Options.Reader`; decision D12 C, 2026-11-19). The operator knows the card's serial, not the reader's name. Is there a way to get from a reader name to the serial that reads nothing from the card, so that the driver, or a helper such as `yubikeypiv readers`, could print the pairs?
+The driver now connects to one reader only, the one the operator names (`--reader`, `Options.Reader`; decision of 2026-11-19). The operator knows the card's serial, not the reader's name. Is there a way to get from a reader name to the serial that reads nothing from the card, so that the driver, or a helper such as `yubikeypiv readers`, could print the pairs?
 
 ## When and how
 
@@ -22,7 +22,7 @@ Written on 2026-11-19 from public documentation and source only: pcsc-lite's `re
 | **USB `bcdDevice`** | No | It reports the firmware version, not a serial (not confirmed against a key here). Every key with the same firmware has the same value. | Cannot map. |
 | **`SCARD_ATTR_VENDOR_IFD_SERIAL_NO`** (`SCardGetAttrib`) | Yes: it needs a handle from `SCardConnect`, with `SCARD_SHARE_DIRECT` for a connection to the reader without the card | It is the **reader's** USB serial (the CCID driver reads the USB string descriptor), so it is the same `iSerialNumber` as above, with the same limit. | Not allowed here (a connection), and no better than sysfs. |
 | **`SCARD_ATTR_CHANNEL_ID`** (`SCardGetAttrib`) | Yes, as above | For a USB reader the value is `0x0020CCCC`, with the bus number in the high byte of `CCCC` and the USB device address in the low byte (CCID `SCARDGETATTRIB` notes, and Rousseau's blog post of 2020-04). That maps a reader name to a place in `lsusb`, and not to a serial. The device address changes on every plug-in. Rousseau notes that it gives no physical port. | Not allowed here (a connection). Even with it, `lsusb` gives the serial only when `iSerialNumber` is on. |
-| **The PIV applet** (`piv.Open`, then `Serial()`) | Yes: it selects the PIV applet | The serial, always. | This is what the old driver did to every reader. It is what D12 C removes for readers other than the named one. |
+| **The PIV applet** (`piv.Open`, then `Serial()`) | Yes: it selects the PIV applet | The serial, always. | This is what the old driver did to every reader. It is what that decision removes for readers other than the named one. |
 
 ## Decision
 

@@ -92,7 +92,7 @@ A refusal carries the `atoom.common.v1alpha1.Refusal` detail with its reason and
 
 ## The thin main
 
-`block-state` (record 0028, Q2 A) serves the block on a UNIX socket, over store and source drivers on sockets, for a host that is not Rust: a Go host such as audit, or session. It is released like a driver, as `atoom-block-state` ([packages](../../../docs/packages.md)), and takes as files what a Rust host gives in code.
+`block-state` (record 0028) serves the block on a UNIX socket, over store and source drivers on sockets, for a host that is not Rust: a Go host such as audit, or session. It is released like a driver, as `atoom-block-state` ([packages](../../../docs/packages.md)), and takes as files what a Rust host gives in code.
 
 ```text
 block-state serve --socket P --scope NAME --declaration FILE [--declaration FILE]... --rules FILE

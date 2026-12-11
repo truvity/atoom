@@ -1,6 +1,6 @@
 # 0038. How a driver runs as a Lambda extension: an extension mode in the thin main, one file in the zip, arm64 only
 
-Status: accepted, 2026-12-03 (owner decision Q61 B; step B9 of the [plan](../plan.md)). Partly supersedes [0010](0010-distribution-per-driver-and-lambda.md): its "a Lambda extension zip, for amd64 and arm64", now arm64 only, and its consequence "tested on real Lambda", now a later step of its own.
+Status: accepted, 2026-12-03 (owner decision; step B9 of the [plan](../plan.md)). Partly supersedes [0010](0010-distribution-per-driver-and-lambda.md): its "a Lambda extension zip, for amd64 and arm64", now arm64 only, and its consequence "tested on real Lambda", now a later step of its own.
 
 ## Context
 
@@ -8,7 +8,7 @@ Status: accepted, 2026-12-03 (owner decision Q61 B; step B9 of the [plan](../pla
 
 Lambda unpacks a layer into `/opt` and starts every file of `/opt/extensions` with **no argument**; the address of the Extensions API is in `AWS_LAMBDA_RUNTIME_API`. Each extension must register (`POST /2020-01-01/extension/register`, with `Lambda-Extension-Name` set to its file name), and the init of the environment ends only when each registered extension asks for its next event; a `SHUTDOWN` comes as that event, with two seconds before SIGKILL. Every thin main took its settings from flags alone and spoke no Extensions API: started bare, it printed its usage and exited, and the function's init failed. A zip of the executable alone could not work.
 
-The group's artifact rules say how a Lambda artifact is shaped: the shape is called `lambda-extension`; built by goreleaser or as plain zips with no wrapping directory and no other file; an extension zip holds only `extensions/<name>`; functions are arm64 only; the zips are reproducible, the file times from the commit; the asset is `<project>-<component>_<version>_linux_<arch>.zip`; and the zip is covered by the release's sums, SBOM and provenance like every other file. Those rules and record [0021](0021-drivers-know-no-deployment-shapes.md) (drivers know no deployment shapes) pulled two ways: a launcher beside the driver keeps the thin mains as they are but puts a second file in the zip; a mode in the thin main keeps the zip to one file. The owner chose the second (Q61 B).
+The group's artifact rules say how a Lambda artifact is shaped: the shape is called `lambda-extension`; built by goreleaser or as plain zips with no wrapping directory and no other file; an extension zip holds only `extensions/<name>`; functions are arm64 only; the zips are reproducible, the file times from the commit; the asset is `<project>-<component>_<version>_linux_<arch>.zip`; and the zip is covered by the release's sums, SBOM and provenance like every other file. Those rules and record [0021](0021-drivers-know-no-deployment-shapes.md) (drivers know no deployment shapes) pulled two ways: a launcher beside the driver keeps the thin mains as they are but puts a second file in the zip; a mode in the thin main keeps the zip to one file. The owner chose the second.
 
 ## Decision
 

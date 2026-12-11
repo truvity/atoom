@@ -1,13 +1,13 @@
 # 0032. Signed config and secrets in the state block: a shared verifier, items typed by a Protobuf message, and secret names derived from the kind and the id
 
-Status: accepted, 2026-12-02 (the owner's answers: Q52 settled, Q53 A as amended the same day ("store it as JSON, parse and validate as proto"), Q54 settled; step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its Q4 A (a JSON Schema per config kind, applied to each item) and the declaration's `schema` field in "The registry of kinds"; its line "verification through `policy`" in "What moves", where the verifier is now the shared library `signed`; and it settles what 0028 left open for the third slice (the served form of a config item, where a secret's name comes from). The rest of 0028, and [0031](0031-an-allow-to-the-callers-own-ids.md)'s rule for `GetSignedConfig`, stand.
+Status: accepted, 2026-12-02 (the owner's answers, the one on the form of a config item as amended the same day ("store it as JSON, parse and validate as proto"); step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its decision of a JSON Schema per config kind, applied to each item) and the declaration's `schema` field in "The registry of kinds"; its line "verification through `policy`" in "What moves", where the verifier is now the shared library `signed`; and it settles what 0028 left open for the third slice (the served form of a config item, where a secret's name comes from). The rest of 0028, and [0031](0031-an-allow-to-the-callers-own-ids.md)'s rule for `GetSignedConfig`, stand.
 
 ## Context
 
 Record 0028 gives the state block its third slice: signed config (the loader over the source port, the strict profile, the snapshot all or nothing, the `seq` rule, the reload, the offline check, `GetSignedConfig`) and the secret source. Three points were open when the slice came to be built:
 
 - **Where the verifier lives.** 0028 says the block verifies "through `policy`". `policy` links Cedar (`cedar-policy`, `cedar-go`), and the dependency rules forbid any library of the repository to require it (record 0019: a consumer links it). The verifier itself (`policy::verify`, `policy.VerifyDocument`, the strict JSON reader) uses no Cedar.
-- **What `Get`, `List` and `Watch` return for a config item**, and how an item is checked. 0028 Q4 A put a JSON Schema in the declaration. sluis's documents are strict YAML today, and its actors read config items as their Protobuf messages.
+- **What `Get`, `List` and `Watch` return for a config item**, and how an item is checked. 0028 put a JSON Schema in the declaration. sluis's documents are strict YAML today, and its actors read config items as their Protobuf messages.
 - **Where a secret is read from.** sluis maps a secret's kind and id to a source name in its own code; 0028 says only "the secret source, served to the readers the host's rules allow".
 
 ## Decision
@@ -62,7 +62,7 @@ The kit gains eleven cases of the slice, over a source the kit serves itself and
 
 - **The block requires `policy`.** It would link Cedar into every host of the block, and the rule that no library requires a library around an engine would need an exception.
 - **A copy of the verifier in the block.** Two verifiers drift; the vectors would have to run three times.
-- **A JSON Schema per kind (0028 Q4 A).** It was superseded by the owner on 2026-12-02: the actors read items as their messages, and one descriptor gives the parse, the validation and the bytes.
+- **A JSON Schema per kind (0028).** It was superseded by the owner on 2026-12-02: the actors read items as their messages, and one descriptor gives the parse, the validation and the bytes.
 - **A host hook that decodes items (`DecodeItem`).** Planned before the owner's amendment; the descriptor makes it unnecessary.
 - **Validation in the host's hook only, or a subset of rules in the block.** The narrowest fallback if `prost-protovalidate` fails: the block would refuse at the start a descriptor that carries a rule outside a declared subset, or one with any rule unless the host's `ConfigSet` hook says it validates them. Not needed while the implementation compiles and passes the rules the kit uses.
 - **A free source path for each secret in config, or a naming hook.** A name typed by hand is a name that drifts; derived names do not.

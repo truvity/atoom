@@ -1,6 +1,6 @@
 # 0035. The `export` block: the mechanics of sluis's exporter, over the state block and the destination port, with the documents built by the host
 
-Status: accepted, 2026-12-03 (owner decisions Q67 A, Q68 A, Q69 A, Q70 A, Q71 B, Q72 A: the recommended pick of each choice). Step B11 of the [plan](../plan.md): designed now, built when a second consumer is named (Q67 A). It adds one field to the state block's kind declaration ([0028](0028-the-state-block-and-its-registry-of-kinds.md) said a field joins "when the block itself needs it"), and supersedes nothing.
+Status: accepted, 2026-12-03 (owner decisions: the recommended pick of each of six choices). Step B11 of the [plan](../plan.md): designed now, built when a second consumer is named. It adds one field to the state block's kind declaration ([0028](0028-the-state-block-and-its-registry-of-kinds.md) said a field joins "when the block itself needs it"), and supersedes nothing.
 
 ## Context
 
@@ -37,38 +37,38 @@ What exporter@ holds, and whose it is:
 2. **What moves** is every row marked generic above: the follow and its cursor, the dispatcher and the workers, the read after the event, the four steps and their states, the budget and the retries, the hold when the kinds cannot be read, the event-driven removal as a mechanism, the reconcile with the removal of stale documents, and the manifest.
 3. **What stays in sluis:** which kinds are exportable, how a document is built from them (the key set), what a monotone removal means for a document, the credentials of each destination, the check against sluis's secret sources, `signer`'s rule on the reports, the edge and its purge credential, the audit facts, the figures, and the Lambda trigger.
 4. **The host builds the documents through a hook**, `Documents`: given the configured document (its name, the kinds it is built from, its address, content type and cache control) and a linearizable read of those kinds through the state block, it answers the bytes, or "cannot tell". An optional `Removal` hook takes the last good bytes and the event's item and answers the bytes with that item removed, or nothing. The block never parses a document.
-5. **The block's own kinds** are declared by the block, for the host to merge into the state block's registry: `ExportCursor` (temp, id `<destination>`), `ExportReport` (temp, id `<destination>/<document>`) and `ExportManifest` (durable, one item). Their messages move from `sluis.exporter.v2alpha1` to `atoom.export.v1alpha1` with sluis's words taken out (`signing_ring` and `key_revocation` become a map of kind to resume point; a report's `kids` becomes the host's opaque `facts`, Q4). `just check-vocabulary` extends to the block's proto.
+5. **The block's own kinds** are declared by the block, for the host to merge into the state block's registry: `ExportCursor` (temp, id `<destination>`), `ExportReport` (temp, id `<destination>/<document>`) and `ExportManifest` (durable, one item). Their messages move from `sluis.exporter.v2alpha1` to `atoom.export.v1alpha1` with sluis's words taken out (`signing_ring` and `key_revocation` become a map of kind to resume point; a report's `kids` becomes the host's opaque `facts`). `just check-vocabulary` extends to the block's proto.
 6. **Only a kind the registry marks exportable is followed and built from.** The block refuses at start a configured document whose kinds are not marked, and names the kind and the document.
 7. **The configured destinations are data the host passes:** each destination's name, its driver client, whether it has a public address, and its documents. Where they come from (a config kind of the state block, a file) is the host's.
 8. **Events.** The block reports the start, each write, purge, read back and report, each state change into and out of `unverified` and `purge-pending`, and every refusal, to an `Events` hook, as the state block does. The host turns them into its audit facts and alarms. A failure of the hook never fails a publication.
 9. **The figures are options with neutral defaults**: the budget of one publication (60 s), the reconcile period (24 h), the retry and backoff, the alarm's repeat, the report's time to live. A host passes its own; the block names no product figure as a rule ([0021](0021-drivers-know-no-deployment-shapes.md)).
 10. **The kit**, `blocks/export/conformance`, runs the block over the kit's `destination-memory` (which plays a public address and an edge) and the state block over `store/memory`, with its own declaration of test kinds and a `Documents` hook of its own. Its cases are exporter@'s tests made generic: a write is whole and skipped when unchanged; `published` only after an accepted purge and a matching read back, and never after a failed purge; `written` with no public address; `unverified` when a kind cannot be read, with the object left as it was; the removal by an event; the reconcile that writes what differs and removes only what the block wrote; the cursor resumed, and a point of another epoch or one the log no longer holds turned into a full reread; many events while busy are one round; a destination that hangs does not delay another; a document of an unmarked kind refused at start; the manifest at start.
-11. **Additive.** A new package, crate and module; the state block's declaration gains `exportable` (Q2); no contract breaks. sluis moves at its next pin, never the reverse: exporter@ becomes a thin host of the block, as store@ is of the state block.
+11. **Additive.** A new package, crate and module; the state block's declaration gains `exportable`; no contract breaks. sluis moves at its next pin, never the reverse: exporter@ becomes a thin host of the block, as store@ is of the state block.
 
 ## The owner's choices
 
-The owner took the recommended pick of each choice (2026-12-03). The record's Q1 to Q6 are the owner's Q67 to Q72.
+The owner took the recommended pick of each choice (2026-12-03). The record's questions 1 to 6 are the owner's decisions.
 
-- **Q1 (Q67). When the block is built: A, designed now, built when a second consumer is named**, as [0008](0008-blocks.md) says. exporter@ keeps the mechanics until then. The sign-in service of the group is the likely second consumer if it publishes its key set; the build then starts from this record.
-- **Q2 (Q68). Where "exportable" lives: A, a field `exportable` on the state block's kind declaration**, read by the export block. What may leave is a property of the kind, decided in review, the same on every host.
-- **Q3 (Q69). Who builds a document: A, the host, through the `Documents` hook** (rule 4). The block parses nothing; a shared JWKS helper can come later as a library, outside the block.
-- **Q4 (Q70). What a report carries beyond the state: A, opaque facts the hook gives with the document**, stored by the block (sluis puts its kids there).
-- **Q5 (Q71). A service on the wire: B, a library only for the first slice.** A small `ExportService` (`Status`, `Reconcile`) comes when a second host asks.
-- **Q6 (Q72). A thin main: A, later, with the second consumer if it is not Rust**, released as `atoom-block-export` like `atoom-block-token`.
+- **1. When the block is built: A, designed now, built when a second consumer is named**, as [0008](0008-blocks.md) says. exporter@ keeps the mechanics until then. The sign-in service of the group is the likely second consumer if it publishes its key set; the build then starts from this record.
+- **2. Where "exportable" lives: A, a field `exportable` on the state block's kind declaration**, read by the export block. What may leave is a property of the kind, decided in review, the same on every host.
+- **3. Who builds a document: A, the host, through the `Documents` hook** (rule 4). The block parses nothing; a shared JWKS helper can come later as a library, outside the block.
+- **4. What a report carries beyond the state: A, opaque facts the hook gives with the document**, stored by the block (sluis puts its kids there).
+- **5. A service on the wire: B, a library only for the first slice.** A small `ExportService` (`Status`, `Reconcile`) comes when a second host asks.
+- **6. A thin main: A, later, with the second consumer if it is not Rust**, released as `atoom-block-export` like `atoom-block-token`.
 
 ### The options not taken
 
-- **Q1 B, build now with sluis as the only host:** a block with one host, against 0008. **Q1 C, drop B11:** the mechanics would be rebuilt by the next product that publishes a document.
-- **Q2 B, the host's hook decides what is exportable:** the rule would become code in each host, and a mistake there exports a kind no one marked.
-- **Q3 B, the block ships a JWKS builder:** it would need a product's key message and its revocations, which is product knowledge.
-- **Q4 B, a fixed `kids` field:** a key word in a generic contract, which the vocabulary rule refuses.
-- **Q5 A, `ExportService` with `Status` and `Reconcile` from the first slice:** one more contract before a second host asks for it.
-- **Q6 B, a thin main in B11 from the start:** built before any Go host asks.
+- **Question 1, option B, build now with sluis as the only host:** a block with one host, against 0008. **Question 1, option C, drop B11:** the mechanics would be rebuilt by the next product that publishes a document.
+- **Question 2, option B, the host's hook decides what is exportable:** the rule would become code in each host, and a mistake there exports a kind no one marked.
+- **Question 3, option B, the block ships a JWKS builder:** it would need a product's key message and its revocations, which is product knowledge.
+- **Question 4, option B, a fixed `kids` field:** a key word in a generic contract, which the vocabulary rule refuses.
+- **Question 5, option A, `ExportService` with `Status` and `Reconcile` from the first slice:** one more contract before a second host asks for it.
+- **Question 6, option B, a thin main in B11 from the start:** built before any Go host asks.
 
 ## Consequences
 
 - exporter@ shrinks to its destinations, its `Documents` and `Removal` hooks (the key set), its credentials, its audit facts and its Lambda trigger. The mechanics and their tests live in one place.
-- The state block gains `exportable` (Q2 A), an additive field of `atoom.state.v1alpha1`.
+- The state block gains `exportable`, an additive field of `atoom.state.v1alpha1`.
 - A host on a store driver without a change log cannot host the block: it follows kinds through the state block's `Watch`. On DynamoDB that waits for the change log of [0036](0036-store-port-parity-with-sluis-v1.md), or the host relies on the reconcile alone.
 - sluis's ADR 0009 gains its "moved to" note when the block is built.
 
@@ -76,7 +76,7 @@ The owner took the recommended pick of each choice (2026-12-03). The record's Q1
 
 - The Lambda shape: a wake-up from a change stream and a scheduled reconcile (sluis ADR 0009 leaves it open until the first Lambda exporter).
 - A bucket driver of the destination port, the edge, and a `Capabilities` call on that port (its page leaves it to the first destination with an edge).
-- A JWKS helper library (Q3).
+- A JWKS helper library.
 
 ## Roads not taken
 

@@ -1,6 +1,6 @@
 # blob/s3
 
-The Amazon S3 driver of the [blob port](../docs/blob-port.md): the blob contract over one S3 bucket, under a key prefix. A Go host (a Lambda function, a service on Kubernetes) links it and mounts its handler in its own process, so that it keeps a log's objects in S3 with no sidecar (step B12, the owner's D112 A, [record 0025](../../docs/decisions/0025-generic-blob-transport-and-index.md)); the thin main serves it on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md).
+The Amazon S3 driver of the [blob port](../docs/blob-port.md): the blob contract over one S3 bucket, under a key prefix. A Go host (a Lambda function, a service on Kubernetes) links it and mounts its handler in its own process, so that it keeps a log's objects in S3 with no sidecar (step B12, the owner's decision, [record 0025](../../docs/decisions/0025-generic-blob-transport-and-index.md)); the thin main serves it on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md).
 
 | | |
 | --- | --- |

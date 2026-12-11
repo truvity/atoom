@@ -1,6 +1,6 @@
 # 0030. A kind of either scope: `SCOPE_EITHER`, for a kind of a tenant that is also written with none
 
-Status: accepted, 2026-11-30 (the owner's answer Q40 1A). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "its scope (`scope` or `tenant`)" in "The registry of kinds", which now has three values.
+Status: accepted, 2026-11-30 (the owner's answer). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "its scope (`scope` or `tenant`)" in "The registry of kinds", which now has three values.
 
 ## Context
 

@@ -337,13 +337,13 @@ From sluis `df108e5`.
 
 What stayed in sluis: the wrapper, the `Identify` that turns the peer into `<actor>@<boundary>`, and the audit actors and emitters that call the port.
 
-Added after the move, not from sluis: the case `a_redelivered_or_repeated_message_is_one_record` of the kit (D50 A; `a_redelivered_or_repeated_message_is_one_message` since record 0025, when `AuditMessage` became `Message`), and the Go drivers below.
+Added after the move, not from sluis: the case `a_redelivered_or_repeated_message_is_one_record` of the kit (`a_redelivered_or_repeated_message_is_one_message` since record 0025, when `AuditMessage` became `Message`), and the Go drivers below.
 
 ### transport/nats
 
 <a id="transport-nats"></a>
 
-New code written for atoom (step B9, [record 0023](decisions/0023-session-to-done-first.md), the owner's D65 A); nothing came from sluis.
+New code written for atoom (step B9, [record 0023](decisions/0023-session-to-done-first.md), the owner's decision); nothing came from sluis.
 
 | Here | From | Changed |
 | --- | --- | --- |
@@ -370,7 +370,7 @@ New code written for atoom (step B9, records [0022](decisions/0022-the-blocks-or
 
 <a id="blob-s3"></a>
 
-New code written for atoom (step B12, the owner's D112 A, [record 0025](decisions/0025-generic-blob-transport-and-index.md)); nothing came from sluis.
+New code written for atoom (step B12, the owner's decision, [record 0025](decisions/0025-generic-blob-transport-and-index.md)); nothing came from sluis.
 
 | Here | From | Changed |
 | --- | --- | --- |

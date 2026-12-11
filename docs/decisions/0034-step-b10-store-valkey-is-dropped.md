@@ -1,6 +1,6 @@
 # 0034. Step B10, `store/valkey`, is dropped: no consumer keeps its sessions in Valkey
 
-Status: accepted, 2026-12-03 (owner decision Q66 A). Partly supersedes [0012](0012-store-durability.md): the second of its new drivers, `store/valkey`, with its durability per deployment and its rule of one hash slot per session.
+Status: accepted, 2026-12-03. Partly supersedes [0012](0012-store-durability.md): the second of its new drivers, `store/valkey`, with its durability per deployment and its rule of one hash slot per session.
 
 ## Context
 
@@ -25,7 +25,7 @@ No consumer names Valkey now. A driver without a consumer is a driver that the k
 
 The owner took the recommended pick (2026-12-03).
 
-**Q1 (owner's Q66). What becomes of B10: A, drop B10 now** (rules 1 to 4). The plan and the pages name only what a consumer waits for, and no planned row suggests a driver nobody will build. A consumer that later wants Valkey starts with a record of its own.
+**The owner's decision. What becomes of B10: A, drop B10 now** (rules 1 to 4). The plan and the pages name only what a consumer waits for, and no planned row suggests a driver nobody will build. A consumer that later wants Valkey starts with a record of its own.
 
 ### The option not taken
 

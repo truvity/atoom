@@ -1,6 +1,6 @@
 # transport/sqs
 
-The Amazon SQS driver of the [transport port](../docs/transport-port.md): the transport contract over one SQS FIFO queue. A Lambda function (or any Go host) links it and mounts its handler in its own process, so that a function on Lambda emits with no spool sidecar ([record 0022](../../docs/decisions/0022-the-blocks-order-after-0-7-0.md), D44 A; [record 0023](../../docs/decisions/0023-session-to-done-first.md), session's step 5); the thin main serves both sides on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md), the redelivery and duplicate case included (D50 A).
+The Amazon SQS driver of the [transport port](../docs/transport-port.md): the transport contract over one SQS FIFO queue. A Lambda function (or any Go host) links it and mounts its handler in its own process, so that a function on Lambda emits with no spool sidecar ([record 0022](../../docs/decisions/0022-the-blocks-order-after-0-7-0.md); [record 0023](../../docs/decisions/0023-session-to-done-first.md), session's step 5); the thin main serves both sides on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md), the redelivery and duplicate case included.
 
 | | |
 | --- | --- |
