@@ -59,14 +59,14 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 
 ## Renumbered in the clean rewrite of 2026-11-21
 
-No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numbers. Two records are new: 0014 and 0015. They collect what the plan said in prose about what atoom proves (D4) and about versioning and consumption (section 8).
+No record was renumbered, merged, split or dropped: 0001 to 0013 keep their numbers. Two records are new: 0014 and 0015. They collect what the plan said in prose about what atoom proves and about versioning and consumption (section 8).
 
 | Old | New | Note |
 | --- | --- | --- |
 | 0001 to 0013 | 0001 to 0013 | same subjects; amendments folded in; the block `keyring` is `seal` |
-| in the plan, D4 | 0014 | new record |
+| in the plan, what atoom proves | 0014 | new record |
 | in the plan, section 8 | 0015 | new record |
 
 ## Archive
 
-[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017 and (its Valkey item) by 0034, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031, 0028 (its JSON Schema, Q4 A, and the verifier through `policy`) by 0032, 0028 (a counter kind over a driver without `Add`) by 0041, 0026 (its working name `key/pivusb` and the place and name of the card administration service) by 0033, 0010 (the architectures of the Lambda zip and its test on real Lambda) by 0038 and 0007 (the signed tag made by hand, and the ruleset that lets only the owner create it) by 0045; each stays in place with a note in its status.
+[archive/](archive/) is empty: no record is superseded as a whole yet. 0012 is partly superseded by 0017 and (its Valkey item) by 0034, 0008 by 0020, 0022 (its order) by 0023, 0028 (its two scopes) by 0030, 0028 (the rules hook's answer) by 0031, 0028 (its JSON Schema and the verifier through `policy`) by 0032, 0028 (a counter kind over a driver without `Add`) by 0041, 0026 (its working name `key/pivusb` and the place and name of the card administration service) by 0033, 0010 (the architectures of the Lambda zip and its test on real Lambda) by 0038 and 0007 (the signed tag made by hand, and the ruleset that lets only the owner create it) by 0045; each stays in place with a note in its status.

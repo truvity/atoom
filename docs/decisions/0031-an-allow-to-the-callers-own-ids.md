@@ -1,6 +1,6 @@
 # 0031. An allow to the caller's own ids: the rules hook narrows a call per caller, kind and verb
 
-Status: accepted, 2026-12-01 (the owner's answer Q43 A; step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "It answers allow, or a refusal with a rule name" in "Hooks", where an allow now says whether it is to the caller's own ids only.
+Status: accepted, 2026-12-01 (the owner's answer; step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "It answers allow, or a refusal with a rule name" in "Hooks", where an allow now says whether it is to the caller's own ids only.
 
 ## Context
 
@@ -25,7 +25,7 @@ sluis does not decide it per kind. Its rule is of a caller, a kind and a verb (`
 ## Consequences
 
 - sluis's rules hook answers `OwnIds` where `store_self_scoped_for` is true, and need not declare `Tunables`, `LogSettings` and its other such kinds self-scoped.
-- The thin main's rules file (record 0028, Q2) can say "own ids" on a line of a caller, a kind and verbs, when it is built.
+- The thin main's rules file (record 0028) can say "own ids" on a line of a caller, a kind and verbs, when it is built.
 - A host that answered `Ok(())` changes one word at its next pin.
 
 ## Roads not taken

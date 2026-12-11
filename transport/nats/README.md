@@ -1,6 +1,6 @@
 # transport/nats
 
-The NATS JetStream driver of the [transport port](../docs/transport-port.md): the transport contract over one JetStream stream (the log) and one durable consumer. A Go host links it and mounts its handler in its own process, so that its messages reach the consumer with no sidecar ([record 0023](../../docs/decisions/0023-session-to-done-first.md), the owner's D65 A); the thin main serves both sides on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md), the redelivery and duplicate case included.
+The NATS JetStream driver of the [transport port](../docs/transport-port.md): the transport contract over one JetStream stream (the log) and one durable consumer. A Go host links it and mounts its handler in its own process, so that its messages reach the consumer with no sidecar ([record 0023](../../docs/decisions/0023-session-to-done-first.md), the owner's decision); the thin main serves both sides on one UNIX socket. It passes the [conformance suite](../conformance/docs/suite.md), the redelivery and duplicate case included.
 
 | | |
 | --- | --- |

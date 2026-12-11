@@ -44,7 +44,7 @@ A host whose purposes sit on different key drivers puts [`key/route`](../../../k
 
 - **A purpose** is a signing purpose (`seal.UseSign`) of the seal block that the host gives the block. `token.New` reads seal's `Capabilities` and refuses a purpose seal does not serve for signing. It takes the algorithm (`ES384`, `ES256` or `RS256`) from seal; a host that names the algorithm must name seal's.
 - **Its types** are the values of the `typ` header it signs. Each is 1 to 64 of `A-Z`, `a-z`, `0-9`, `.`, `+`, `_` and `-`, starting with a letter or a digit. Examples: sluis's `JWT` and `at+jwt`, session's `JWT` and `session-identity+jwt`. A `Sign` of another type is refused. Several types on one key are the host's choice; one key per type keeps a verifier from taking one kind of token for another.
-- **Its kid rule** (owner decision Q3 A):
+- **Its kid rule**:
   - `KidKeyID` (the default) is the key port's `key_id` as it is. That is session's rule and the consequence of record 0016. On AWS KMS the kid carries the key ARN.
   - `KidThumbprint` is the RFC 7638 thumbprint of the key, base64url without padding. That is sluis's rule, and what its standards page claims.
 - **Its ring**, when it has one (`Purpose.Ring`): below.
@@ -146,7 +146,7 @@ The host supplies the rules ([record 0008](../../../docs/decisions/0008-blocks.m
 An error refuses the call. A Connect error goes to the caller as it is; any other error is `permission_denied`, reason `rule`. `token.AllowAll()` allows everything: for tests, and for a host whose callers are already decided by the socket guard or by the client it hands out.
 
 Two hosts in other languages:
-- **sluis** checks its claims in Rust before it calls the thin main (owner decision Q4 A), so its rules in the block are the socket guard's.
+- **sluis** checks its claims in Rust before it calls the thin main, so its rules in the block are the socket guard's.
 - **session** hosts the block in its process and checks its claims in its own code.
 
 The authorization of a `Sign` goes on to seal's `Sign`, so a seal host's rules see it too. A `permission_denied` from seal (the seal host refused what it was asked to sign) reaches the caller as it is.

@@ -21,7 +21,7 @@ The owner's principle of [0021](0021-drivers-know-no-deployment-shapes.md) holds
 ### A ring is a purpose's option, and a purpose without one is as before
 
 - **`Purpose.Ring`** turns the ring on for one purpose. A purpose without it is the stateless purpose of 0020, unchanged: its key set is its current key and the host's keys.
-- **Each ring purpose has a life of its own**, as each algorithm has in sluis: its own item, its own keys, its own timings. The kid rule stays the purpose's (owner's decision D29 A, 0020 Q3 A), so a ring key's kid is the `key_id` or the thumbprint of that key.
+- **Each ring purpose has a life of its own**, as each algorithm has in sluis: its own item, its own keys, its own timings. The kid rule stays the purpose's (the owner's decision, as in 0020), so a ring key's kid is the `key_id` or the thumbprint of that key.
 
 ### Slots: where a purpose's keys are held
 
@@ -46,7 +46,7 @@ The rules, applied at every call that reads the ring (`Sign`, `KeySet`, `Verify`
 1. **A key that joins** is the current slot's key that the ring does not hold. It does not join when a tombstone or a revocation has its kid or `key_id`: a dropped key that a driver presents again is not a new key (sluis REQ-KEYS-079), and the current slot then signs nothing. It joins as `active` when one of these holds, and as `pre_published` otherwise:
    - **the shortcut:** no key of the ring is `active` and not revoked, so there is no key a verifier could be relying on (sluis REQ-KEYS-089);
    - **the first deploy:** the node has no key in the ring, and every key of the ring joined less than `Ring.Bootstrap` ago (0, the default, turns it off);
-   - **a restart rotation:** `Ring.AtOnce` is set and this node holds no other `active` key in its slots. The new key signs at once, and the previous one stays in the key set (below). It is session's rotation of 0019, with the previous key published, as its owner decided (D17, D18).
+   - **a restart rotation:** `Ring.AtOnce` is set and this node holds no other `active` key in its slots. The new key signs at once, and the previous one stays in the key set (below). It is session's rotation of 0019, with the previous key published, as its owner decided.
 
    With `Ring.Confirm` set, a key always joins as `pre_published`: the shortcut promotes it as soon as the host has confirmed it, the first-deploy window does not apply, and `AtOnce` is refused (a key that signs at once cannot wait for a confirmation).
 2. **A `pre_published` key becomes `active`** on its own node, when it is the current slot's key and it has been published for `Ring.Lead`: counted from when it joined, or with `Ring.Confirm` from when the host confirmed it published (`ConfirmPublished`). The shortcut promotes it at once (with `Confirm`, once confirmed).
@@ -94,7 +94,7 @@ The kit declares a ring purpose (`kit-token-ring`, ES256, two slots, the first c
 
 ## How each consumer uses it
 
-- **session, now (restart rotation, D17 and D18):** each signing purpose gets a ring of one slot with `AtOnce`, `CacheMaxAge` of its `max-age`, a lead of at least that, and a retention of at least its longest token with the skew; `Overlap` covers its rolling restart. A restart onto a new KMS key signs with the new key at once, and `/_session/jwks` keeps the previous key until it has outlived every token it signed. The kid stays the `key_id` with the ARN (D19). session's own code adds the store client it already has and calls `Reconcile` on a timer.
+- **session, now (restart rotation):** each signing purpose gets a ring of one slot with `AtOnce`, `CacheMaxAge` of its `max-age`, a lead of at least that, and a retention of at least its longest token with the skew; `Overlap` covers its rolling restart. A restart onto a new KMS key signs with the new key at once, and `/_session/jwks` keeps the previous key until it has outlived every token it signed. The kid stays the `key_id` with the ARN. session's own code adds the store client it already has and calls `Reconcile` on a timer.
 - **session, later (no break at all):** a second slot per purpose. The deployment binds the spare slot to a new KMS key and makes it current; the new key is published for the lead while the old one signs.
 - **sluis's `signer`:** a ring per algorithm (`token-signing`, `token-signing-rs256`), its board as the node, its slots of the card's slot plan, its 30 and 65 minutes, `Bootstrap` of 15 minutes, `Confirm` fed from its exporter's reports, `Revoke` fed from its `KeyRevocation` items, `key_chains` from its certificates. Its readers (entry, exporter@, key@) read the key set and the ring from the block. What stays in sluis: who may declare a revocation and how, the reports and the 26 hours, the hold of its `entry` key set cache, and the switch-off of an algorithm that its key plan no longer lists.
 

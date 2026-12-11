@@ -78,4 +78,4 @@ func Entry() driver.Entry[storev1alpha1connect.ItemServiceClient] {
 
 ## What the registry does not do
 
-It keeps no preset, no list of planned drivers and no flag of what a driver needs of a platform ([record 0021](../../docs/decisions/0021-drivers-know-no-deployment-shapes.md)). It reads no configuration file: how settings reach the host is the host's. It is Go only; a Rust registry follows when sluis asks ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md), Q5).
+It keeps no preset, no list of planned drivers and no flag of what a driver needs of a platform ([record 0021](../../docs/decisions/0021-drivers-know-no-deployment-shapes.md)). It reads no configuration file: how settings reach the host is the host's. It is Go only; a Rust registry follows when sluis asks ([record 0037](../../docs/decisions/0037-driver-selection-and-registration.md)).
