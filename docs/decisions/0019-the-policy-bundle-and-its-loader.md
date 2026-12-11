@@ -25,7 +25,7 @@ The bundle is a **signed document in the format of sluis's signed config**, unch
 
 The default kind is `PolicyBundle` and the default name on the source is `policy-bundle` (the file driver serves `policy-bundle.jws`). A host may name another kind, for a bundle that a second party co-signs. The digest of a set is the SHA-384 of the payload, in lower-case hex, as sluis names a document in its audit facts and as `sha384sum` prints it.
 
-The vectors of the format are sluis's, copied unchanged into [`policy/testdata/signed-document.json`](../../policy/testdata/signed-document.json): both loaders run them and give the step of every refusal.
+The vectors of the format are sluis's, copied unchanged into [`signed/testdata/signed-document.json`](../../signed/testdata/signed-document.json): both loaders run them and give the step of every refusal.
 
 ### The payload
 

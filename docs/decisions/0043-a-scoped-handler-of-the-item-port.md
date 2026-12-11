@@ -1,6 +1,6 @@
 # 0043. A scoped handler of the item port: one tenant, one key prefix
 
-Status: proposed, 2026-12-08 ([issue #161](https://github.com/truvity/atoom/issues/161)). Awaits the maintainer's answers to the questions at the end. Refines [0009](0009-connectrpc-in-process.md) (a consumer reaches a port through its generated client) and [0021](0021-drivers-know-no-deployment-shapes.md) (a host decides how tenants share a driver); closed PR #141 (a proposed 0039 on IAM-enforceable tenancy in `store/dynamodb`) and issue #144 (the measurement of the single-partition layout) are the other half of the question and are not decided here.
+Status: accepted in part, 2026-12-10 ([issue #161](https://github.com/truvity/atoom/issues/161)). Built as written and released in 0.16.0 (`store/scoped`), on the proposed answers to the three questions at the end; the maintainer's own answers to them are not recorded yet, so they stay open. Refines [0009](0009-connectrpc-in-process.md) (a consumer reaches a port through its generated client) and [0021](0021-drivers-know-no-deployment-shapes.md) (a host decides how tenants share a driver); closed PR #141 (a proposed 0039 on IAM-enforceable tenancy in `store/dynamodb`) and issue #144 (the measurement of the single-partition layout) are the other half of the question and are not decided here.
 
 ## Context
 

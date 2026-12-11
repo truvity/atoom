@@ -51,9 +51,11 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0040](0040-one-wrap-method-for-the-seal-block.md) | One wrap method for the seal block on every installation shape: ECDH P-384 through the key port, no symmetric mode, tenants kept apart by seal scopes | 2026-12-03 |
 | [0041](0041-the-counters-of-the-state-block.md) | The counters of the state block: a counter kind kept in the temp or the durable store by its TTL, the verb `Count` with its ceiling, the counter read on `Item.counter`, the start refused over a store without `Add` (partly supersedes 0028) | 2026-12-04 |
 | [0042](0042-the-lease-form-of-a-temp-kind.md) | The lease form of a temp kind: a version, the fencing token, that only grows, because the block keeps the expired item for a `lease_hold` the declaration names; a release by `DELETE` ends the lease and keeps the item (refines 0028) | 2026-12-06 |
-| [0043](0043-a-scoped-handler-of-the-item-port.md) | A scoped handler of the item port: one tenant sees only the keys under its prefix, over any driver (proposed) | 2026-12-08 |
-| [0044](0044-an-idempotency-key-on-add-and-count.md) | An idempotency key on `Add` and `Count`: a repeat adds nothing and answers the first answer; kept as long as the counter; a capability, never emulated (proposed) | 2026-12-10 |
+| [0043](0043-a-scoped-handler-of-the-item-port.md) | A scoped handler of the item port: one tenant sees only the keys under its prefix, over any driver (accepted in part: built, the three questions at its end are open) | 2026-12-08 |
+| [0044](0044-an-idempotency-key-on-add-and-count.md) | An idempotency key on `Add` and `Count`: a repeat adds nothing and answers the first answer; kept as long as the counter; a capability, never emulated (accepted) | 2026-12-10 |
 | [0045](0045-release-tags-are-cut-by-the-release-bot.md) | Release tags are cut by the release bot, annotated and unsigned; the module tags are made by the release workflow; the heading of a release has the `v`; the signed hand-made tags stay as break-glass (partly supersedes 0007) | 2026-12-10 |
+
+0039 is not used.
 
 ## Renumbered in the clean rewrite of 2026-11-21
 

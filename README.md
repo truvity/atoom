@@ -2,11 +2,11 @@
 
 > **The name.** *atoom* is Dutch for "atom" (plural *atomen*): the small building block each library here is. Pronounced /aːˈtoːm/, roughly "ah-TOHM". [Hear it](https://commons.wikimedia.org/wiki/File:Nl-atoom.ogg) · [Wiktionary](https://en.wiktionary.org/wiki/atoom)
 
-Ports, drivers, blocks and kits shared by [sluis](https://github.com/truvity/sluis), [session](https://github.com/truvity/session), [audit](https://github.com/truvity/audit) and [ritueel](https://github.com/truvity/ritueel).
+Ports, drivers, blocks and kits shared by [sluis](https://github.com/truvity/sluis), [session](https://github.com/truvity/session), [audit](https://github.com/truvity/audit), [ritueel](https://github.com/truvity/ritueel), [quota](https://github.com/truvity/quota) and [url-shortener](https://github.com/truvity/url-shortener).
 
 - **Ports** are abstract interfaces. A port is a Protobuf contract, its ConnectRPC stubs (Go, Rust), its documentation and a conformance kit.
 - **Drivers** are implementations of one port. A driver is a library (the ConnectRPC handler and its logic) plus a thin main that serves it on a socket. A release carries each driver in every form it can run in: library, tarball, `.deb` and `.rpm` package, OCI image and, where Lambda can run it, an extension zip.
-- **Blocks** are contracts built from other ports and blocks. A block has no backend code, declares its dependencies and gets them passed in, has no cycles, and takes its rules from its host. There is one implementation per block, in the language of its main host. A block moves into atoom at its second consumer. The blocks are `seal`, `token`, `state` and `export`; [`seal`](blocks/seal/README.md), [`token`](blocks/token/README.md) and [`state`](blocks/state/README.md) are built, and `export` is designed.
+- **Blocks** are contracts built from other ports and blocks. A block has no backend code, declares its dependencies and gets them passed in, has no cycles, and takes its rules from its host. There is one implementation per block, in the language of its main host. A block moves into atoom at its second consumer. The blocks are `seal`, `token`, `state` and `export`; [`seal`](blocks/seal/README.md), [`token`](blocks/token/README.md) and [`state`](blocks/state/README.md) are built, and `export` is designed. [quota](https://github.com/truvity/quota) is a block that still lives in its own repository and moves here at its second consumer; it is built over atoom's store port, and url-shortener is its first consumer.
 - **Kits** are the tests every driver of a port, and every block, must pass. A kit runs through the ConnectRPC endpoint, in any language.
 
 A consumer calls a port or a block through its generated client, always, also when the driver runs in the same process. The one exception is Cedar, which is used as a library; atoom's [policy](policy/README.md) loads its signed bundle. Anyone can write a driver, inside or outside this repository, and prove it with the port's kit. Each library has its own thin dependencies and its own documentation, and the whole repository has one version.
@@ -24,7 +24,7 @@ What atoom proves, and what each consumer proves, is [record 0014](docs/decision
 
 ## Status
 
-atoom 0.15.0 is the latest release (2026-12-05, checked 2026-12-08); the [changelog](CHANGELOG.md) says what is on `master` since, and the tags are the source of the current version. Seven ports with kits and their drivers are built, one version for the whole repository:
+atoom 0.16.1 is the latest release (2026-12-11); the [changelog](CHANGELOG.md) says what is on `master` since, and the tags are the source of the current version. Seven ports with kits and their drivers are built, one version for the whole repository:
 
 | Port | What it abstracts | Drivers built |
 | --- | --- | --- |
@@ -74,7 +74,7 @@ The environment is [devbox](https://www.jetify.com/devbox) (`devbox shell`, or d
 | `just gen`, `just gen-check` | generate the code of every port from its proto files; fail when it is not current |
 | `just check-isolation` | the dependency rules: no driver requires another driver, a port requires only the runtimes, a library around an engine requires no driver or block, no program imports test support |
 | `just check-versions` | every pinned runtime agrees with [versions.yaml](versions.yaml) |
-| `just release-prepare X.Y.Z`, `just release-tag X.Y.Z --dry-run`, `just release-rehearsal` | the release flow, see [docs/release.md](docs/release.md) |
+| `just release-prepare X.Y.Z`, `just release-rehearsal` | `just release-prepare X.Y.Z` opens the release PR; after it merges, the release bot tags ([record 0045](docs/decisions/0045-release-tags-are-cut-by-the-release-bot.md)). `just release-tag X.Y.Z --dry-run` and `just release-tag X.Y.Z` are break-glass only. See [docs/release.md](docs/release.md) |
 | `just release-packages`, `just release-smoke`, `just release-images-rehearsal` | build every driver's tarball, packages and image on this machine (docker needed), install and run them in containers, push the images to a throw-away registry; see [docs/packages.md](docs/packages.md) |
 | `just release-check-table`, `just release-candidate-test` | the table of the drivers against the tree; the candidate scripts on fixtures |
 

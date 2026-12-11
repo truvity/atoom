@@ -27,7 +27,9 @@ A port abstracts one kind of backend, and its drivers vary by backend. sluis, se
 | `token` | sluis signer: JWT signing under a signing policy, JWKS, rotation | `seal` | Go |
 | `export` | sluis exporter@ | `destination` port, `state` | Rust |
 
-None is built yet; the order is in the [plan](../plan.md) (steps B4, B7, B8, B11). A block gets its own page, `docs/<block>-block.md`, when it is built.
+`seal`, `token` and `state` are built; `export` is designed and is built when a second consumer is named. The order is in the [plan](../plan.md) (steps B4, B7, B8, B11). A block gets its own page, `docs/<block>-block.md`, when it is built.
+
+[quota](https://github.com/truvity/quota) is a block that still lives in its own repository, `truvity/quota`; it moves here at its second consumer.
 
 Audit is not a block of atoom. It is the product of `truvity/audit`, built on atoom's ports ([0013](0013-what-moves-from-sluis.md)).
 
