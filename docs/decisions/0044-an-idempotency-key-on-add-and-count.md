@@ -1,6 +1,6 @@
 # 0044. An idempotency key on `Add` and `Count`: a repeat adds nothing and answers the first answer
 
-Status: proposed, 2026-12-10 (the owner's decisions of the same day). Extends [0028](0028-the-state-block-and-its-registry-of-kinds.md) ("Counters for the limit check", the store port's `Add`) and [0041](0041-the-counters-of-the-state-block.md) (`Count`); it changes neither: a call with no key is as it was.
+Status: accepted, 2026-12-10 (the owner's decisions of the same day); built as written and released in 0.16.0. Extends [0028](0028-the-state-block-and-its-registry-of-kinds.md) ("Counters for the limit check", the store port's `Add`) and [0041](0041-the-counters-of-the-state-block.md) (`Count`); it changes neither: a call with no key is as it was.
 
 ## Context
 

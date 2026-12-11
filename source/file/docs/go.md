@@ -36,10 +36,10 @@ path, h := svc.Handler()
 // Mount (path, h) on an in-memory transport and call it through the generated client.
 ```
 
-The transport, the deadline and the correlation id, and what is missing in process (a peer: who may call is the host's rule) are on [in process](../../socket/docs/in-process.md#go-the-connect-handler-on-an-in-memory-transport), and `service_test.go` of the module runs the driver that way: reads, refusals, `Watch`, and the deadline and the id reaching the handler.
+The transport, the deadline and the correlation id, and what is missing in process (a peer: who may call is the host's rule) are on [in process](../../../socket/docs/in-process.md#go-the-connect-handler-on-an-in-memory-transport), and `service_test.go` of the module runs the driver that way: reads, refusals, `Watch`, and the deadline and the id reaching the handler.
 
 A host that serves the handler on a server of its own uses `Run(ctx, opts, host)` with a `Host{Serve: ...}`; a host with rules of its own passes its interceptors in `Host.HandlerOptions` (or to `Handler`).
 
 ## The thin main
 
-`cmd/file` serves the library on a UNIX socket and nothing else: `file serve --socket PATH --dir DIR` with the four guard flags of every driver, `file check --dir DIR` (exit 3 when the directory cannot be opened) and `file version`. The directory is opened before the socket exists. It is the program the conformance run serves and a Go host builds when it wants the driver as a sidecar; it is not a row of the release table ([packages](../../docs/packages.md#the-go-file-driver)).
+`cmd/file` serves the library on a UNIX socket and nothing else: `file serve --socket PATH --dir DIR` with the four guard flags of every driver, `file check --dir DIR` (exit 3 when the directory cannot be opened) and `file version`. The directory is opened before the socket exists. It is the program the conformance run serves and a Go host builds when it wants the driver as a sidecar; it is not a row of the release table ([packages](../../../docs/packages.md#the-go-file-driver)).
