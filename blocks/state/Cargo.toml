@@ -32,7 +32,7 @@ atoom-store = { path = "../../store" }
 # The digest that binds a page token of a listing to its query and its caller (SHA-384), as in the other crates.
 aws-lc-rs = "1"
 # A page token is URL-safe base64 with no padding.
-base64 = "0.22"
+base64 = "0.23"
 buffa = { version = "=0.9.2", features = ["json"] }
 buffa-types = { version = "=0.9.2", features = ["json"] }
 clap = { version = "4", features = ["derive"] }

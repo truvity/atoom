@@ -18,7 +18,7 @@ doctest = false
 [dependencies]
 # The Connect error-detail value is base64 (unpadded standard alphabet; padding accepted on read): the helper reads it. The same
 # version as connectrpc's own, so the build holds one copy.
-base64 = "0.22"
+base64 = "0.23"
 buffa = { version = "=0.9.2", features = ["json"] }
 connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
 # The generated messages derive serde for the JSON form (the buffa `json` feature).
