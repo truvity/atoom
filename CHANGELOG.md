@@ -5,7 +5,28 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.17.0 - 2026-12-12
+
+One version for the whole repository: every library is tagged 0.17.0, changed or not.
+
+Libraries that changed since v0.16.1:
+- `blob`
+- `blob/s3`
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `driver`
+- `key/software`
+- `key/yubikeypiv`
+- `source/appconfig`
+- `source/file`
+- `store`
+- `transport`
+- `transport/conformance`
+- `transport/nats`
+- `transport/sqs`
+
+0.17.0 is additive: the seal block's `Rewrap` can remove the wraps of the recipients that are no longer listed (new fields of the contract, one new operation, one new fact, one new reason), and the release is cut by the release bot, as 0.16.1 was.
 
 ### Added
 
