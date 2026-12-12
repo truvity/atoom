@@ -6,12 +6,12 @@ toolchain go1.27.5
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/truvity/atoom/common v0.16.1
-	github.com/truvity/atoom/key v0.16.1
-	github.com/truvity/atoom/key/conformance v0.16.1
-	github.com/truvity/atoom/key/pivattest v0.16.1
-	github.com/truvity/atoom/key/slotplan v0.16.1
-	github.com/truvity/atoom/key/usbccid v0.16.1
+	github.com/truvity/atoom/common v0.17.0
+	github.com/truvity/atoom/key v0.17.0
+	github.com/truvity/atoom/key/conformance v0.17.0
+	github.com/truvity/atoom/key/pivattest v0.17.0
+	github.com/truvity/atoom/key/slotplan v0.17.0
+	github.com/truvity/atoom/key/usbccid v0.17.0
 	golang.org/x/sys v0.50.0
 	google.golang.org/protobuf v1.36.12
 )
