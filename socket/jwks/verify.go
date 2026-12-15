@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,19 +26,26 @@ type issuer struct {
 	skew        time.Duration
 }
 
-// Verifier verifies tokens of the configured issuers under one profile. It is safe for use from several goroutines.
+// Verifier verifies tokens of the configured issuers under one profile. It is safe for use from many goroutines at once, per request,
+// with its key sets shared: the cache is read under a short lock, a fetch for an unknown kid is made once while other requests go on
+// verifying with the keys they have, and every request that waits for a fetch shares its result.
 type Verifier struct {
 	ctx     context.Context // the fetches run until it ends
 	o       Options
 	byName  map[string]*issuer
 	only    *issuer // the one issuer, when there is exactly one
+	order   []*issuer
+	started sync.Once
 	maxSize int
 	types   []string
 	iatOpt  bool
 }
 
-// New checks the options and starts fetching the key sets in the background, until ctx ends. Until the first key set of an issuer is
-// in, its tokens are refused with [ErrKeys]; [Verifier.Ready] says when they are in.
+// New checks the options and returns a verifier. It makes no request and starts nothing: a missing discovery document or key set shows
+// as [ErrKeys] on each request, never as an error of New. The first request that needs a key set fetches it (one fetch, shared, and at
+// most one attempt in 30 seconds when it fails; a request waits for it at most the fetch timeout), and a set that is older than its
+// refresh interval is refreshed by the first request that sees it. ctx bounds those fetches. A host that wants to fail fast calls
+// [Verifier.Prefetch] at startup; one that wants the key sets kept warm with no request calls [Verifier.Start].
 func New(ctx context.Context, o Options) (*Verifier, error) {
 	p := o.Profile
 	switch {
@@ -78,7 +86,6 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 	}
 	o.Profile = p
 	v := &Verifier{ctx: ctx, o: o, byName: map[string]*issuer{}, maxSize: p.MaxTokenSize, types: p.Types, iatOpt: p.IATOptional}
-	var srcs []*source
 	for _, c := range o.Issuers {
 		is, err := v.resolve(c)
 		if err != nil {
@@ -88,17 +95,64 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 			return nil, errorf("issuer %q twice", c.Name)
 		}
 		v.byName[c.Name] = is
-		srcs = append(srcs, is.src)
+		v.order = append(v.order, is)
 	}
 	if len(o.Issuers) == 1 {
 		v.only = v.byName[o.Issuers[0].Name]
 	}
-	for _, s := range srcs {
-		if !s.static {
-			go s.loop(ctx)
+	return v, nil
+}
+
+// Start fetches the key sets in the background, now and at each refresh (retrying a failure every 30 seconds), until ctx ends: a host
+// that wants them warm before the first request, and [Verifier.Ready] to say when they are in. It returns at once; a second call does
+// nothing. Without it the key sets are fetched by the requests that need them.
+func (v *Verifier) Start(ctx context.Context) {
+	v.started.Do(func() {
+		for _, is := range v.order {
+			if !is.src.static {
+				go is.src.loop(ctx)
+			}
+		}
+	})
+}
+
+// Prefetch fetches the key set of every issuer now and returns an error that names each issuer whose set could not be fetched (and why,
+// with no credential in it), for a host that wants to fail at startup. The fetches run in parallel and end with ctx. A failure is not
+// final: the verifier fetches again on a request. A static issuer has nothing to fetch.
+func (v *Verifier) Prefetch(ctx context.Context) error {
+	waits := make([]chan struct{}, len(v.order))
+	for n, is := range v.order {
+		s := is.src
+		if s.static {
+			continue
+		}
+		s.mu.Lock()
+		waits[n] = s.inflight
+		if waits[n] == nil {
+			waits[n] = s.startFetchLocked(ctx)
+		}
+		s.mu.Unlock()
+	}
+	var errs []error
+	for n, is := range v.order {
+		if waits[n] == nil {
+			continue
+		}
+		select {
+		case <-waits[n]:
+		case <-ctx.Done():
+			errs = append(errs, errorf("issuer %q: %v", is.name, ctx.Err()))
+			continue
+		}
+		s := is.src
+		s.mu.Lock()
+		fresh, why := s.freshLocked(), s.lastErr
+		s.mu.Unlock()
+		if !fresh {
+			errs = append(errs, errorf("issuer %q: the key set was not fetched: %s", is.name, why))
 		}
 	}
-	return v, nil
+	return errors.Join(errs...)
 }
 
 // resolve checks an issuer entry and applies the profile's defaults to it.
@@ -158,7 +212,7 @@ func (v *Verifier) resolve(c Issuer) (*issuer, error) {
 
 // Ready reports whether every issuer holds a key set recent enough to verify with: for the readiness of a host.
 func (v *Verifier) Ready() bool {
-	for _, is := range v.byName {
+	for _, is := range v.order {
 		if !is.src.ready() {
 			return false
 		}

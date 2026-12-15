@@ -163,6 +163,8 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 	if err != nil {
 		return nil, errors.New("satoken: " + strings.TrimPrefix(err.Error(), "jwks: "))
 	}
+	// The key set is fetched now, in the background, and refreshed (the listener's readiness waits for it).
+	v.Start(ctx)
 	return &Verifier{v: v}, nil
 }
 

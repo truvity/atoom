@@ -8,6 +8,9 @@ func (e Error) Error() string { return string(e) }
 
 // The refusals, in the order in which a token meets them.
 const (
+	// ErrNoToken: the request has no token in the named header, or the header is empty (VerifyRequest and Middleware only). It is not
+	// ErrMalformed: a host that also accepts a client certificate falls back to it on this one.
+	ErrNoToken Error = "no_token"
 	// ErrMalformed: too large, not three parts of strict base64url, a header or claims that are no strict JSON object (one object, no
 	// duplicate member), a forbidden header (crit, jku, jwk, x5u, x5c), no alg or kid in the header, or a claim of the wrong type.
 	ErrMalformed Error = "malformed"
@@ -37,4 +40,6 @@ const (
 	ErrLifetime Error = "lifetime"
 	// ErrIDToken: the token carries nonce or at_hash, which an access token does not: an ID token is not accepted.
 	ErrIDToken Error = "id_token"
+	// ErrCaller: the token is good but its sub is not on the caller list of the Middleware (answered 403).
+	ErrCaller Error = "caller"
 )

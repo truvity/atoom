@@ -44,9 +44,36 @@
 // With exactly one issuer the signature is checked before iss is compared, as satoken has always done; with several, an iss outside the
 // set is refused before any key is looked for.
 //
+// # Starting, and fetching on demand
+//
+// [New] makes no request and starts nothing: a missing discovery document or key set is [ErrKeys] on each request, and never an error of
+// New. The first request that needs a key set fetches it (one fetch, shared by the requests that wait for it; after a failure, at most
+// one attempt in 30 seconds), and a set older than its refresh interval is refreshed by the first request that sees it, while that request
+// goes on with the set it has. A host that wants to fail fast at startup calls [Verifier.Prefetch], which fetches every issuer's set and
+// names the issuers that failed; one that wants the sets kept warm with no request calls [Verifier.Start]. The discovery document and the
+// key set are fetched with no credential unless the issuer names a BearerFile.
+//
+// # Concurrency
+//
+// A [Verifier], [Verifier.Verify], [Verifier.VerifyRequest] and the [Middleware] are safe for use from many goroutines at once, per
+// request, with the key sets shared: a fetch for an unknown kid (a key rotation) is made once while other requests go on verifying, and
+// the requests that wait for it share its result.
+//
+// # In an HTTP server
+//
+// [Verifier.VerifyRequest] reads the token from a named header (the bare token, or "Bearer <token>") and verifies it; a header that is
+// absent or empty is [ErrNoToken], apart from [ErrMalformed], so that a host that also accepts a client certificate can fall back to it.
+// [Middleware] wraps a handler: it admits a request whose token verifies (and, with [WithCallers], whose (issuer, sub) is on the host's
+// list), puts the [Result] in the request context ([FromContext]), and answers a refusal with a fixed body that echoes nothing: 401, 403
+// for a caller that is not listed ([ErrCaller]), 503 while the keys are unavailable.
+//
+//	h := jwks.Middleware(v, "X-Workload-Token",
+//		jwks.WithCallers(jwks.Caller{Issuer: "https://oidc.cluster-a.example", Subject: "system:serviceaccount:ns:sa"}))(next)
+//	// in next: res, ok := jwks.FromContext(r.Context())
+//
 // # The key sets
 //
-// Each issuer's key set is fetched in the background and refreshed every 15 minutes, or at the answer's Cache-Control max-age when it is
+// Each issuer's key set is refreshed every 15 minutes, or at the answer's Cache-Control max-age when it is
 // between 5 minutes and 24 hours. A token with an unknown kid causes one fetch, shared by every request that waits for it, and at most
 // one in UnknownKidFloor (30 seconds by default) per issuer, so a flood of made-up kids cannot make the verifier hammer an issuer. When a
 // refresh fails, the last good set is kept for KeepLastGood (24 hours by default); past it, the verifier refuses with [ErrKeys]. With a

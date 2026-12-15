@@ -21,6 +21,8 @@ type source struct {
 	fetched      time.Time        // when the keys were fetched (v.now)
 	inflight     chan struct{}
 	lastKidFetch time.Time
+	lastAttempt  time.Time     // when the last fetch started (v.now)
+	lastErr      string        // why the last fetch failed; "" after a good one
 	next         time.Duration // when the loop fetches again
 }
 
@@ -68,13 +70,48 @@ func (s *source) freshLocked() bool {
 	return s.keys != nil && s.v.o.Now().Sub(s.fetched) <= s.v.o.KeepLastGood
 }
 
-// key finds the key of kid and alg, fetching the key set once more when the kid is not known. With a warm cache and a known kid it
-// makes no network call.
+// fetchIfDueLocked returns the fetch in flight, or starts one when the last attempt is at least RetryEvery old (or there was none), or
+// returns nil. s.mu is held.
+func (s *source) fetchIfDueLocked() chan struct{} {
+	if s.inflight != nil {
+		return s.inflight
+	}
+	if s.lastAttempt.IsZero() || s.v.o.Now().Sub(s.lastAttempt) >= RetryEvery {
+		return s.startFetchLocked(s.v.ctx)
+	}
+	return nil
+}
+
+// refreshIfDueLocked starts a background refresh of a fresh set that is older than its refresh interval, on the first request that sees
+// it: the request goes on with the set it has. s.mu is held.
+func (s *source) refreshIfDueLocked() {
+	if !s.static && s.inflight == nil && s.v.o.Now().Sub(s.fetched) >= s.next {
+		s.fetchIfDueLocked()
+	}
+}
+
+// key finds the key of kid and alg. With no key set recent enough it asks for a fetch (one, shared, at most every RetryEvery) and waits
+// for it; with a warm cache and a known kid it makes no network call; an unknown kid is fetched once more, at most once per floor.
 func (s *source) key(ctx context.Context, kid string, alg Algorithm) ([]key, error) {
 	s.mu.Lock()
 	if !s.freshLocked() {
+		wait := s.fetchIfDueLocked()
 		s.mu.Unlock()
-		return nil, ErrKeys
+		if wait == nil {
+			return nil, ErrKeys
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ErrKeys
+		}
+		s.mu.Lock()
+		if !s.freshLocked() {
+			s.mu.Unlock()
+			return nil, ErrKeys
+		}
+	} else {
+		s.refreshIfDueLocked()
 	}
 	if ks := s.lookupLocked(kid, alg); ks != nil {
 		s.mu.Unlock()
@@ -154,15 +191,17 @@ func (s *source) loop(ctx context.Context) {
 func (s *source) startFetchLocked(ctx context.Context) chan struct{} {
 	done := make(chan struct{})
 	s.inflight = done
+	s.lastAttempt = s.v.o.Now()
 	go func() {
 		keys, maxAge, err := s.fetch(ctx)
 		s.mu.Lock()
 		if err != nil {
+			s.lastErr = err.Error()
 			s.next = RetryEvery
 			s.v.o.Logger.Warn("jwks: the key set was not fetched; the last one is kept", "issuer", s.cfg.Name, "error", err,
 				"last_fetched", s.fetched)
 		} else {
-			s.keys, s.fetched = keys, s.v.o.Now()
+			s.keys, s.fetched, s.lastErr = keys, s.v.o.Now(), ""
 			s.next = NextRefresh(maxAge)
 		}
 		s.inflight = nil

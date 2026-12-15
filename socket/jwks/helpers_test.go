@@ -287,6 +287,7 @@ func newVerifier(t testing.TB, o jwks.Options) *jwks.Verifier {
 	if err != nil {
 		t.Fatal(err)
 	}
+	v.Start(ctx) // keep the key sets warm in the background; the lazy mode has its own tests
 	return v
 }
 
