@@ -28,7 +28,9 @@ The owner decided on 2026-12-15 that the canonical name of a Kubernetes workload
 ## Consequences
 
 - **atoom** changes `socket/spiffe`, `socket/spiffeauth.go`, `socket/tlsflags.go`, [socket-guard.md](../socket-guard.md) and their tests (`socket/spiffe/spiffe_test.go`, `socket/tls_spiffe_test.go`).
-- **truvity/nats** has the no-cluster form in `pkg/tenancy/identity.go` (through `transport.SpiffeID`), in its chart's values schema and in its client test. It follows in its own change, together with truvity/policy, where the function lives. **Nothing is edited in that repository by this record.** Its broker and atoom's listener are two readers of one certificate name, and they should change in the same release window, or a certificate carrying the canonical name is refused by the one that has not moved.
+- **truvity/nats** has the no-cluster form in `pkg/tenancy/identity.go` (through `transport.SpiffeID`), in its chart's values schema and in its client test. It follows in its own change, together with truvity/policy, where the function lives. **Nothing is edited in that repository by this record.**
+
+  **The order matters.** The no-cluster form `spiffe://<trust-domain>/ns/<namespace>/sa/<sa>` is also the form that a csi-driver-spiffe installation writes today into the URI names of live workload certificates, and `transport.SpiffeID` of truvity/policy and truvity/nats match those certificates. So truvity/policy and truvity/nats must not simply switch while such certificates are served: a switch would refuse every one of them. Either they accept **both** forms during the transition, or their switch takes effect only once the csi-driver-spiffe certificates are retired. The switch of atoom's `socket/spiffe` is unaffected, because nothing outside atoom imports it.
 - **Any issuer of workload certificates** (a certificate controller of a cluster) is configured to put the canonical name in the URI name. That is the platform's configuration and not atoom's.
 - **No consumer of `socket/spiffe` outside atoom is known** (checked 2026-12-15), so the break costs nothing outside the repository today.
 
