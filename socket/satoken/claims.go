@@ -5,16 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
-	"time"
 )
 
-const (
-	algRS256 = "RS256"
-	algES256 = "ES256"
-)
-
-// strictObject reads one JSON object with no duplicate member and nothing after it.
+// strictObject reads one JSON object with no duplicate member and nothing after it: the rule of the nested claims that this profile
+// reads itself (the package jwks applies it to the header and to the top level of the payload).
 func strictObject(b []byte) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
@@ -62,87 +56,13 @@ func stringOf(m map[string]json.RawMessage, key string) (s string, ok bool, err 
 	return s, true, nil
 }
 
-// parseHeader checks the header and returns its algorithm and kid.
-func parseHeader(b []byte) (alg, kid string, err error) {
-	h, err := strictObject(b)
-	if err != nil {
-		return "", "", ErrMalformed
-	}
-	for _, forbidden := range []string{"crit", "jku", "jwk", "x5u", "x5c"} {
-		if _, ok := h[forbidden]; ok {
-			return "", "", ErrMalformed
-		}
-	}
-	alg, ok, err := stringOf(h, "alg")
-	if err != nil || !ok || (alg != algRS256 && alg != algES256) {
-		return "", "", ErrMalformed
-	}
-	kid, ok, err = stringOf(h, "kid")
-	if err != nil || !ok || kid == "" {
-		return "", "", ErrMalformed
-	}
-	if typ, ok, err := stringOf(h, "typ"); err != nil || (ok && typ != "JWT") {
-		return "", "", ErrMalformed
-	}
-	return alg, kid, nil
-}
-
-// numericDate reads a NumericDate member; ok is false when it is absent.
-func numericDate(m map[string]json.RawMessage, key string) (t time.Time, ok bool, err error) {
-	raw, ok := m[key]
-	if !ok {
-		return time.Time{}, false, nil
-	}
-	var n json.Number
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&n); err != nil {
-		return time.Time{}, true, err
-	}
-	f, err := n.Float64()
-	if err != nil || math.IsNaN(f) || f < 0 || f > 1e11 {
-		return time.Time{}, true, errors.New("not a date")
-	}
-	sec, frac := math.Modf(f)
-	return time.Unix(int64(sec), int64(frac*1e9)), true, nil
-}
-
-// claims checks the claims in the order of record 0027 and returns the identity.
-func (v *Verifier) claims(b []byte) (Identity, error) {
-	c, err := strictObject(b)
+// identity reads the kubernetes.io claims of a verified payload into an Identity, and checks that sub agrees with them.
+func identity(payload []byte) (Identity, error) {
+	c, err := strictObject(payload)
 	if err != nil {
 		return Identity{}, ErrMalformed
 	}
-	if iss, _, err := stringOf(c, "iss"); err != nil || iss != v.o.Issuer {
-		return Identity{}, ErrIssuer
-	}
-	if !hasAudience(c["aud"], v.o.Audience) {
-		return Identity{}, ErrAudience
-	}
-	now, skew := v.o.Now(), v.o.Skew
-	exp, okExp, errExp := numericDate(c, "exp")
-	iat, okIat, errIat := numericDate(c, "iat")
-	if !okExp || !okIat || errExp != nil || errIat != nil {
-		return Identity{}, ErrClaims
-	}
-	if !now.Before(exp.Add(skew)) {
-		return Identity{}, ErrExpired
-	}
-	if iat.After(now.Add(skew)) {
-		return Identity{}, ErrNotYetValid
-	}
-	if exp.Sub(iat) > v.o.MaxLifetime {
-		return Identity{}, ErrLifetime
-	}
-	if !exp.After(iat) {
-		return Identity{}, ErrClaims
-	}
-	if nbf, ok, err := numericDate(c, "nbf"); err != nil {
-		return Identity{}, ErrClaims
-	} else if ok && nbf.After(now.Add(skew)) {
-		return Identity{}, ErrNotYetValid
-	}
-	id := Identity{Issuer: v.o.Issuer, Expiry: exp}
+	var id Identity
 	if err := kubernetesClaims(c, &id); err != nil {
 		return Identity{}, err
 	}
@@ -150,33 +70,7 @@ func (v *Verifier) claims(b []byte) (Identity, error) {
 	if err != nil || sub != "system:serviceaccount:"+id.Namespace+":"+id.ServiceAccount {
 		return Identity{}, ErrClaims
 	}
-	if jti, ok, err := stringOf(c, "jti"); err != nil {
-		return Identity{}, ErrClaims
-	} else if ok {
-		id.TokenID = jti
-	}
 	return id, nil
-}
-
-// hasAudience reports whether aud, a string or an array of strings, holds want.
-func hasAudience(raw json.RawMessage, want string) bool {
-	if raw == nil {
-		return false
-	}
-	var one string
-	if json.Unmarshal(raw, &one) == nil {
-		return one == want
-	}
-	var many []string
-	if json.Unmarshal(raw, &many) != nil {
-		return false
-	}
-	for _, a := range many {
-		if a == want {
-			return true
-		}
-	}
-	return false
 }
 
 // kubernetesClaims reads kubernetes.io: the namespace, the ServiceAccount and the pod are required, the node is carried when present.

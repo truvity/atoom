@@ -2,6 +2,10 @@
 // (record 0027): the token check of the network listener of github.com/truvity/atoom/socket, which hands it to the listener through
 // socket.TokenAuthenticator. It uses the standard library only.
 //
+// It is the Kubernetes ServiceAccount profile of [github.com/truvity/atoom/socket/jwks] (record 0046), which holds the rules of the
+// verification: one issuer, RS256 and ES256, a typ absent or "JWT", iat required, and the longest lifetime. What stays here is the
+// extraction of the kubernetes.io claims into an [Identity].
+//
 // A token is accepted when, in this order: the Authorization header is "Bearer" and at most 16 KiB; the token is three parts of strict
 // base64url; its header is one strict JSON object with alg RS256 or ES256, a kid, a typ absent or "JWT", and none of crit, jku, jwk, x5u
 // and x5c; the key set has the kid, of the header's algorithm (an RSA key of 2048 bits or more); the signature verifies; iss is the
@@ -16,25 +20,20 @@
 //
 // The key set is fetched in the background from the issuer's discovery document (or a configured URL), refreshed every 15 minutes (or
 // at the answer's Cache-Control max-age, when it is between 5 minutes and 24 hours), fetched again for an unknown kid at most once per
-// 30 seconds by one fetch that every waiting request shares, and kept for at most 24 hours when a refresh fails.
+// 30 seconds by one fetch that every waiting request shares, and kept for at most 24 hours when a refresh fails. The fetch is https
+// only, follows no redirect and reads no proxy variable; the key endpoint may be on a loopback or private address (the API server of
+// the cluster), and never on a link-local one.
 package satoken
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"log/slog"
-	"math/big"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/truvity/atoom/socket/jwks"
 )
 
 // Error is the refusal of a token: a fixed word for the log.
@@ -57,28 +56,28 @@ const (
 	ErrKeys        Error = "keys"          // no key set recent enough to verify with
 )
 
-// Limits and defaults of record 0027.
+// Limits and defaults of record 0027 (the package jwks holds them).
 const (
 	// MaxTokenSize bounds the value of the Authorization header.
-	MaxTokenSize = 16 << 10
+	MaxTokenSize = jwks.DefaultMaxTokenSize
 	// DefaultSkew is the clock skew allowed by default; MaxSkew is the most that Options.Skew may be.
-	DefaultSkew = 60 * time.Second
-	MaxSkew     = 5 * time.Minute
+	DefaultSkew = jwks.DefaultSkew
+	MaxSkew     = jwks.MaxSkew
 	// DefaultMaxLifetime is the longest lifetime (exp - iat) accepted by default.
-	DefaultMaxLifetime = 24 * time.Hour
+	DefaultMaxLifetime = jwks.DefaultMaxLifetime
 	// DefaultKeepLastGood is how long the last key set that was fetched is used when the fetches fail.
-	DefaultKeepLastGood = 24 * time.Hour
+	DefaultKeepLastGood = jwks.DefaultKeepLastGood
 	// RefreshEvery is how often the key set is fetched, unless the answer's max-age says otherwise within [MinMaxAge, MaxMaxAge].
-	RefreshEvery = 15 * time.Minute
-	MinMaxAge    = 5 * time.Minute
-	MaxMaxAge    = 24 * time.Hour
+	RefreshEvery = jwks.RefreshEvery
+	MinMaxAge    = jwks.MinMaxAge
+	MaxMaxAge    = jwks.MaxMaxAge
 	// UnknownKidEvery bounds the fetches that an unknown kid causes.
-	UnknownKidEvery = 30 * time.Second
+	UnknownKidEvery = jwks.DefaultUnknownKidFloor
 	// RetryEvery is when a failed fetch is tried again by the background loop.
-	RetryEvery = 30 * time.Second
+	RetryEvery = jwks.RetryEvery
 	// FetchTimeout and MaxKeySetSize bound one fetch (the discovery document and the key set each).
-	FetchTimeout  = 10 * time.Second
-	MaxKeySetSize = 256 << 10
+	FetchTimeout  = jwks.FetchTimeout
+	MaxKeySetSize = jwks.MaxKeySetSize
 )
 
 // Options configure a Verifier.
@@ -125,17 +124,7 @@ type Identity struct {
 
 // Verifier verifies tokens of one issuer and one audience. It is safe for use from several goroutines.
 type Verifier struct {
-	ctx     context.Context // the fetches run until it ends
-	o       Options
-	client  *http.Client
-	srcHost string
-
-	mu           sync.Mutex
-	keys         map[string][]publicKey // by kid
-	fetched      time.Time              // when the keys were fetched (o.Now)
-	inflight     chan struct{}
-	lastKidFetch time.Time
-	next         time.Duration // when the loop fetches again
+	v *jwks.Verifier
 }
 
 // New checks the options and starts fetching the key set in the background, until ctx ends. Until the first key set is in, every
@@ -151,61 +140,34 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 	case o.MaxLifetime < 0 || o.KeepLastGood < 0:
 		return nil, errors.New("satoken: a duration is not negative")
 	}
-	if o.Skew == 0 {
-		o.Skew = DefaultSkew
-	}
-	if o.MaxLifetime == 0 {
-		o.MaxLifetime = DefaultMaxLifetime
-	}
-	if o.KeepLastGood == 0 {
-		o.KeepLastGood = DefaultKeepLastGood
-	}
-	if o.Now == nil {
-		o.Now = time.Now
-	}
-	if o.Logger == nil {
-		o.Logger = slog.Default()
-	}
-	src := o.JWKSURL
-	if src == "" {
-		src = o.Issuer
-	}
-	u, err := url.Parse(src)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		if o.JWKSURL == "" {
-			return nil, errors.New("satoken: without a key-set URL the issuer is an https URL (its discovery document)")
-		}
-		return nil, errors.New("satoken: the key-set URL is an https URL")
-	}
-	if o.JWKSCAFile != "" {
-		if _, err := rootsOf(o.JWKSCAFile); err != nil {
-			return nil, err
-		}
-	}
-	v := &Verifier{ctx: ctx, o: o, srcHost: u.Host, next: RefreshEvery}
-	v.client = &http.Client{
-		Timeout: FetchTimeout,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 3 || r.URL.Scheme != "https" {
-				return errors.New("a redirect that is not https, or too many")
-			}
-			return nil
+	v, err := jwks.New(ctx, jwks.Options{
+		Profile: jwks.Profile{
+			Audiences:   []string{o.Audience},
+			Algorithms:  []jwks.Algorithm{jwks.RS256, jwks.ES256},
+			Types:       []string{jwks.TypeAbsent, jwks.TypeJWT},
+			Skew:        o.Skew,
+			MaxLifetime: o.MaxLifetime,
 		},
+		Issuers: []jwks.Issuer{{
+			Name:       o.Issuer,
+			JWKSURI:    o.JWKSURL,
+			CAFile:     o.JWKSCAFile,
+			BearerFile: o.JWKSBearerFile,
+			// The key endpoint is the cluster's API server, which is on a private address (and a test issuer is on the loopback).
+			AllowPrivate: true,
+		}},
+		KeepLastGood: o.KeepLastGood,
+		Now:          o.Now,
+		Logger:       o.Logger,
+	})
+	if err != nil {
+		return nil, errors.New("satoken: " + strings.TrimPrefix(err.Error(), "jwks: "))
 	}
-	go v.loop(ctx)
-	return v, nil
+	return &Verifier{v: v}, nil
 }
 
 // Ready reports whether the verifier holds a key set recent enough to verify with: for the readiness of the host.
-func (v *Verifier) Ready() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.freshLocked()
-}
-
-func (v *Verifier) freshLocked() bool {
-	return v.keys != nil && v.o.Now().Sub(v.fetched) <= v.o.KeepLastGood
-}
+func (v *Verifier) Ready() bool { return v.v.Ready() }
 
 // Verify reads the Authorization header of a request and verifies its bearer token.
 func (v *Verifier) Verify(ctx context.Context, h http.Header) (Identity, error) {
@@ -225,177 +187,47 @@ func (v *Verifier) Verify(ctx context.Context, h http.Header) (Identity, error) 
 
 // VerifyToken verifies a token.
 func (v *Verifier) VerifyToken(ctx context.Context, token string) (Identity, error) {
-	if len(token) > MaxTokenSize {
-		return Identity{}, ErrMalformed
+	res, err := v.v.Verify(ctx, token)
+	if err != nil {
+		return Identity{}, refusal(err)
 	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return Identity{}, ErrMalformed
-	}
-	var raw [3][]byte
-	for i, p := range parts {
-		b, err := base64.RawURLEncoding.Strict().DecodeString(p)
-		if err != nil || len(b) == 0 {
-			return Identity{}, ErrMalformed
-		}
-		raw[i] = b
-	}
-	alg, kid, err := parseHeader(raw[0])
+	id, err := identity(res.Payload)
 	if err != nil {
 		return Identity{}, err
 	}
-	key, err := v.key(ctx, kid, alg)
-	if err != nil {
-		return Identity{}, err
-	}
-	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if !key.verify(digest[:], raw[2]) {
-		return Identity{}, ErrSignature
-	}
-	return v.claims(raw[1])
+	id.Issuer = res.Issuer
+	id.Expiry = res.Claims.ExpiresAt
+	id.TokenID = res.Claims.ID
+	return id, nil
 }
 
-// key finds the key of kid and alg, fetching the key set once more when the kid is not known.
-func (v *Verifier) key(ctx context.Context, kid, alg string) (publicKey, error) {
-	v.mu.Lock()
-	if !v.freshLocked() {
-		v.mu.Unlock()
-		return publicKey{}, ErrKeys
+// refusal maps a refusal of the package jwks to the word of this package: the rules of the header (an algorithm or a typ outside the
+// profile) are "malformed" here, and an ID token's claims are "claims".
+func refusal(err error) error {
+	var e jwks.Error
+	if !errors.As(err, &e) {
+		return ErrMalformed
 	}
-	if k, ok := v.lookupLocked(kid, alg); ok {
-		v.mu.Unlock()
-		return k, nil
+	switch e {
+	case jwks.ErrKid:
+		return ErrKid
+	case jwks.ErrSignature:
+		return ErrSignature
+	case jwks.ErrIssuer:
+		return ErrIssuer
+	case jwks.ErrAudience:
+		return ErrAudience
+	case jwks.ErrExpired:
+		return ErrExpired
+	case jwks.ErrNotYetValid:
+		return ErrNotYetValid
+	case jwks.ErrLifetime:
+		return ErrLifetime
+	case jwks.ErrClaims, jwks.ErrIDToken:
+		return ErrClaims
+	case jwks.ErrKeys:
+		return ErrKeys
+	default: // malformed, algorithm, typ
+		return ErrMalformed
 	}
-	if _, known := v.keys[kid]; known {
-		// The kid is known with another algorithm: a fetch would not change that.
-		v.mu.Unlock()
-		return publicKey{}, ErrKid
-	}
-	var wait chan struct{}
-	switch {
-	case v.inflight != nil:
-		wait = v.inflight
-	case v.lastKidFetch.IsZero() || v.o.Now().Sub(v.lastKidFetch) >= UnknownKidEvery:
-		v.lastKidFetch = v.o.Now()
-		wait = v.startFetchLocked(v.ctx)
-	}
-	v.mu.Unlock()
-	if wait == nil {
-		return publicKey{}, ErrKid
-	}
-	select {
-	case <-wait:
-	case <-ctx.Done():
-		return publicKey{}, ErrKid
-	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if !v.freshLocked() {
-		return publicKey{}, ErrKeys
-	}
-	if k, ok := v.lookupLocked(kid, alg); ok {
-		return k, nil
-	}
-	return publicKey{}, ErrKid
-}
-
-func (v *Verifier) lookupLocked(kid, alg string) (publicKey, bool) {
-	for _, k := range v.keys[kid] {
-		if k.alg == alg {
-			return k, true
-		}
-	}
-	return publicKey{}, false
-}
-
-// loop fetches the key set at the start and then at each refresh, until ctx ends.
-func (v *Verifier) loop(ctx context.Context) {
-	for {
-		v.mu.Lock()
-		wait := v.inflight
-		if wait == nil {
-			wait = v.startFetchLocked(ctx)
-		}
-		v.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return
-		}
-		v.mu.Lock()
-		next := v.next
-		v.mu.Unlock()
-		t := time.NewTimer(next)
-		select {
-		case <-t.C:
-		case <-ctx.Done():
-			t.Stop()
-			return
-		}
-	}
-}
-
-// startFetchLocked starts one fetch, which every caller shares, and returns the channel closed when it is done. v.mu is held.
-func (v *Verifier) startFetchLocked(ctx context.Context) chan struct{} {
-	done := make(chan struct{})
-	v.inflight = done
-	go func() {
-		keys, maxAge, err := v.fetch(ctx)
-		v.mu.Lock()
-		if err != nil {
-			v.next = RetryEvery
-			v.o.Logger.Warn("satoken: the key set was not fetched; the last one is kept", "issuer", v.o.Issuer, "error", err,
-				"last_fetched", v.fetched)
-		} else {
-			v.keys, v.fetched = keys, v.o.Now()
-			v.next = nextRefresh(maxAge)
-		}
-		v.inflight = nil
-		v.mu.Unlock()
-		close(done)
-	}()
-	return done
-}
-
-// nextRefresh is when the key set is fetched again after a good fetch: at the answer's max-age when it is within [MinMaxAge, MaxMaxAge],
-// else RefreshEvery.
-func nextRefresh(maxAge time.Duration) time.Duration {
-	if maxAge >= MinMaxAge && maxAge <= MaxMaxAge {
-		return maxAge
-	}
-	return RefreshEvery
-}
-
-// publicKey is one key of the key set.
-type publicKey struct {
-	alg string
-	pub crypto.PublicKey
-}
-
-func (k publicKey) verify(digest, sig []byte) bool {
-	switch pub := k.pub.(type) {
-	case *rsa.PublicKey:
-		return rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest, sig) == nil
-	case *ecdsa.PublicKey:
-		if len(sig) != 64 {
-			return false
-		}
-		r, s := new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])
-		return ecdsa.Verify(pub, digest, r, s)
-	default:
-		return false
-	}
-}
-
-// readSecretFile reads a small file whose content is a token.
-func readSecretFile(path string) (string, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // the host names the file
-	if err != nil {
-		return "", err
-	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
-		return "", errors.New("the bearer token file is empty")
-	}
-	return s, nil
 }
