@@ -54,6 +54,8 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0043](0043-a-scoped-handler-of-the-item-port.md) | A scoped handler of the item port: one tenant sees only the keys under its prefix, over any driver (accepted in part: built, the three questions at its end are open) | 2026-12-08 |
 | [0044](0044-an-idempotency-key-on-add-and-count.md) | An idempotency key on `Add` and `Count`: a repeat adds nothing and answers the first answer; kept as long as the counter; a capability, never emulated (accepted) | 2026-12-10 |
 | [0045](0045-release-tags-are-cut-by-the-release-bot.md) | Release tags are cut by the release bot, annotated and unsigned; the module tags are made by the release workflow; the heading of a release has the `v`; the signed hand-made tags stay as break-glass (partly supersedes 0007) | 2026-12-10 |
+| [0046](0046-a-shared-remote-jwks-verifier-with-token-profiles.md) | A shared remote-JWKS verifier with token profiles: a new package `socket/jwks` of the `socket` module, standard library only; the caller sets the issuers, audience, algorithms, `typ`, lifetime and size; the fetch is hardened; `socket/satoken` is rebuilt on it (proposed) | 2026-12-15 |
+| [0047](0047-socket-spiffe-follows-the-canonical-workload-name-form.md) | `socket/spiffe` follows the canonical workload name form, `spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>`, with the cluster in it; a breaking change of the next minor version (proposed; refines 0027) | 2026-12-15 |
 
 0039 is not used.
 
