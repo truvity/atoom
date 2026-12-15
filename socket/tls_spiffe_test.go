@@ -19,7 +19,11 @@ import (
 // The network listener with the SPIFFE authenticator (record 0027, Q8 B): the client presents a workload certificate, the server
 // verifies it against the trust bundle and reads the Workload from its URI name.
 
-const trustDomain = "cluster.example"
+const (
+	trustDomain = "cluster.example"
+	cluster     = "prod-1"
+	baseID      = "spiffe://" + trustDomain + "/k8s/" + cluster
+)
 
 type spiffeNet struct {
 	network
@@ -31,7 +35,7 @@ func serveSPIFFE(t *testing.T, allow socket.Allow) spiffeNet {
 	td := sockettest.NewCA(t, "trust domain CA")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	v, err := spiffe.New(ctx, spiffe.Options{TrustDomain: trustDomain, BundleFile: td.File()})
+	v, err := spiffe.New(ctx, spiffe.Options{TrustDomain: trustDomain, Cluster: cluster, BundleFile: td.File()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +68,7 @@ func (n spiffeNet) dialID(t *testing.T, ca *sockettest.CA, uri string) *http.Cli
 
 func TestAWorkloadCertificateReachesTheHandlerAsItsWorkload(t *testing.T) {
 	n := serveSPIFFE(t, socket.Allow{})
-	got, err := askWith(n.dialID(t, n.td, "spiffe://"+trustDomain+"/ns/ns1/sa/writer"))
+	got, err := askWith(n.dialID(t, n.td, baseID+"/ns/ns1/sa/writer"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +86,10 @@ func TestAClientWithoutAGoodCertificateIsRefusedBeforeTheHandlerInEveryShape(t *
 		detail string
 	}{
 		{"no certificate (a token only)", n.dial(t, "ns1/writer"), "missing"},
-		{"a certificate of another CA", n.dialID(t, other, "spiffe://"+trustDomain+"/ns/ns1/sa/writer"), "signature"},
-		{"another trust domain", n.dialID(t, n.td, "spiffe://other.example/ns/ns1/sa/writer"), "issuer"},
+		{"a certificate of another CA", n.dialID(t, other, baseID+"/ns/ns1/sa/writer"), "signature"},
+		{"another trust domain", n.dialID(t, n.td, "spiffe://other.example/k8s/"+cluster+"/ns/ns1/sa/writer"), "issuer"},
+		{"another cluster", n.dialID(t, n.td, "spiffe://"+trustDomain+"/k8s/prod-2/ns/ns1/sa/writer"), "issuer"},
+		{"the form with no cluster", n.dialID(t, n.td, "spiffe://"+trustDomain+"/ns/ns1/sa/writer"), "malformed"},
 		{"not a workload's ID", n.dialID(t, n.td, "spiffe://"+trustDomain+"/node/n1"), "malformed"},
 	}
 	heard := 0
@@ -104,27 +110,27 @@ func TestAClientWithoutAGoodCertificateIsRefusedBeforeTheHandlerInEveryShape(t *
 
 func TestTheHostsRuleDecidesOnTheCertificatesWorkload(t *testing.T) {
 	n := serveSPIFFE(t, socket.AllowCaller(func(c socket.Caller, _ string) string {
-		if c.Workload.String() == "sa:ns1/writer" && c.Workload.Issuer == "spiffe://"+trustDomain {
+		if c.Workload.String() == "sa:ns1/writer" && c.Workload.Issuer == "spiffe://"+trustDomain && c.Workload.Cluster == cluster {
 			return ""
 		}
 		return "role"
 	}))
-	if _, err := askWith(n.dialID(t, n.td, "spiffe://"+trustDomain+"/ns/ns1/sa/writer")); err != nil {
+	if _, err := askWith(n.dialID(t, n.td, baseID+"/ns/ns1/sa/writer")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := askWith(n.dialID(t, n.td, "spiffe://"+trustDomain+"/ns/ns1/sa/reader"))
+	_, err := askWith(n.dialID(t, n.td, baseID+"/ns/ns1/sa/reader"))
 	wantRefusal(t, "another account", err, connect.CodePermissionDenied, "role")
 }
 
 func TestARotatedClientCertificateIsPresentedAtTheNextConnection(t *testing.T) {
 	t.Cleanup(socket.SetReloadEvery(50 * time.Millisecond))
 	n := serveSPIFFE(t, socket.Allow{})
-	cert, key := clientFiles(t, n.td, "spiffe://"+trustDomain+"/ns/ns1/sa/first")
+	cert, key := clientFiles(t, n.td, baseID+"/ns/ns1/sa/first")
 	hc := n.dialCert(t, cert, key)
 	if got, err := askWith(hc); err != nil || got.GetReason() != "sa:ns1/first" {
 		t.Fatalf("first: %v %v", got, err)
 	}
-	n.td.Issue(t, sockettest.Leaf{URIs: []string{"spiffe://" + trustDomain + "/ns/ns1/sa/second"}, Client: true}).Write(t, cert, key)
+	n.td.Issue(t, sockettest.Leaf{URIs: []string{baseID + "/ns/ns1/sa/second"}, Client: true}).Write(t, cert, key)
 	time.Sleep(100 * time.Millisecond)
 	hc.CloseIdleConnections()
 	if got, err := askWith(hc); err != nil || got.GetReason() != "sa:ns1/second" {
@@ -134,7 +140,7 @@ func TestARotatedClientCertificateIsPresentedAtTheNextConnection(t *testing.T) {
 
 func TestDialTLSTakesACertificatePairTogether(t *testing.T) {
 	ca := sockettest.NewCA(t, "ca")
-	cert, key := clientFiles(t, ca, "spiffe://"+trustDomain+"/ns/a/sa/b")
+	cert, key := clientFiles(t, ca, baseID+"/ns/a/sa/b")
 	for what, cfg := range map[string]socket.DialConfig{
 		"a certificate without its key": {Address: "seal.example:8443", CAFile: ca.File(), CertFile: cert},
 		"a key without its certificate": {Address: "seal.example:8443", CAFile: ca.File(), KeyFile: key},
@@ -165,7 +171,7 @@ func TestTheFlagsSelectTokensOrSPIFFE(t *testing.T) {
 		return f.Config(ctx)
 	}
 	base := []string{"--listen", "127.0.0.1:0", "--tls-cert", cert, "--tls-key", key}
-	cfg, err := parse(append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-bundle", ca.File())...)
+	cfg, err := parse(append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-cluster", cluster, "--spiffe-bundle", ca.File())...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,10 +179,11 @@ func TestTheFlagsSelectTokensOrSPIFFE(t *testing.T) {
 		t.Fatal("a SPIFFE authenticator with its bundle is not ready")
 	}
 	for what, args := range map[string][]string{
-		"both kinds":                   append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-bundle", ca.File(), "--token-issuer", "https://issuer.example"),
-		"a token flag with SPIFFE":     append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-bundle", ca.File(), "--token-max-lifetime", "1h"),
-		"a trust domain and no bundle": append(base, "--spiffe-trust-domain", trustDomain),
-		"a bundle and no trust domain": append(base, "--spiffe-bundle", ca.File()),
+		"both kinds":                   append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-cluster", cluster, "--spiffe-bundle", ca.File(), "--token-issuer", "https://issuer.example"),
+		"a token flag with SPIFFE":     append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-cluster", cluster, "--spiffe-bundle", ca.File(), "--token-max-lifetime", "1h"),
+		"a trust domain and no bundle": append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-cluster", cluster),
+		"a bundle and no trust domain": append(base, "--spiffe-cluster", cluster, "--spiffe-bundle", ca.File()),
+		"no cluster":                   append(base, "--spiffe-trust-domain", trustDomain, "--spiffe-bundle", ca.File()),
 		"neither":                      base,
 	} {
 		if _, err := parse(args...); err == nil {

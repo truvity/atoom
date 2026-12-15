@@ -6,9 +6,11 @@
 // A client is accepted when it presented a certificate that is valid now, chains to the trust bundle (the certificates after the first
 // one it sent are the intermediates) for client authentication, and then, read only once it verified, is not a CA and has exactly one
 // URI name, a SPIFFE ID of the
-// configured trust domain of the form spiffe://<trust-domain>/ns/<namespace>/sa/<name>. Every refusal is an [Error], a fixed word for
-// the log: "missing" (no certificate), "malformed" (not one SPIFFE ID of that form), "signature" (it does not chain to the bundle, or is
-// not for client authentication), "expired" (not valid now), "issuer" (another trust domain).
+// configured trust domain and cluster of the canonical workload name form
+// spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa> (record 0047), and of that form only: the form with no cluster,
+// spiffe://<trust-domain>/ns/<namespace>/sa/<sa>, is "malformed". Every refusal is an [Error], a fixed word for the log: "missing" (no
+// certificate), "malformed" (not one SPIFFE ID of that form), "signature" (it does not chain to the bundle, or is not for client
+// authentication), "expired" (not valid now), "issuer" (another trust domain, or another cluster of this one).
 //
 // The bundle file is read at the start and again every 30 seconds; a read that fails keeps the bundle it had and is logged.
 package spiffe
@@ -48,6 +50,10 @@ var reloadEvery = 30 * time.Second
 type Options struct {
 	// TrustDomain is the trust domain whose workloads are accepted, such as "cluster.example". Required.
 	TrustDomain string
+	// Cluster is the name of the cluster whose workloads are accepted, such as "prod-1": the <cluster> element of the ID's path. A peer
+	// that names another cluster is refused as "issuer", as one of another trust domain is. Required: an empty name is an error at New,
+	// not a pass. A host that serves workloads of several clusters makes one Verifier for each.
+	Cluster string
 	// BundleFile is the PEM file of the trust domain's CA certificates (the ca.crt that csi-driver-spiffe writes beside the workload's
 	// certificate, or a bundle a host distributes). Required.
 	BundleFile string
@@ -59,14 +65,15 @@ type Options struct {
 
 // ID is what a verified certificate says.
 type ID struct {
-	URI            string // spiffe://<trust-domain>/ns/<namespace>/sa/<name>
+	URI            string // spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>
 	TrustDomain    string
+	Cluster        string
 	Namespace      string
 	ServiceAccount string
 	Expiry         time.Time
 }
 
-// Verifier verifies client certificates of one trust domain. It is safe for use from several goroutines.
+// Verifier verifies client certificates of one trust domain and one cluster. It is safe for use from several goroutines.
 type Verifier struct {
 	o Options
 
@@ -79,6 +86,8 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 	switch {
 	case o.TrustDomain == "" || strings.ContainsAny(o.TrustDomain, "/:@") || strings.ToLower(o.TrustDomain) != o.TrustDomain:
 		return nil, errors.New("spiffe: a trust domain is required, a lower-case name with no scheme or path")
+	case !segment(o.Cluster):
+		return nil, errors.New("spiffe: a cluster name is required, one path segment of letters, digits, '.', '-' and '_'")
 	case o.BundleFile == "":
 		return nil, errors.New("spiffe: a trust bundle file is required")
 	}
@@ -177,11 +186,21 @@ func (v *Verifier) idOf(leaf *x509.Certificate) (ID, error) {
 		return ID{}, ErrIssuer
 	}
 	parts := strings.Split(u.EscapedPath(), "/")
-	// "", "ns", <namespace>, "sa", <name>
-	if len(parts) != 5 || parts[0] != "" || parts[1] != "ns" || parts[3] != "sa" || !segment(parts[2]) || !segment(parts[4]) {
+	// "", "k8s", <cluster>, "ns", <namespace>, "sa", <sa>
+	if len(parts) != 7 || parts[0] != "" || parts[1] != "k8s" || parts[3] != "ns" || parts[5] != "sa" ||
+		!segment(parts[2]) || !segment(parts[4]) || !segment(parts[6]) {
 		return ID{}, ErrMalformed
 	}
-	return ID{URI: (&url.URL{Scheme: "spiffe", Host: u.Host, Path: u.Path}).String(), TrustDomain: u.Host, Namespace: parts[2], ServiceAccount: parts[4]}, nil
+	if parts[2] != v.o.Cluster {
+		return ID{}, ErrIssuer
+	}
+	return ID{
+		URI:            (&url.URL{Scheme: "spiffe", Host: u.Host, Path: u.Path}).String(),
+		TrustDomain:    u.Host,
+		Cluster:        parts[2],
+		Namespace:      parts[4],
+		ServiceAccount: parts[6],
+	}, nil
 }
 
 // segment reports whether s is a path segment of a SPIFFE ID as a Kubernetes name may be: letters, digits, ".", "-" and "_", not "."

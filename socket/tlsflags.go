@@ -23,10 +23,11 @@ import (
 //	--token-jwks-bearer-file FILE a bearer token sent with the fetch of the key set (the pod's own token, for the API server's)
 //	--token-max-lifetime DURATION the longest lifetime of a token (exp - iat) accepted; default 24h
 //	--spiffe-trust-domain NAME    the trust domain of the SPIFFE workload certificates accepted, in place of tokens
+//	--spiffe-cluster NAME         the cluster of those workloads, the <cluster> of spiffe://<trust-domain>/k8s/<cluster>/ns/<ns>/sa/<sa>
 //	--spiffe-bundle FILE          the PEM file of that trust domain's CA certificates, read again every 30 seconds
 //
 // The configuration selects the authenticator: the --token-* flags verify projected ServiceAccount tokens ([TokenAuthenticator]); the
-// two --spiffe-* flags, given together and with no --token-* flag, verify SPIFFE workload certificates ([SPIFFEAuthenticator]). The
+// three --spiffe-* flags, given together and with no --token-* flag, verify SPIFFE workload certificates ([SPIFFEAuthenticator]). The
 // host names its callers and sets TLSConfig.Allow with [AllowCaller]; ServeTLS refuses a configuration without it.
 type TLSFlags struct {
 	listen, cert, key           string
@@ -34,7 +35,8 @@ type TLSFlags struct {
 	jwksURL, jwksCA, jwksBearer string
 	maxLifetime                 time.Duration
 	lifetimeSet                 bool
-	trustDomain, bundle         string
+	trustDomain, cluster        string
+	bundle                      string
 }
 
 // Register adds the flags to fs. Call it before fs.Parse, and [TLSFlags.Config] after.
@@ -57,6 +59,7 @@ func (f *TLSFlags) Register(fs *flag.FlagSet) {
 		return nil
 	})
 	fs.StringVar(&f.trustDomain, "spiffe-trust-domain", "", "the trust domain of the SPIFFE workload certificates accepted, in place of tokens")
+	fs.StringVar(&f.cluster, "spiffe-cluster", "", "the cluster of the SPIFFE workloads accepted, the <cluster> of the ID's path (with --spiffe-trust-domain)")
 	fs.StringVar(&f.bundle, "spiffe-bundle", "", "the PEM file of the trust domain's CA certificates (with --spiffe-trust-domain)")
 }
 
@@ -73,22 +76,22 @@ func (f *TLSFlags) Config(ctx context.Context) (TLSConfig, error) {
 	}
 	cfg := TLSConfig{Listen: f.listen, CertFile: f.cert, KeyFile: f.key}
 	tokens := f.issuer != "" || f.audience != "" || f.jwksURL != "" || f.jwksCA != "" || f.jwksBearer != "" || f.lifetimeSet
-	certificates := f.trustDomain != "" || f.bundle != ""
+	certificates := f.trustDomain != "" || f.cluster != "" || f.bundle != ""
 	switch {
 	case tokens && certificates:
 		return TLSConfig{}, errors.New("the --token-* flags and the --spiffe-* flags exclude each other: one authenticator")
 	case certificates:
-		if f.trustDomain == "" || f.bundle == "" {
-			return TLSConfig{}, errors.New("--spiffe-trust-domain and --spiffe-bundle go together")
+		if f.trustDomain == "" || f.cluster == "" || f.bundle == "" {
+			return TLSConfig{}, errors.New("--spiffe-trust-domain, --spiffe-cluster and --spiffe-bundle go together")
 		}
-		v, err := spiffe.New(ctx, spiffe.Options{TrustDomain: f.trustDomain, BundleFile: f.bundle})
+		v, err := spiffe.New(ctx, spiffe.Options{TrustDomain: f.trustDomain, Cluster: f.cluster, BundleFile: f.bundle})
 		if err != nil {
 			return TLSConfig{}, err
 		}
 		cfg.Authenticator = SPIFFEAuthenticator(v)
 		return cfg, nil
 	case f.issuer == "" || f.audience == "":
-		return TLSConfig{}, errors.New("--token-issuer and --token-audience are required (or --spiffe-trust-domain and --spiffe-bundle)")
+		return TLSConfig{}, errors.New("--token-issuer and --token-audience are required (or --spiffe-trust-domain, --spiffe-cluster and --spiffe-bundle)")
 	}
 	v, err := satoken.New(ctx, satoken.Options{
 		Issuer:         f.issuer,

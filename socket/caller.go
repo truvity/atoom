@@ -39,9 +39,10 @@ type Caller struct {
 }
 
 // Workload is what an authenticator verified about a caller on the network listener: for a projected Kubernetes ServiceAccount token,
-// its claims (socket/satoken).
+// its claims (socket/satoken); for a SPIFFE workload certificate, the parts of its ID (socket/spiffe).
 type Workload struct {
-	Issuer            string // the token's iss, equal to the configured issuer
+	Issuer            string // the token's iss, equal to the configured issuer; "spiffe://<trust-domain>" for a certificate
+	Cluster           string // the <cluster> of a certificate's ID (record 0047), the one cluster its verifier admits; empty for a token
 	Namespace         string // kubernetes.io.namespace
 	ServiceAccount    string // kubernetes.io.serviceaccount.name
 	ServiceAccountUID string // kubernetes.io.serviceaccount.uid
@@ -50,7 +51,9 @@ type Workload struct {
 	TokenID           string // jti, when the cluster sets it: for the record of a call, not for a rule
 }
 
-// String is "sa:<namespace>/<name>": the name for a log, and for a host that keys its rules by it.
+// String is "sa:<namespace>/<name>": the name for a log, and for a host that keys its rules by it. It has no cluster: the listener's
+// authenticator admits one cluster (a token's issuer, a certificate's Verifier.Cluster), so the name is not ambiguous on it. A rule that
+// must name the cluster reads Cluster.
 func (w Workload) String() string { return "sa:" + w.Namespace + "/" + w.ServiceAccount }
 
 type callerKey struct{}

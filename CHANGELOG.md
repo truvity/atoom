@@ -5,6 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Changed
+
+- **`socket/spiffe`: BREAKING, a workload certificate is accepted only in the canonical form `spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>`** ([record 0047](docs/decisions/0047-socket-spiffe-follows-the-canonical-workload-name-form.md); Go only; the wire does not change). The path has seven elements, `k8s`, `ns` and `sa` at fixed places, each of `<cluster>`, `<namespace>` and `<sa>` a segment as a Kubernetes name may be. The form with no cluster, `spiffe://<trust-domain>/ns/<namespace>/sa/<sa>`, is refused as `malformed`. `spiffe.Options` gains `Cluster`, required: the verifier admits the workloads of that one cluster, a certificate that names another is refused as `issuer` (as another trust domain is), and an empty or malformed `Cluster` is an error at `spiffe.New`, not a pass. `spiffe.ID` and `socket.Workload` gain `Cluster` (empty for a token). `Workload.String()` stays `sa:<namespace>/<name>`, with no cluster, so a host's rules keyed by it keep working: a verifier admits one cluster, so the name is not ambiguous on its listener, and a rule that must name the cluster reads `Workload.Cluster`. `socket.TLSFlags` gains `--spiffe-cluster`, which goes with `--spiffe-trust-domain` and `--spiffe-bundle`. The tests and the socket guard page follow; no other part of the repository reads the form. The Rust half has no SPIFFE authenticator and does not change.
+
+### Upgrade (breaking)
+
+- **`socket/spiffe` and `socket.TLSFlags` (Go):** a host that builds `spiffe.Options` sets `Cluster` (`spiffe.New` refuses it empty), and a host that registers `socket.TLSFlags` and selects SPIFFE gives `--spiffe-cluster NAME` beside `--spiffe-trust-domain` and `--spiffe-bundle` (the three go together). The certificates the host serves must carry the canonical name in their one URI name: an issuer that writes `spiffe://<trust-domain>/ns/<namespace>/sa/<sa>` (as csi-driver-spiffe does by default) is configured to write `spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>`, or its certificates are refused as `malformed`. A host that compares `spiffe.ID` values with `==` or builds one in a test adds the `Cluster` field.
+
 ## v0.17.0 - 2026-12-12
 
 One version for the whole repository: every library is tagged 0.17.0, changed or not.
