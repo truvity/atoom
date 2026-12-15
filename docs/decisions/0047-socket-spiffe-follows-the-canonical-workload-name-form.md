@@ -1,6 +1,6 @@
 # 0047. `socket/spiffe` follows the canonical workload name form, with the cluster in it
 
-Status: proposed, 2026-12-15 (owner decision, 2026-12-15: the canonical Kubernetes workload name is `spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>`; the change is built later). Refines [0027](0027-a-network-listener-with-tls-and-workload-identity.md), whose SPIFFE authenticator reads the form without a cluster.
+Status: accepted, 2026-12-15 (owner decision, 2026-12-15: the canonical Kubernetes workload name is `spiffe://<trust-domain>/k8s/<cluster>/ns/<namespace>/sa/<sa>`; built in [pull request #196](https://github.com/truvity/atoom/pull/196) for 0.18.0). Refines [0027](0027-a-network-listener-with-tls-and-workload-identity.md), whose SPIFFE authenticator reads the form without a cluster.
 
 ## Context
 

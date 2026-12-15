@@ -1,6 +1,6 @@
 # 0046. A shared remote-JWKS verifier with token profiles: one package, the caller sets the profile
 
-Status: proposed, 2026-12-15 ([issue #162](https://github.com/truvity/atoom/issues/162)). Builds on [0027](0027-a-network-listener-with-tls-and-workload-identity.md), whose `socket/satoken` is the first of its kind and is rebuilt on this package; it changes none of 0027's decisions. Needed by 2027-01-05 for the first gate consumer; the build is planned for 2026-12-18 to 2026-12-31, with a release around 2027-01-02.
+Status: accepted, 2026-12-15 (owner decision, 2026-12-15; [issue #162](https://github.com/truvity/atoom/issues/162)). Builds on [0027](0027-a-network-listener-with-tls-and-workload-identity.md), whose `socket/satoken` is the first of its kind and is rebuilt on this package; it changes none of 0027's decisions. Built in [pull request #197](https://github.com/truvity/atoom/pull/197) and released in the next minor version, 0.18.0.
 
 ## Context
 
@@ -75,7 +75,7 @@ A test set for the profiles a consumer needs: `at+jwt`, `JWT` (an issuer that do
 
 ## Consequences
 
-- **The first gate consumer** (a product's gate sidecar for cloud-issued workload tokens) takes the package with its own profile: its issuers, its audience, ES256 or RS256 as the cloud signs. It is needed by 2027-01-05, so the build is planned for 2026-12-18 to 2026-12-31 and the release, a minor one, around 2027-01-02.
+- **The first gate consumer** (a product's gate sidecar for cloud-issued workload tokens) takes the package with its own profile: its issuers, its audience, ES256 or RS256 as the cloud signs. It is needed by 2027-01-05; the build is [pull request #197](https://github.com/truvity/atoom/pull/197) and the release is a minor one, 0.18.0.
 - **The audit seal host and its reader** take it with several issuers, the audience they choose and ES384. Each maps the claims to the role of its caller in its own code.
 - **session's bearer routes** drop the checks they carry by hand (the `typ` header, `iat`, the floor on refetch) and take the package with an `at+jwt` or `JWT` profile of its issuer.
 - **The sluis exchange moves onto it later**, as a rewrite in sluis's repository and not as atoom's work. Until then it keeps its own verifier; the two agree on the rules above, and the exchange's tests are the first check that the package is enough for it.
