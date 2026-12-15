@@ -72,7 +72,8 @@ type Profile struct {
 	Audience AudienceRule
 	// Algorithms is the allow-set, from RS256, ES256 and ES384. Required here or on each issuer.
 	Algorithms []Algorithm
-	// Types is the allow-set of the typ header, from TypeAbsent, TypeJWT and TypeATJWT. Required.
+	// Types is the allow-set of the typ header, from TypeAbsent, TypeJWT and TypeATJWT. Required here or on each issuer; an Issuer's own
+	// Types replace it for that issuer.
 	Types []string
 	// IATOptional makes iat optional; by default iat is required. Without iat the lifetime cap is checked as exp - now (plus the skew).
 	IATOptional bool
@@ -111,6 +112,7 @@ type Issuer struct {
 	Audiences   []string
 	Audience    AudienceRule
 	Algorithms  []Algorithm
+	Types       []string // the allow-set of typ for this issuer: one that sends no typ takes TypeAbsent, one that sends "JWT" takes TypeJWT
 	MaxLifetime time.Duration
 	Skew        time.Duration
 }

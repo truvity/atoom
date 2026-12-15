@@ -175,6 +175,7 @@ func TestNewRefusesWhatIsNotRight(t *testing.T) {
 		"an algorithm outside three": func(o *jwks.Options) { o.Profile.Algorithms = []jwks.Algorithm{"HS256"} },
 		"no types":                   func(o *jwks.Options) { o.Profile.Types = nil },
 		"an unknown type":            func(o *jwks.Options) { o.Profile.Types = []string{"jose"} },
+		"an unknown issuer type":     func(o *jwks.Options) { o.Issuers[0].Types = []string{"jose"} },
 		"an issuer that is no URL":   func(o *jwks.Options) { o.Issuers[0] = jwks.Issuer{Name: "kubernetes"} },
 		"an http issuer":             func(o *jwks.Options) { o.Issuers[0] = jwks.Issuer{Name: "http://issuer.example"} },
 		"an http key-set URL":        func(o *jwks.Options) { o.Issuers[0].JWKSURI = "http://issuer.example/keys" },

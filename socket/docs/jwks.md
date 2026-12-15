@@ -12,9 +12,9 @@ A host decides, once, when it builds the verifier:
 | A key endpoint on a private address | `Issuer.AllowPrivate` | Only for an issuer whose key endpoint is on a loopback, private or shared address (an in-cluster API server, a test server). It is per issuer; link-local, multicast and unspecified addresses stay refused. |
 | The audience | `Profile.Audiences`, `Profile.Audience` | The audiences the host accepts. `AudienceAny` (default): `aud` holds one of them. `AudienceExact`: `aud` is exactly one value and it is one of them, so a list with ours plus others is refused. `WithAudience(...)` on a call replaces the list for that call. |
 | The algorithms | `Profile.Algorithms` | The subset of RS256, ES256 and ES384 that the issuer signs with; nothing else reaches a key. RSA keys must be 2048 bits or more; ES256 takes P-256 and ES384 takes P-384. |
-| The `typ` | `Profile.Types` | `TypeATJWT` for an issuer that follows RFC 9068, `TypeJWT` for one that does not, `TypeAbsent` for no header. List only what the issuer sends: a wrong `typ` is how an ID token passes as an access token. |
+| The `typ` | `Profile.Types`, `Issuer.Types` | `TypeATJWT` for an issuer that follows RFC 9068, `TypeJWT` for one that does not, `TypeAbsent` for no header. List only what the issuer sends, per issuer when they differ (a cluster's projected tokens carry no `typ`, another issuer's say `JWT`): an issuer's own `Types` replace the profile's for it, and each issuer accepts exactly its own. The types must be set on the profile or on every issuer. a wrong `typ` is how an ID token passes as an access token. |
 | `iat`, the cap, the skew | `Profile.IATOptional`, `MaxLifetime`, `Skew` | `iat` is required unless the issuer omits it; the cap bounds `exp - iat` (24 hours by default); the skew is 60 seconds by default and at most 5 minutes. |
-| Per issuer | `Issuer.Algorithms`, `Audiences`, `Audience`, `MaxLifetime`, `Skew` | Override the profile for one issuer: a cap of 300 s by default and 600 s for a cluster issuer. |
+| Per issuer | `Issuer.Algorithms`, `Types`, `Audiences`, `Audience`, `MaxLifetime`, `Skew` | Override the profile for one issuer: a cap of 300 s by default and 600 s for a cluster issuer. |
 
 ```go
 v, err := jwks.New(ctx, jwks.Options{

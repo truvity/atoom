@@ -21,8 +21,10 @@
 //   - the typ headers: TypeATJWT for an issuer that follows RFC 9068, TypeJWT for one that does not, TypeAbsent for no typ;
 //   - whether iat is required (it is, unless Profile.IATOptional), the longest exp - iat, the clock skew and the largest token.
 //
-// The algorithms, the audiences (and their rule), the longest lifetime and the skew are defaults of the [Profile] that an [Issuer] may
-// override: a cap of 300 s for most issuers and 600 s for a cluster issuer, ES384 for one issuer and RS256 for another. A call may also
+// The algorithms, the typ allow-set, the audiences (and their rule), the longest lifetime and the skew are defaults of the [Profile] that
+// an [Issuer] may override: a cap of 300 s for most issuers and 600 s for a cluster issuer, ES384 for one issuer and RS256 for another,
+// TypeAbsent for a cluster whose tokens carry no typ and TypeJWT for an issuer whose tokens say "JWT". Each issuer accepts exactly its
+// own. The algorithms, the types and the audiences must be set on the profile or on every issuer. A call may also
 // replace the accepted audiences with [WithAudience].
 //
 //	v, err := jwks.New(ctx, jwks.Options{

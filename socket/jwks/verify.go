@@ -20,6 +20,7 @@ type issuer struct {
 	name        string
 	src         *source
 	algs        []Algorithm
+	types       []string
 	auds        []string
 	rule        AudienceRule
 	maxLifetime time.Duration
@@ -37,7 +38,6 @@ type Verifier struct {
 	order   []*issuer
 	started sync.Once
 	maxSize int
-	types   []string
 	iatOpt  bool
 }
 
@@ -55,13 +55,6 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 		return nil, errors.New("jwks: the skew is from 0 to 5 minutes")
 	case p.MaxLifetime < 0 || o.KeepLastGood < 0 || o.UnknownKidFloor < 0 || p.MaxTokenSize < 0:
 		return nil, errors.New("jwks: a duration or a size is not negative")
-	case len(p.Types) == 0:
-		return nil, errors.New("jwks: the profile's token types are required (TypeAbsent, TypeJWT, TypeATJWT)")
-	}
-	for _, t := range p.Types {
-		if t != TypeAbsent && t != TypeJWT && t != TypeATJWT {
-			return nil, errorf("an unknown token type %q", t)
-		}
 	}
 	if p.Skew == 0 {
 		p.Skew = DefaultSkew
@@ -85,7 +78,7 @@ func New(ctx context.Context, o Options) (*Verifier, error) {
 		o.Logger = slog.Default()
 	}
 	o.Profile = p
-	v := &Verifier{ctx: ctx, o: o, byName: map[string]*issuer{}, maxSize: p.MaxTokenSize, types: p.Types, iatOpt: p.IATOptional}
+	v := &Verifier{ctx: ctx, o: o, byName: map[string]*issuer{}, maxSize: p.MaxTokenSize, iatOpt: p.IATOptional}
 	for _, c := range o.Issuers {
 		is, err := v.resolve(c)
 		if err != nil {
@@ -164,9 +157,12 @@ func (v *Verifier) resolve(c Issuer) (*issuer, error) {
 	if len(c.StaticKeys) > 0 && c.JWKSURI != "" {
 		return nil, errorf("issuer %q: StaticKeys and JWKSURI are exclusive", c.Name)
 	}
-	is := &issuer{name: c.Name, algs: p.Algorithms, auds: p.Audiences, rule: p.Audience, maxLifetime: p.MaxLifetime, skew: p.Skew}
+	is := &issuer{name: c.Name, algs: p.Algorithms, types: p.Types, auds: p.Audiences, rule: p.Audience, maxLifetime: p.MaxLifetime, skew: p.Skew}
 	if len(c.Algorithms) > 0 {
 		is.algs = c.Algorithms
+	}
+	if len(c.Types) > 0 {
+		is.types = c.Types
 	}
 	if len(c.Audiences) > 0 {
 		is.auds = c.Audiences
@@ -192,6 +188,14 @@ func (v *Verifier) resolve(c Issuer) (*issuer, error) {
 	for _, a := range is.algs {
 		if a != RS256 && a != ES256 && a != ES384 {
 			return nil, errorf("issuer %q: an algorithm outside RS256, ES256 and ES384", c.Name)
+		}
+	}
+	if len(is.types) == 0 {
+		return nil, errorf("issuer %q: no token type (set them on the profile or the issuer: TypeAbsent, TypeJWT, TypeATJWT)", c.Name)
+	}
+	for _, t := range is.types {
+		if t != TypeAbsent && t != TypeJWT && t != TypeATJWT {
+			return nil, errorf("issuer %q: an unknown token type %q", c.Name, t)
 		}
 	}
 	if len(is.auds) == 0 {
@@ -252,9 +256,6 @@ func (v *Verifier) Verify(ctx context.Context, token string, opts ...VerifyOptio
 	if err != nil {
 		return Result{}, err
 	}
-	if !slices.Contains(v.types, h.typ) {
-		return Result{}, ErrType
-	}
 	is := v.only
 	if is == nil {
 		// Several issuers: the issuer picks the keys, and only the keys. Nothing else of the unverified payload is read before the
@@ -270,6 +271,9 @@ func (v *Verifier) Verify(ctx context.Context, token string, opts ...VerifyOptio
 		if is = v.byName[iss]; is == nil {
 			return Result{}, ErrIssuer
 		}
+	}
+	if !slices.Contains(is.types, h.typ) {
+		return Result{}, ErrType
 	}
 	if !containsAlg(is.algs, h.alg) {
 		return Result{}, ErrAlgorithm

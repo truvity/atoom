@@ -558,3 +558,43 @@ func TestStaticKeysNeedNoHTTP(t *testing.T) {
 		t.Fatal("a request to a server with static keys")
 	}
 }
+
+func TestTheTypesArePerIssuer(t *testing.T) {
+	a, b, c3 := newTestIssuer(t), newTestIssuer(t), newTestIssuer(t)
+	clk := newClock()
+	ia, ib, ic := issuerOf(a), issuerOf(b), issuerOf(c3)
+	ia.Types = []string{jwks.TypeAbsent} // a cluster's projected tokens carry no typ
+	ib.Types = []string{jwks.TypeJWT}    // another issuer's say JWT
+	p := baseProfile()
+	p.Types = []string{jwks.TypeATJWT} // the profile's, which the third issuer inherits
+	v := newVerifier(t, jwks.Options{Profile: p, Issuers: []jwks.Issuer{ia, ib, ic}, Now: clk.Now})
+	waitReady(t, v)
+	try := func(i *testIssuer, typ any) error {
+		_, err := v.Verify(context.Background(), i.mint(t, "ec-1", map[string]any{"typ": typ}, claimsAt(i.URL, clk.Now())))
+		return err
+	}
+	if err := try(a, nil); err != nil {
+		t.Fatalf("A takes no typ: %v", err)
+	}
+	wantErr(t, "A refuses typ JWT", try(a, "JWT"), jwks.ErrType)
+	wantErr(t, "A refuses at+jwt", try(a, "at+jwt"), jwks.ErrType)
+	if err := try(b, "JWT"); err != nil {
+		t.Fatalf("B takes JWT: %v", err)
+	}
+	wantErr(t, "B refuses no typ", try(b, nil), jwks.ErrType)
+	if err := try(c3, "at+jwt"); err != nil {
+		t.Fatalf("C inherits the profile: %v", err)
+	}
+	wantErr(t, "C refuses no typ", try(c3, nil), jwks.ErrType)
+	wantErr(t, "C refuses JWT", try(c3, "JWT"), jwks.ErrType)
+
+	// Types need not be on the profile when every issuer sets its own; one issuer without them is refused.
+	p.Types = nil
+	ctx := context.Background()
+	if _, err := jwks.New(ctx, jwks.Options{Profile: p, Issuers: []jwks.Issuer{ia, ib}}); err != nil {
+		t.Fatalf("every issuer sets its types: %v", err)
+	}
+	if _, err := jwks.New(ctx, jwks.Options{Profile: p, Issuers: []jwks.Issuer{ia, ic}}); err == nil {
+		t.Fatal("an issuer with no types and a profile with none was taken")
+	}
+}
