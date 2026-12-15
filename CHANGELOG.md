@@ -5,7 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.18.0 - 2026-12-15
+
+One version for the whole repository: every library is tagged 0.18.0, changed or not.
+
+Libraries that changed since v0.17.0:
+- `key/slotplan`
+- `key/yubikeypiv`
+- `socket`
+
+0.18.0 is a breaking minor of `socket`: `socket/spiffe` accepts only the canonical workload name, with the cluster in it ([record 0047](docs/decisions/0047-socket-spiffe-follows-the-canonical-workload-name-form.md)), and the new `socket/jwks` verifies JWTs against remote key sets under a profile the caller sets ([record 0046](docs/decisions/0046-a-shared-remote-jwks-verifier-with-token-profiles.md)); `socket/satoken` is rebuilt on it and keeps its surface. `key/slotplan` and `key/yubikeypiv` changed in their documentation only.
 
 ### Added
 
