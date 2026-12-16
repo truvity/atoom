@@ -43,7 +43,7 @@ p := token.Purpose{
 }
 // the minter's process: Role: token.RoleMinter with Keys (the root's encrypt side), and a loop that calls Reconcile;
 // the server's: Role: token.RoleServer with Seal and no Keys. It signs through the seal block's SignWrapped, which opens the blob
-// (the seal host declares the purpose through token.SealPurposes, class working, with the ring's interval and an overlap at least the ring's,
+// (the seal host declares the purpose through token.SealPurposes, class working, with the ring's interval and an overlap of token.SealOverlap, a few seconds,
 // and the root decrypt-only, token.SealRoot); token.New checks that declaration and refuses a seal block that does not fit
 sps, _ := token.SealPurposes([]token.Purpose{p})
 b, _ := token.New(ctx, token.Options{Seal: sealClient, Role: token.RoleServer, Installation: "site-1-prod", Purposes: []token.Purpose{p}, Rules: rules, Items: items})

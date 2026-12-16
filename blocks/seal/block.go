@@ -68,9 +68,14 @@ type Block struct {
 	flightMu    sync.Mutex
 	flights     map[keyRef]*flight
 	pairFlights map[flightRef]*pairFlight
-	// wipeEpoch counts the Forgets, Erases of wrapped purposes and Closes (under flightMu): see openPair.
+	// wipeEpoch counts the Forgets, Erases of wrapped purposes, RevokeWrapped calls and Closes (under flightMu): see openPair.
 	wipeEpoch atomic.Uint64
 	makeMu    sync.Mutex
+
+	// revoked is the set of the wrapped pairs that RevokeWrapped refused, each until the end of its generation's window (isRevoked,
+	// refusePair). It is in memory only: a restart forgets it.
+	revokeMu sync.Mutex
+	revoked  map[revokedRef]time.Time
 
 	// rootKeyID is the key_id that the root answered first, or the host's RootKeyID: another answer is refused.
 	rootMu    sync.Mutex
@@ -129,7 +134,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping),
 		cache: newCache(opts.CacheTTL, opts.Now), flights: map[keyRef]*flight{}, budgets: map[keyRef]*budget{},
 		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[flightRef]*pairFlight{},
-		rootKeyID: opts.RootKeyID,
+		rootKeyID: opts.RootKeyID, revoked: map[revokedRef]time.Time{},
 	}, nil
 }
 
@@ -146,8 +151,8 @@ func (b *Block) WrappingKey() *ecdh.PublicKey { return b.wrapping }
 
 // Forget drops every cached data key and wipes it, and forgets the current generations: the next call opens its key again from its wrap.
 // A host calls it when it learns that keys were erased elsewhere and will not wait for its next Rewrap.
-// It also wipes every opened signing pair of SignWrapped: a host that revokes a pair calls it, so that no instance signs with the pair
-// after it.
+// It also wipes every opened signing pair of SignWrapped. It does not forget the pairs that RevokeWrapped refused: a refusal ends only at
+// the end of its generation's window.
 func (b *Block) Forget() {
 	b.staleFlights(func(flightRef) bool { return true }) // before the drop, so that an open under way cannot put its pair after it
 	b.cache.forget()

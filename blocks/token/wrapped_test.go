@@ -466,7 +466,7 @@ func TestTheRingMintsTheNextGenerationAheadAndRotatesAtItsStart(t *testing.T) {
 func TestAServerWithNoMinterSignsNothingPastItsGeneration(t *testing.T) {
 	e := newWrapped(t, nil)
 	e.mustSign()
-	// Past midnight, with no run of the minter between: the pair's generation is over, and a copied pair signs for one generation at most.
+	// Past midnight, with no run of the minter between: the pair's generation is over, and the token block signs with nothing.
 	e.clock.add(12 * time.Hour)
 	_, err := e.sign(e.server)
 	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
@@ -502,8 +502,9 @@ func TestRevokingAWrappedPairStopsEveryNextSignature(t *testing.T) {
 	if _, err := e.server.Revoke(context.Background(), connect.NewRequest(&tokenv1alpha1.RevokeRequest{Purpose: wrappedName, Kid: tok.GetKid()})); err != nil {
 		t.Fatal(err)
 	}
-	// Every instance's next signature is refused, though each instance's seal block still holds the opened pair: the ring is read at every
-	// call, so the revoked kid is never named to the seal block again.
+	// Every instance's next signature is refused, though the other instance's seal block still holds the opened pair: the ring is read at
+	// every call, so the revoked kid is never named to the seal block again (and the seal block's own refusal is in
+	// wrapped_revoke_test.go).
 	for name, c := range map[string]tokenv1alpha1connect.TokenServiceClient{"the one that revoked": e.server, "the other instance": other} {
 		_, err := e.sign(c)
 		if r, _ := refusal.Reason(err); err == nil || r != token.ReasonNotActive {
@@ -1272,8 +1273,11 @@ func TestAServerRefusesASealBlockThatDoesNotFitTheRing(t *testing.T) {
 		{"a purpose of no class", of(func(p *sealv1alpha1.PurposeInfo) { p.Class = "" })},
 		{"another algorithm", of(func(p *sealv1alpha1.PurposeInfo) { p.Algorithm = purpose.ES384 })},
 		{"another interval", of(func(p *sealv1alpha1.PurposeInfo) { p.IntervalSeconds = 3600 })},
-		{"an overlap shorter than the ring's by a second", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds-- })},
-		{"no overlap", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 0 })},
+		{"an overlap a second over the allowance for clock skew", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = uint32(token.SealOverlap/time.Second) + 1 })},
+		// The ring's own overlap (two minutes here) is longer than the allowance: the ring never signs after its generation ends, so the
+		// seal block's window must not run on for it.
+		{"an overlap of the ring's own, longer than the allowance", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 120 })},
+		{"an overlap of a day", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 86400 })},
 	} {
 		err := start(tc.edit)
 		r, _ := refusal.Reason(err)
@@ -1281,16 +1285,20 @@ func TestAServerRefusesASealBlockThatDoesNotFitTheRing(t *testing.T) {
 			t.Errorf("%s: %v (%s)", tc.name, err, r)
 		}
 	}
-	// The ring's own figures are taken, and a longer overlap is too: the seal block may allow more than the ring signs with.
+	// What SealPurposes declares is taken, and so is any overlap up to the allowance, none included.
 	if err := start(func(*sealv1alpha1.CapabilitiesResponse) {}); err != nil {
 		t.Fatalf("a seal block that fits: %v", err)
 	}
-	if err := start(of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds += 3600 })); err != nil {
-		t.Fatalf("a seal block with a longer overlap: %v", err)
+	if err := start(of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = uint32(token.SealOverlap / time.Second) })); err != nil {
+		t.Fatalf("a seal block with the largest overlap allowed: %v", err)
+	}
+	if err := start(of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 0 })); err != nil {
+		t.Fatalf("a seal block with no overlap: %v", err)
 	}
 }
 
-// SealPurposes declares a wrapped purpose to the seal block with the ring's figures, and SealRoot names the root that it opens under.
+// SealPurposes declares a wrapped purpose to the seal block with the ring's interval and the clock-skew allowance as its overlap (not the
+// ring's own), and SealRoot names the root that it opens under.
 func TestSealPurposesDeclareTheWrappedPurposes(t *testing.T) {
 	p := wrappedPurpose()
 	p.Ring.Overlap = 90*time.Second + 500*time.Millisecond
@@ -1303,7 +1311,7 @@ func TestSealPurposesDeclareTheWrappedPurposes(t *testing.T) {
 		t.Fatalf("the anchor's slots: %+v", sps)
 	}
 	w := sps[2]
-	if w.Name != wrappedName || w.Use != seal.UseSignWrapped || w.Algorithm != purpose.ES256 || w.Class != seal.ClassWorking || w.Interval != 24*time.Hour || w.Overlap != 91*time.Second {
+	if w.Name != wrappedName || w.Use != seal.UseSignWrapped || w.Algorithm != purpose.ES256 || w.Class != seal.ClassWorking || w.Interval != 24*time.Hour || w.Overlap != token.SealOverlap {
 		t.Fatalf("the wrapped purpose: %+v", w)
 	}
 	if root, err := token.SealRoot([]token.Purpose{anchor, p}); err != nil || root != wrappedRoot {

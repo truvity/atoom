@@ -105,6 +105,11 @@ const RootDomain = "token"
 const (
 	// DefaultInterval is the interval of a generation: daily (record 0050, the owner's decision).
 	DefaultInterval = 24 * time.Hour
+	// SealOverlap is the overlap that SealPurposes declares to the seal block for a wrapped purpose, and the longest that a server's
+	// token.New accepts in the seal block's declaration: a small allowance for the difference between the clock of the ring and the
+	// seal block's, so that a signature made at the last moment of a generation is not refused. The ring never signs after its
+	// generation ends, so a longer overlap would only lengthen the time that a copied or revoked blob can sign in the seal block.
+	SealOverlap = 5 * time.Second
 )
 
 // Wrapped is the wrapped-pair source of a ring (record 0050): the ring mints a signing pair for each generation and keeps it as a blob
@@ -223,8 +228,9 @@ type Ring struct {
 	//
 	// A server opens no pair: it hands the active generation's blob to the seal block's SignWrapped, which opens it under its own root,
 	// keeps the opened pair in its own memory for no longer than that generation's window, and signs there. Overlap must not be longer
-	// than the Wrapped.Interval, and the seal block's declaration of the purpose must have an overlap at least as long as the ring's
-	// (token.New checks it for a server). The rules of record 0049 for a process that holds opened keys apply to the seal host.
+	// than the Wrapped.Interval. The ring signs only inside the generation, so the seal block's declaration of the purpose has an overlap
+	// of at most SealOverlap, a clock-skew allowance, and not the ring's (token.New checks it for a server). The rules of record 0049
+	// for a process that holds opened keys apply to the seal host.
 	Wrapped *Wrapped
 }
 
@@ -306,20 +312,24 @@ func AllowAll() Rules { return RulesFunc(func(context.Context, Request) error { 
 
 // Event is a fact the block reports to the host's Observe. It names no claim and no key.
 type Event struct {
-	Action  string // EventSign, EventRing or EventRefuse
+	Action  string // EventSign, EventRing, EventSealRevoke or EventRefuse
 	Op      Op
 	Purpose string
-	Kid     string // EventSign: the kid of the token; EventRing: the key that changed
-	Reason  string // EventRefuse: the refusal's reason; EventRing: ReasonShortcut when the key skipped its lead
+	Kid     string // EventSign: the kid of the token; EventRing, EventSealRevoke: the key that changed or was refused
+	Reason  string // EventRefuse: the refusal's reason; EventRing: ReasonShortcut when the key skipped its lead; EventSealRevoke: the seal block's reason when it did not take the call, or "unavailable"
 	Change  string // EventRing: what happened to the key (ChangeJoined and the rest)
 	State   string // EventRing: the state the key is in after it
 }
 
 // The actions of an Event.
 const (
-	EventSign   = "token.sign"
-	EventRing   = "token.ring"
-	EventRefuse = "refusal"
+	EventSign = "token.sign"
+	EventRing = "token.ring"
+	// EventSealRevoke is a server's call to the seal block's RevokeWrapped for a wrapped pair that the ring revoked or retired: with no
+	// Reason when the seal block took it, and with the reason when it did not (a retirement is then tried again at the next call that
+	// reads the ring).
+	EventSealRevoke = "token.seal_revoke"
+	EventRefuse     = "refusal"
 )
 
 // What happened to a key of a ring, in an EventRing and a RingChange.
@@ -528,7 +538,7 @@ func checkWrapped(where string, p Purpose) []error {
 		add("%s.Wrapped.Interval: not longer than TokenLifetime, so a token could outlive its generation's successor (record 0050)", where)
 	}
 	if r.Overlap > iv {
-		add("%s.Overlap: longer than the interval, which the seal block's declaration of the purpose cannot have", where)
+		add("%s.Overlap: longer than the interval, which a generation does not outlast", where)
 	}
 	if ahead := w.ahead(r); ahead < r.Lead || (iv >= time.Second && ahead >= iv) {
 		add("%s.Wrapped.MintAhead: at least Lead, so that the key is published for its lead, and less than the interval", where)
@@ -578,9 +588,10 @@ func validKey(s string) bool {
 
 // SealPurposes is what a host that hosts the seal block for the token block declares to it: a signing purpose for each purpose (for a
 // ring, one for each of its slots), with its algorithm, which each purpose must then name. A purpose with a wrapped-pair ring is declared
-// seal.UseSignWrapped, of the purpose's own name, ClassWorking, with the ring's interval and its overlap (the figures that a server's
-// token.New checks against the seal block's Capabilities). The host adds its own seal purposes, and starts its key driver with
-// seal.KeyPurposesRoot of the whole list, with the root that SealRoot names.
+// seal.UseSignWrapped, of the purpose's own name, ClassWorking, with the ring's interval and the overlap SealOverlap, a few seconds (the
+// figures that a server's token.New checks against the seal block's Capabilities; the ring's own Overlap is not the seal block's). The
+// host adds its own seal purposes, and starts its key driver with seal.KeyPurposesRoot of the whole list, with the root that SealRoot
+// names.
 func SealPurposes(purposes []Purpose) ([]seal.Purpose, error) {
 	out := make([]seal.Purpose, 0, len(purposes))
 	for _, p := range purposes {
@@ -593,7 +604,7 @@ func SealPurposes(purposes []Purpose) ([]seal.Purpose, error) {
 			}
 			out = append(out, seal.Purpose{
 				Name: p.Name, Use: seal.UseSignWrapped, Algorithm: p.Algorithm, Class: seal.ClassWorking, Interval: w.interval(),
-				Overlap: time.Duration(seconds(p.Ring.Overlap)) * time.Second,
+				Overlap: SealOverlap,
 			})
 			continue
 		}

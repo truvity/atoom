@@ -522,8 +522,15 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 		return nil, err
 	}
 	now := b.now()
+	// pair is the generation of the kid when the ring holds it as a wrapped pair: the seal block is told to refuse it (below).
+	var generation uint64
+	var pair bool
 	_, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
+		generation, pair = 0, false
 		i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool { return k.GetKid() == m.GetKid() })
+		if i >= 0 && isWrapped(st.Keys[i]) {
+			generation, pair = st.Keys[i].GetGeneration(), true
+		}
 		if i < 0 {
 			k := &tokenv1alpha1.RingKey{Kid: m.GetKid(), Algorithm: p.Algorithm, State: stateRevoked, AddedUnixMs: ms(now), StateSinceUnixMs: ms(now)}
 			st.Keys = append(st.Keys, k)
@@ -540,8 +547,20 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
 	}
-	// A revoked pair is never named to the seal block again: every Sign reads the ring first. What the seal host holds opened is its own
-	// (it keeps a pair for no longer than the generation's window, and its host Forgets it when it revokes).
+	// A revoked pair is never named to the seal block again by this block: every Sign reads the ring first. A copy of its blob is
+	// another matter: a server tells the seal block to refuse the pair (RevokeWrapped), which drops it from memory and refuses it until
+	// the end of its generation's window. It does so also when the kid was revoked already, so that a Revoke that failed here is made
+	// again by repeating it. A failure of the seal block fails the Revoke: the ring has the revocation, and the call is not a success
+	// until the seal block has it. A minter holds no seal block and only moves the ring; a server's reads of the ring tell the seal
+	// block of it (refuseRetired).
+	if pair && p.wrapped() != nil && b.opts.Role == RoleServer {
+		if err := b.revokePair(ctx, OpRevoke, p, generation, m.GetKid()); err != nil {
+			return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
+		}
+		b.refusedMu.Lock()
+		b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = struct{}{}
+		b.refusedMu.Unlock()
+	}
 	return connect.NewResponse(&tokenv1alpha1.RevokeResponse{Changed: len(changes) > 0}), nil
 }
 

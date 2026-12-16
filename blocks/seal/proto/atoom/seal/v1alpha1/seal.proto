@@ -16,6 +16,7 @@ service SealService {
   rpc Sign(SignRequest) returns (SignResponse);                          // a signature in place, by the key of a signing purpose
   rpc PublicKey(PublicKeyRequest) returns (PublicKeyResponse);           // the public key of a signing purpose
   rpc SignWrapped(SignWrappedRequest) returns (SignWrappedResponse);     // a signature in place by a signing pair that is stored as a blob under the root (record 0050): the block opens the pair and signs
+  rpc RevokeWrapped(RevokeWrappedRequest) returns (RevokeWrappedResponse); // a wrapped signing pair is refused from now on: this instance drops it from memory and signs with it no more, whoever holds its blob
   rpc Rotate(RotateRequest) returns (RotateResponse);                    // a new generation of a data key; seals move to it, opens of the old go on
   rpc Erase(EraseRequest) returns (EraseResponse);                       // deletes every wrap of a scope, so nothing sealed under it opens again
   rpc Rewrap(RewrapRequest) returns (RewrapResponse);                    // wraps every data key this instance opens for the recipients that lack one, and on request removes the wraps of those no longer listed
@@ -152,6 +153,20 @@ message SignWrappedResponse {
   string kid = 3;                // the kid of the key that signed: the RFC 7638 thumbprint of its public key, the same as the request's
   string algorithm = 4;          // the purpose's algorithm
 }
+
+// RevokeWrappedRequest names a wrapped signing pair that SignWrapped must refuse from now on. It carries no blob: the pair is named by
+// the purpose, the scope and the generation of its context and by its kid.
+message RevokeWrappedRequest {
+  string purpose = 1;            // a USE_SIGN_WRAPPED purpose of the host's declaration
+  string scope = 2;              // the scope field of the pair's context: 1 to 1024 octets, as for SignWrapped
+  uint64 generation = 3;         // the generation of the pair; the refusal ends where the generation's window ends (docs/seal-block.md, "Revoking a wrapped pair")
+  string kid = 4;                // the kid of the pair: the RFC 7638 thumbprint of its public key, base64url of its SHA-256, 43 octets
+  bytes authorization = 5;       // opaque to the block: handed to the host's rules
+}
+
+// RevokeWrappedResponse says the pair is refused. It is the same answer for a pair that was open, one that was not, and a generation whose
+// window has ended already.
+message RevokeWrappedResponse {}
 
 // RotateRequest makes a new generation of the data key of a purpose and scope.
 message RotateRequest {

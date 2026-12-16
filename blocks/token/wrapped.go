@@ -6,8 +6,9 @@ package token
 //   - The minter (RoleMinter) calls GenerateDataKeyPairWithoutPlaintext, ahead, from Reconcile. It never opens a pair and signs nothing.
 //   - A server (RoleServer) hands the active generation's blob to the seal block's SignWrapped, with the five fields of the pair's
 //     context, the kid of the ring's public key and the algorithm, and uses the signature it gets. The seal block opens the pair under
-//     its own root, keeps it in its own memory for no longer than the generation's window, and holds the rules and the revocation of its
-//     host. The server holds no root, calls no Decrypt and keeps no opened key. It never makes a pair.
+//     its own root, keeps it in its own memory for no longer than the generation's window, and holds the rules of its host. The
+//     server holds no root, calls no Decrypt and keeps no opened key. It never makes a pair. It tells the seal block to refuse a pair that
+//     the ring revoked or retired (RevokeWrapped).
 //   - Both apply the states of record 0024 to the ring at every call that reads it, so an idle ring moves on time.
 
 import (
@@ -15,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -88,8 +90,9 @@ func (b *Block) checkRoots(ctx context.Context) error {
 
 // checkSealPurposes holds a server's seal block to the wrapped-pair purposes of the declaration (record 0050), from the Capabilities the
 // block read at the start: each is a purpose of the seal block that signs with a wrapped pair (sign_wrapped), of class working, of the
-// purpose's algorithm and of the ring's interval, with an overlap at least as long as the ring's, so that every pair the ring signs
-// with is inside the window that the seal block holds the generation to. A misfit is failed_precondition, reason seal_purpose, with a
+// purpose's algorithm and of the ring's interval, with an overlap of at most SealOverlap: the ring signs only inside the generation, so
+// a pair is always inside the window that the seal block holds the generation to, and a longer overlap would only let a copied or revoked
+// blob sign for longer. A misfit is failed_precondition, reason seal_purpose, with a
 // message that names the purpose and the figure; it never names a value of a request.
 func checkSealPurposes(purposes []Purpose, served map[string]*sealv1alpha1.PurposeInfo) error {
 	for _, p := range purposes {
@@ -110,8 +113,8 @@ func checkSealPurposes(purposes []Purpose, served map[string]*sealv1alpha1.Purpo
 			why = fmt.Sprintf("the seal block serves it as %s, and the declaration says %s", s.GetAlgorithm(), p.Algorithm)
 		case int64(s.GetIntervalSeconds()) != seconds(w.interval()):
 			why = fmt.Sprintf("the seal block's interval is %ds, and the ring's is %ds: the generations would not be the same", s.GetIntervalSeconds(), seconds(w.interval()))
-		case int64(s.GetOverlapSeconds()) < seconds(p.Ring.Overlap):
-			why = fmt.Sprintf("the seal block's overlap is %ds, shorter than the ring's %ds: a pair that the ring still signs with would be refused", s.GetOverlapSeconds(), seconds(p.Ring.Overlap))
+		case int64(s.GetOverlapSeconds()) > seconds(SealOverlap):
+			why = fmt.Sprintf("the seal block's overlap is %ds, longer than the %ds allowed for clock skew: the ring never signs after its generation ends, and a longer overlap only lengthens the time that a copied or revoked blob can sign", s.GetOverlapSeconds(), seconds(SealOverlap))
 		}
 		if why != "" {
 			ce := connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("token: the purpose %q of a wrapped-pair ring: %s", p.Name, why))
@@ -353,6 +356,9 @@ func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv
 	if mintErr != nil {
 		return nil, nil, mintErr
 	}
+	if err == nil {
+		b.refuseRetired(ctx, p, st)
+	}
 	return st, changes, err
 }
 
@@ -411,6 +417,74 @@ func wrappedSealError(err error) error {
 		return errRoot
 	}
 	return err
+}
+
+// revokePair tells the seal block to refuse a wrapped pair of the purpose from now on (RevokeWrapped), and drop it from its memory. A
+// refusal of the seal block is returned as the ring's error (wrappedSealError). The call carries no authorization: the request that
+// caused it (a Revoke, or any call that read the ring) has none to forward for it, and the seal host's rules admit revoke_wrapped by the
+// identity of the server.
+func (b *Block) revokePair(ctx context.Context, op Op, p Purpose, generation uint64, kid string) error {
+	_, err := b.opts.Seal.RevokeWrapped(ctx, connect.NewRequest(&sealv1alpha1.RevokeWrappedRequest{
+		Purpose: p.Name, Scope: p.Ring.Wrapped.Scope, Generation: generation, Kid: kid,
+	}))
+	ev := Event{Action: EventSealRevoke, Op: op, Purpose: p.Name, Kid: kid}
+	if err != nil {
+		ev.Reason, _ = refusal.Reason(err)
+		if ev.Reason == "" {
+			ev.Reason = "unavailable"
+		}
+		b.observeEvent(ctx, ev)
+		return wrappedSealError(err)
+	}
+	b.observeEvent(ctx, ev)
+	return nil
+}
+
+// refuseRetired tells the seal block, at most once for each pair in this process, to refuse the wrapped pairs of the ring that are no
+// longer pre-published or active (retiring, dropped or revoked): a retired pair signs nothing here, and this keeps a blob that was copied
+// from signing in the seal block until the end of its generation's window. A server calls it wherever it reads the ring, so it is the
+// node that moved the pair or another one. A pair whose window in the seal block has ended is left (the seal block refuses it already).
+// A call that fails is only observed (EventSealRevoke) and is made again at the next call that reads the ring.
+func (b *Block) refuseRetired(ctx context.Context, p Purpose, st *tokenv1alpha1.RingState) {
+	if b.opts.Role != RoleServer || p.wrapped() == nil {
+		return
+	}
+	now := b.now()
+	w := p.Ring.Wrapped
+	present := map[string]struct{}{}
+	for _, k := range st.GetKeys() {
+		if !isWrapped(k) || k.GetState() == statePre || k.GetState() == stateActive {
+			continue
+		}
+		present[k.GetKid()] = struct{}{}
+		key := refusedPair{purpose: p.Name, kid: k.GetKid()}
+		b.refusedMu.Lock()
+		_, done := b.refused[key]
+		b.refusedMu.Unlock()
+		if done || k.GetGeneration() > uint64(math.MaxInt64/w.interval().Milliseconds()) { //nolint:gosec // the interval is positive
+			continue
+		}
+		if !now.Before(w.startOf(k.GetGeneration()).Add(w.interval() + b.sealOverlap[p.Name])) {
+			continue
+		}
+		if err := b.revokePair(ctx, OpReconcile, p, k.GetGeneration(), k.GetKid()); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		b.refusedMu.Lock()
+		b.refused[key] = struct{}{}
+		b.refusedMu.Unlock()
+	}
+	// A pair that left the ring (forgotten beyond MaxDropped) is not kept in the set.
+	b.refusedMu.Lock()
+	for key := range b.refused {
+		if _, ok := present[key.kid]; !ok && key.purpose == p.Name {
+			delete(b.refused, key)
+		}
+	}
+	b.refusedMu.Unlock()
 }
 
 // wrappedEntries are the keys of a wrapped-pair purpose that a key set publishes (keep = published) or a verification uses

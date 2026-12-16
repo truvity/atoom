@@ -33,6 +33,7 @@ const (
 	ReasonAlgorithm = "algorithm" // not ES256 or ES384, not the purpose's algorithm, or not the algorithm of the opened key's curve
 	ReasonRoot      = "root"      // the root layer of the key port did not answer, or answered with another key than the block's root
 	ReasonStale     = "stale"     // a Forget, an Erase or a Close ended while the pair was being opened: the call is refused, and may be made again
+	ReasonRevoked   = "revoked"   // RevokeWrapped named the pair: it is refused until the end of its generation's window, whoever holds its blob
 )
 
 // The limits of SignWrapped.
@@ -79,6 +80,14 @@ type pairRef struct {
 type flightRef struct {
 	pairRef
 	kid string
+}
+
+// revokedRef names a wrapped pair that RevokeWrapped refused: the purpose, the scope and the generation of its context, and its kid. The
+// blob and the domain are not in it, so a blob that another party made for the same kid is refused too.
+type revokedRef struct {
+	purpose, scope string
+	generation     uint64
+	kid            string
 }
 
 // window is the interval of time in which a generation of a purpose may sign: from its start to its end plus the purpose's overlap. It is
@@ -231,6 +240,23 @@ func (c *pairCache) dropScope(scope string, purposes []string) {
 	}
 }
 
+// dropPair removes every entry that holds the pair of the purpose, scope, generation and kid (one per blob, and per domain, that opened
+// to it), and wipes the keys.
+func (c *pairCache) dropPair(r revokedRef) {
+	c.mu.Lock()
+	var dead []*pairEntry
+	for ref, e := range c.m {
+		if ref.purpose == r.purpose && ref.scope == r.scope && ref.generation == r.generation && e.kid == r.kid {
+			delete(c.m, ref)
+			dead = append(dead, e)
+		}
+	}
+	c.mu.Unlock()
+	for _, e := range dead {
+		e.wipe()
+	}
+}
+
 // forget drops and wipes every entry.
 func (c *pairCache) forget() {
 	c.mu.Lock()
@@ -288,6 +314,37 @@ func (b *Block) dropPairs(scope string, purposes []string) {
 	b.pairs.dropScope(scope, purposes)
 }
 
+// isRevoked says whether RevokeWrapped refused the pair and the refusal has not ended. An entry whose generation's window has ended is
+// removed as it is found.
+func (b *Block) isRevoked(r revokedRef) bool {
+	now := b.opts.Now()
+	b.revokeMu.Lock()
+	defer b.revokeMu.Unlock()
+	until, ok := b.revoked[r]
+	if !ok {
+		return false
+	}
+	if !now.Before(until) {
+		delete(b.revoked, r)
+		return false
+	}
+	return true
+}
+
+// refusePair puts the pair in the set of the refused, until the end of its generation's window, and removes every entry whose window has
+// ended: the set holds no more than the pairs revoked inside the windows that are open, and needs no job to clean it.
+func (b *Block) refusePair(r revokedRef, until time.Time) {
+	now := b.opts.Now()
+	b.revokeMu.Lock()
+	defer b.revokeMu.Unlock()
+	for old, end := range b.revoked {
+		if !now.Before(end) {
+			delete(b.revoked, old)
+		}
+	}
+	b.revoked[r] = until
+}
+
 // kidOf is the kid of a public key: the RFC 7638 thumbprint, base64url without padding (the thumbprint rule of record 0020), and the
 // name of its curve in a JWK. It refuses a key that is not on P-256 or P-384.
 func kidOf(pub *ecdsa.PublicKey) (kid, crv string, ok bool) {
@@ -333,11 +390,13 @@ func algorithmCurve(algorithm string) elliptic.Curve {
 //     refused here), the context by the key port's one rule (purpose.ValidateContext), the blob, the kid, the algorithm and the size;
 //  2. the window: the generation must be one whose window holds now, computed from the generation alone (window); a generation that has
 //     not started, or ended more than the purpose's overlap ago, is refused, and neither the rules nor the root is asked;
-//  3. the host's rules, with the operation, the purpose, the scope, the generation, the domain, the kid and the content, on every call and
+//  3. the set of the revoked: a pair that RevokeWrapped named, and whose generation's window has not ended, is refused
+//     (failed_precondition, reason revoked) before the rules and the root are asked;
+//  4. the host's rules, with the operation, the purpose, the scope, the generation, the domain, the kid and the content, on every call and
 //     on every attempt, the pair cached or not: a refusal here is the end, and the root is never asked;
-//  4. the pair, from the cache or opened through the root with Decrypt under the whole of the context;
-//  5. the opened key is the key of the kid, and its curve is the algorithm's (a pair that fails either is never kept);
-//  6. the signature, which the block verifies under the opened key before it answers.
+//  5. the pair, from the cache or opened through the root with Decrypt under the whole of the context;
+//  6. the opened key is the key of the kid, and its curve is the algorithm's (a pair that fails either is never kept);
+//  7. the signature, which the block verifies under the opened key before it answers.
 func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alpha1.SignWrappedRequest]) (*connect.Response[sealv1alpha1.SignWrappedResponse], error) {
 	m := req.Msg
 	p, ok := b.purposeOf(m.GetPurpose(), UseSignWrapped)
@@ -368,14 +427,19 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 	}
 	var der []byte
 	for range 3 {
-		// Every attempt asks for the window and the rules again: a retry is a new decision, and time has passed.
+		// The wipe epoch is read before the window, the set of the revoked and the rules are asked, so that any Forget, Erase, Close or
+		// RevokeWrapped that lands after this point, in the rules, between the cache lookup and the start of the open, or during it,
+		// makes the open stale: it is never kept (openPair). RevokeWrapped puts the pair in the set before it moves the epoch, so a call
+		// that read the epoch after the move sees the set.
+		epoch := b.wipeEpoch.Load()
+		// Every attempt asks for the window, the set and the rules again: a retry is a new decision, and time has passed.
 		start, end, ok := window(p, ref.generation)
 		if now := b.opts.Now(); !ok || now.Before(start) || !now.Before(end) {
 			return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeFailedPrecondition, ReasonGeneration, "generation")
 		}
-		// The wipe epoch is read before the rules are asked, so that any Forget, Erase or Close that lands after this point, in the rules,
-		// between the cache lookup and the start of the open, or during it, makes the open stale: it is never kept (openPair).
-		epoch := b.wipeEpoch.Load()
+		if b.isRevoked(revokedRef{purpose: p.Name, scope: m.GetScope(), generation: m.GetGeneration(), kid: m.GetKid()}) {
+			return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeFailedPrecondition, ReasonRevoked, "kid")
+		}
 		if _, err := b.decide(ctx, Request{
 			Op: OpSignWrapped, Purpose: p.Name, Scope: m.GetScope(), PairGeneration: m.GetGeneration(), Domain: m.GetDomain(), KeyID: m.GetKid(),
 			Content: m.GetContent(), Authorization: m.GetAuthorization(),
@@ -413,6 +477,54 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 		return connect.NewResponse(&sealv1alpha1.SignWrappedResponse{SignatureDer: der, SignatureRaw: raw, Kid: m.GetKid(), Algorithm: p.Algorithm}), nil
 	}
 	return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeUnavailable, ReasonRoot, "")
+}
+
+// RevokeWrapped refuses a wrapped pair from now on, whoever holds its blob. The pair is named by the purpose, the scope, the generation
+// and the kid; the call carries no blob. The order is fixed:
+//
+//  1. the form of the call: a wrapped purpose, a scope by the key port's context rule, a kid, and a generation whose window the block can
+//     compute (the same rules as SignWrapped; a generation that has not started is accepted, so that a pair made ahead can be revoked);
+//  2. the host's rules, with the operation revoke_wrapped, the purpose, the scope, the generation and the kid: a refusal is the end, and
+//     nothing is dropped or stored;
+//  3. the pair is put in the set of the revoked until the end of its generation's window (its start, the interval and the overlap: the
+//     end that SignWrapped holds the generation to), so the memory of the set is bounded by the windows and needs no job; a call for a
+//     generation whose window has ended is accepted and stores nothing, because SignWrapped refuses it already;
+//  4. every opened pair that holds the kid is dropped and wiped, and the opens of it that are under way are marked stale, so none is kept.
+//
+// The set lives in this instance's memory: a restart forgets it, and the generation's window still bounds what a holder of the blob can
+// do. The set is put before the opens are marked, which is the order SignWrapped relies on (it reads the wipe epoch first).
+func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1alpha1.RevokeWrappedRequest]) (*connect.Response[sealv1alpha1.RevokeWrappedResponse], error) {
+	m := req.Msg
+	p, ok := b.purposeOf(m.GetPurpose(), UseSignWrapped)
+	if !ok {
+		return nil, b.refuse(ctx, OpRevokeWrapped, m.GetPurpose(), connect.CodeInvalidArgument, ReasonPurpose, "purpose")
+	}
+	switch {
+	case !validWrappedScope(m.GetScope()):
+		return nil, b.refuse(ctx, OpRevokeWrapped, p.Name, connect.CodeInvalidArgument, ReasonContext, "scope")
+	case !validKid(m.GetKid()):
+		return nil, b.refuse(ctx, OpRevokeWrapped, p.Name, connect.CodeFailedPrecondition, ReasonKey, "kid")
+	}
+	_, end, ok := window(p, m.GetGeneration())
+	if !ok {
+		return nil, b.refuse(ctx, OpRevokeWrapped, p.Name, connect.CodeFailedPrecondition, ReasonGeneration, "generation")
+	}
+	if _, err := b.decide(ctx, Request{
+		Op: OpRevokeWrapped, Purpose: p.Name, Scope: m.GetScope(), PairGeneration: m.GetGeneration(), KeyID: m.GetKid(), Authorization: m.GetAuthorization(),
+	}, "purpose"); err != nil {
+		return nil, err
+	}
+	if !b.opts.Now().Before(end) {
+		return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{}), nil // SignWrapped refuses the generation already: nothing to keep
+	}
+	r := revokedRef{purpose: p.Name, scope: m.GetScope(), generation: m.GetGeneration(), kid: m.GetKid()}
+	b.refusePair(r, end)
+	b.staleFlights(func(f flightRef) bool {
+		return f.purpose == r.purpose && f.scope == r.scope && f.generation == r.generation && f.kid == r.kid
+	})
+	b.pairs.dropPair(r)
+	b.observe(ctx, Event{Action: EventRevokePair, Purpose: p.Name, Scope: r.scope, PairGeneration: r.generation})
+	return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{}), nil
 }
 
 // signWithPair checks the opened key against the kid the caller named and the curve of the algorithm, signs the digest of content, and

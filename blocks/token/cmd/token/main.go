@@ -28,7 +28,7 @@
 // for those purposes. A server signs through the seal block's SignWrapped, which opens the blob under its own root and signs in its own
 // memory: it needs the seal block (--seal-socket, or a block hosted here over --key-socket whose root purpose is declared decrypt only,
 // token key-purposes prints it), holds no root of its own and takes no --root-socket. The seal block declares each wrapped purpose with
-// the ring's interval and an overlap at least as long as the ring's, or the server does not start. --installation is the installation of
+// the ring's interval and an overlap of at most token.SealOverlap (a few seconds), or the server does not start. --installation is the installation of
 // the encryption context, and the seal block's own.
 //
 // The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;

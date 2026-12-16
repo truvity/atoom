@@ -64,8 +64,10 @@ type Purpose struct {
 	// the rule of the token block's ring, so every minter and every block agree on it and a generation's start is fixed. The block
 	// derives the window in which a pair signs from the generation alone, never from a time the caller gives.
 	Interval time.Duration
-	// Overlap is how long after its generation ends a UseSignWrapped pair may still sign, 0 to Interval (0 when 0): the allowance for the
-	// tokens that the ring's retirement still lets an earlier pair sign. A pair never signs before its generation starts.
+	// Overlap is how long after its generation ends a UseSignWrapped pair may still sign, 0 to Interval (0 when 0): an allowance for the
+	// difference between the clock of the signer and the block's (the token block's ring signs only inside the generation, so it declares
+	// a few seconds, token.SealOverlap, and a longer overlap only lengthens the time that a copied or revoked blob can sign). A pair never
+	// signs before its generation starts.
 	Overlap time.Duration
 	// Slot is the PIV slot of a UseSign purpose on a card (purpose.Declaration.Slot); a card driver requires it (record 0021).
 	Slot string
@@ -98,9 +100,13 @@ const (
 	OpPublicKey Op = "public_key"
 	// OpSignWrapped is asked before the block opens a wrapped pair, on every call, whether or not the pair is cached.
 	OpSignWrapped Op = "sign_wrapped"
-	OpRotate      Op = "rotate"
-	OpErase       Op = "erase"
-	OpRewrap      Op = "rewrap"
+	// OpRevokeWrapped is asked before the block refuses a wrapped pair from then on and drops it from its memory (RevokeWrapped), with the
+	// purpose, the scope, the generation and the kid in the request. The host gates it as it gates OpErase: it is a call that only the
+	// owner of the pairs makes.
+	OpRevokeWrapped Op = "revoke_wrapped"
+	OpRotate        Op = "rotate"
+	OpErase         Op = "erase"
+	OpRewrap        Op = "rewrap"
 	// OpRewrapRemove is asked, after OpRewrap, when a Rewrap also removes the wraps of recipients that are no longer listed.
 	OpRewrapRemove Op = "rewrap_remove"
 	OpMark         Op = "mark_compromised"
@@ -118,12 +124,14 @@ type Request struct {
 	Label string
 	// Generation is the generation the caller named (OpMac with a caller generation), or 0.
 	Generation uint32
-	// PairGeneration is the generation of a wrapped pair (OpSignWrapped), the key port's uint64. The block has checked that it is inside
-	// the purpose's window now.
+	// PairGeneration is the generation of a wrapped pair (OpSignWrapped, OpRevokeWrapped), the key port's uint64. For OpSignWrapped the
+	// block has checked that it is inside the purpose's window now; for OpRevokeWrapped it is any generation whose window the block can
+	// compute.
 	PairGeneration uint64
 	// Domain is the domain field of the context the caller named (OpSignWrapped).
 	Domain string
-	// KeyID is the kid the caller expects (OpSignWrapped), so that a host's rules can refuse a revoked key before the block opens it.
+	// KeyID is the kid the caller expects (OpSignWrapped), so that a host's rules can refuse a revoked key before the block opens it, and
+	// the kid of the pair that OpRevokeWrapped refuses.
 	KeyID string
 	// Content is what OpSign and OpSignWrapped sign, for a host whose rules check what is signed (sluis signs only what parses for the
 	// purpose).
@@ -176,7 +184,7 @@ type Event struct {
 	Reason     string // EventRefuse: the refusal's reason; EventRotate: "limit" or "compromised" when the block rotated on its own
 	Count      int    // EventMake: the wraps written; EventErase: the wraps deleted
 
-	// PairGeneration is the generation of a wrapped pair (EventOpenPair), the key port's uint64.
+	// PairGeneration is the generation of a wrapped pair (EventOpenPair, EventRevokePair), the key port's uint64.
 	PairGeneration uint64
 }
 
@@ -191,7 +199,10 @@ const (
 	// EventOpenPair is a wrapped signing pair opened through the root (one Decrypt): a cache miss of SignWrapped. It names the purpose,
 	// the scope and the generation, never the blob or the key.
 	EventOpenPair = "wrapped_pair.open"
-	EventRefuse   = "refusal"
+	// EventRevokePair is a wrapped signing pair that the block now refuses (RevokeWrapped). It names the purpose, the scope and the
+	// generation, never the blob or the key.
+	EventRevokePair = "wrapped_pair.revoke"
+	EventRefuse     = "refusal"
 )
 
 // Options is what a host gives the block.

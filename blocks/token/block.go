@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -58,7 +59,17 @@ type Block struct {
 
 	mu      sync.Mutex
 	current map[string]*currentKey
+
+	// sealOverlap is the overlap of the seal block's declaration of each wrapped-pair purpose (a server only), which ends the seal
+	// block's window of a generation: a retired pair past it is no more for the seal block to refuse.
+	sealOverlap map[string]time.Duration
+	// refused is the wrapped pairs that this process has told the seal block to refuse, by retirement (refuseRetired): each once.
+	refusedMu sync.Mutex
+	refused   map[refusedPair]struct{}
 }
+
+// refusedPair names a wrapped pair of a ring purpose that the seal block was told to refuse.
+type refusedPair struct{ purpose, kid string }
 
 // currentKey is the current key of a purpose as the block last read it.
 type currentKey struct {
@@ -84,7 +95,10 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 			served[p.GetName()] = p
 		}
 	}
-	b := &Block{opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{}}
+	b := &Block{
+		opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{},
+		sealOverlap: map[string]time.Duration{}, refused: map[refusedPair]struct{}{},
+	}
 	if err := b.checkRoots(ctx); err != nil {
 		return nil, err
 	}
@@ -92,6 +106,11 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		// A server signs a wrapped pair through the seal block, which holds the root and the window: its declaration must fit the ring.
 		if err := checkSealPurposes(opts.Purposes, served); err != nil {
 			return nil, err
+		}
+		for _, p := range opts.Purposes {
+			if p.wrapped() != nil {
+				b.sealOverlap[p.Name] = time.Duration(served[p.Name].GetOverlapSeconds()) * time.Second
+			}
 		}
 	}
 	b.opts.Purposes = make([]Purpose, 0, len(opts.Purposes))
