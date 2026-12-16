@@ -43,6 +43,7 @@ type setup struct {
 	limit      uint64
 	reserve    uint32
 	wrappedTTL time.Duration
+	rootKeyID  string
 }
 
 func start(t *testing.T, s setup) *env {
@@ -73,6 +74,7 @@ func start(t *testing.T, s setup) *env {
 		Recipients:         s.recipients,
 		CacheTTL:           s.ttl,
 		WrappedKeyTTL:      s.wrappedTTL,
+		RootKeyID:          s.rootKeyID,
 		Now:                s.now,
 		Observe:            s.observe,
 		SealsPerGeneration: s.limit,

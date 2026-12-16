@@ -59,6 +59,14 @@ type Purpose struct {
 	// and a declaration with no class is refused. A UseSign purpose may declare either, or none (the block holds no key of it: its key
 	// is the key store's); the other uses declare none.
 	Class string
+	// Interval is the interval of a UseSignWrapped purpose's generations: DefaultInterval (a day, record 0050) when 0, whole seconds, at
+	// least one. A generation is the number of the interval since the epoch (unix milliseconds divided by the interval's milliseconds),
+	// the rule of the token block's ring, so every minter and every block agree on it and a generation's start is fixed. The block
+	// derives the window in which a pair signs from the generation alone, never from a time the caller gives.
+	Interval time.Duration
+	// Overlap is how long after its generation ends a UseSignWrapped pair may still sign, 0 to Interval (0 when 0): the allowance for the
+	// tokens that the ring's retirement still lets an earlier pair sign. A pair never signs before its generation starts.
+	Overlap time.Duration
 	// Slot is the PIV slot of a UseSign purpose on a card (purpose.Declaration.Slot); a card driver requires it (record 0021).
 	Slot string
 	// CallerGeneration says that the caller of Mac names the generation of a UseMac purpose's key, at least 1 (sluis's pseudonym key,
@@ -108,8 +116,11 @@ type Request struct {
 	Address []string
 	// Label is the label of OpMac.
 	Label string
-	// Generation is the generation the caller named (OpMac with a caller generation, OpSignWrapped), or 0.
+	// Generation is the generation the caller named (OpMac with a caller generation), or 0.
 	Generation uint32
+	// PairGeneration is the generation of a wrapped pair (OpSignWrapped), the key port's uint64. The block has checked that it is inside
+	// the purpose's window now.
+	PairGeneration uint64
 	// Domain is the domain field of the context the caller named (OpSignWrapped).
 	Domain string
 	// KeyID is the kid the caller expects (OpSignWrapped), so that a host's rules can refuse a revoked key before the block opens it.
@@ -164,6 +175,9 @@ type Event struct {
 	Recipient  string // EventWrap, EventUnwrap: the recipient the wrap is for
 	Reason     string // EventRefuse: the refusal's reason; EventRotate: "limit" or "compromised" when the block rotated on its own
 	Count      int    // EventMake: the wraps written; EventErase: the wraps deleted
+
+	// PairGeneration is the generation of a wrapped pair (EventOpenPair), the key port's uint64.
+	PairGeneration uint64
 }
 
 // The actions of an Event.
@@ -208,13 +222,18 @@ type Options struct {
 	// CacheTTL is how long an opened data key, and the current generation of a key, stay in memory: DefaultCacheTTL when zero, at most
 	// MaxCacheTTL. It is also the delay until an Erase on another instance takes effect here, when no Rewrap runs in between.
 	CacheTTL time.Duration
+	// RootKeyID is the key_id that the root answers with (the ARN for aws-kms), when the host knows it: a Decrypt that answers another
+	// key is refused (failed_precondition, reason root), and its plaintext is cleared. When empty the block holds the first key_id that
+	// the root answers and refuses another after it, so a root that changes under a running block is noticed; the key port has no call
+	// that tells the block the id at the start.
+	RootKeyID string
 	// RootPurpose is the key port's purpose of the root (algorithm ROOT) that SignWrapped opens its blobs under: the block declares it
 	// to its key driver with the operation decrypt (KeyPurposes), as the server of record 0049, which never encrypts. Default
 	// DefaultRootPurpose. It matters only when the host declares a UseSignWrapped purpose.
 	RootPurpose string
-	// WrappedKeyTTL is how long an opened signing pair of SignWrapped stays in memory: DefaultCacheTTL when zero, at most MaxCacheTTL. The
-	// host sets it below the interval of its generations, because a pair never stays in memory past its generation (docs/seal-block.md,
-	// "Signing with a wrapped pair"); the block does not know that interval.
+	// WrappedKeyTTL is how long an opened signing pair of SignWrapped stays in memory: DefaultCacheTTL when zero, at most MaxCacheTTL. An
+	// entry also ends where its generation's window ends (the generation, the purpose's Interval and Overlap), whichever is first, so a
+	// pair is never in memory past its generation (docs/seal-block.md, "Signing with a wrapped pair").
 	WrappedKeyTTL time.Duration
 	// Observe receives the block's facts; none when nil. It is called on the path of the call, so it must be quick.
 	Observe func(context.Context, Event)
@@ -227,6 +246,14 @@ type Options struct {
 	// Now is the clock of the cache; time.Now when nil.
 	Now func() time.Time
 }
+
+// The interval of a wrapped purpose's generation.
+const (
+	// DefaultInterval is a day (record 0050, the owner's decision).
+	DefaultInterval = 24 * time.Hour
+	// MaxInterval is a year, so that the interval in seconds is a uint32 and a pair is never meant to sign for longer.
+	MaxInterval = 366 * 24 * time.Hour
+)
 
 // The defaults and limits of Options.
 const (
@@ -333,8 +360,12 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 	if len(o.Purposes) == 0 {
 		add("Purposes: the host declared no purpose")
 	}
+	o.Purposes = slices.Clone(o.Purposes) // the defaults below are the block's, and never written into the host's slice
 	for i, p := range o.Purposes {
 		where := fmt.Sprintf("Purposes[%d]", i)
+		if p.Use != UseSignWrapped && (p.Interval != 0 || p.Overlap != 0) {
+			add("%s: only a wrapped sign purpose has an interval and an overlap", where)
+		}
 		switch {
 		case len(p.Name) > purpose.MaxName || !namePattern.MatchString(p.Name):
 			add("%s.Name: not a purpose name (1 to 64 of a-z, 0-9 and '-', no '-' at either end)", where)
@@ -388,6 +419,16 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 			default:
 				add("%s.Class: anchor or working", where)
 			}
+			if p.Interval == 0 {
+				p.Interval = DefaultInterval
+			}
+			if p.Interval < time.Second || p.Interval%time.Second != 0 || p.Interval > MaxInterval {
+				add("%s.Interval: whole seconds, one second to %s", where, MaxInterval)
+			}
+			if p.Overlap < 0 || p.Overlap > p.Interval || p.Overlap%time.Second != 0 {
+				add("%s.Overlap: whole seconds, 0 to the interval", where)
+			}
+			o.Purposes[i] = p
 		default:
 			add("%s.Use: UseSeal, UseMac, UseSign or UseSignWrapped", where)
 		}

@@ -50,6 +50,8 @@ message PurposeInfo {
   string algorithm = 4;          // USE_SIGN: "ES384", "ES256" or "RS256"; USE_SIGN_WRAPPED: "ES384" or "ES256"
   bool caller_generation = 5;    // USE_MAC: the caller names the generation (an epoch); otherwise the block uses the current one
   string class = 6;              // a signing purpose's class (record 0049): "anchor" or "working"; USE_SIGN_WRAPPED is always "working"; empty when the host declared none
+  uint32 interval_seconds = 7;   // USE_SIGN_WRAPPED: the interval of a generation: generation = unix milliseconds / interval milliseconds (record 0050), so its start is fixed
+  uint32 overlap_seconds = 8;    // USE_SIGN_WRAPPED: how long after its generation ends a pair still signs
 }
 
 // SealRequest seals a value under the current data key of a purpose and scope, bound to an address.
@@ -132,10 +134,10 @@ message PublicKeyResponse {
 // the host's rules first and opens the blob only after they allow the call.
 message SignWrappedRequest {
   string purpose = 1;            // a USE_SIGN_WRAPPED purpose of the host's declaration; it is also the purpose field of the blob's context
-  string scope = 2;              // the scope of the pair: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-', never '-', and never empty (the context has no empty scope)
+  string scope = 2;              // the scope field of the blob's context: 1 to 1024 octets, the rule of the key port's context for every caller
   string domain = 3;             // the domain field of the blob's context: the host's name for its data, 1 to 1024 octets
   string installation = 4;       // the installation field of the blob's context; it must be the installation the block was started with
-  uint32 generation = 5;         // the generation field of the blob's context
+  uint64 generation = 5;         // the generation field of the blob's context, the key port's type; the block signs only in the generation's window (docs/seal-block.md, "The window")
   bytes blob = 6;                // the pair's private key under the root, 1 to 8192 octets
   string kid = 7;                // the key the caller expects: the RFC 7638 thumbprint of the pair's public key, base64url of its SHA-256, 43 octets
   string algorithm = 8;          // "ES256" or "ES384"; it must be the algorithm of the purpose's declaration

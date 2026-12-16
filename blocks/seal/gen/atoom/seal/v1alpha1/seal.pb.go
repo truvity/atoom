@@ -197,6 +197,8 @@ type PurposeInfo struct {
 	Algorithm        string                 `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`                                        // USE_SIGN: "ES384", "ES256" or "RS256"; USE_SIGN_WRAPPED: "ES384" or "ES256"
 	CallerGeneration bool                   `protobuf:"varint,5,opt,name=caller_generation,json=callerGeneration,proto3" json:"caller_generation,omitempty"` // USE_MAC: the caller names the generation (an epoch); otherwise the block uses the current one
 	Class            string                 `protobuf:"bytes,6,opt,name=class,proto3" json:"class,omitempty"`                                                // a signing purpose's class (record 0049): "anchor" or "working"; USE_SIGN_WRAPPED is always "working"; empty when the host declared none
+	IntervalSeconds  uint32                 `protobuf:"varint,7,opt,name=interval_seconds,json=intervalSeconds,proto3" json:"interval_seconds,omitempty"`    // USE_SIGN_WRAPPED: the interval of a generation: generation = unix milliseconds / interval milliseconds (record 0050), so its start is fixed
+	OverlapSeconds   uint32                 `protobuf:"varint,8,opt,name=overlap_seconds,json=overlapSeconds,proto3" json:"overlap_seconds,omitempty"`       // USE_SIGN_WRAPPED: how long after its generation ends a pair still signs
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -271,6 +273,20 @@ func (x *PurposeInfo) GetClass() string {
 		return x.Class
 	}
 	return ""
+}
+
+func (x *PurposeInfo) GetIntervalSeconds() uint32 {
+	if x != nil {
+		return x.IntervalSeconds
+	}
+	return 0
+}
+
+func (x *PurposeInfo) GetOverlapSeconds() uint32 {
+	if x != nil {
+		return x.OverlapSeconds
+	}
+	return 0
 }
 
 // SealRequest seals a value under the current data key of a purpose and scope, bound to an address.
@@ -934,10 +950,10 @@ func (x *PublicKeyResponse) GetAlgorithm() string {
 type SignWrappedRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Purpose       string                 `protobuf:"bytes,1,opt,name=purpose,proto3" json:"purpose,omitempty"`              // a USE_SIGN_WRAPPED purpose of the host's declaration; it is also the purpose field of the blob's context
-	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`                  // the scope of the pair: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-', never '-', and never empty (the context has no empty scope)
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`                  // the scope field of the blob's context: 1 to 1024 octets, the rule of the key port's context for every caller
 	Domain        string                 `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`                // the domain field of the blob's context: the host's name for its data, 1 to 1024 octets
 	Installation  string                 `protobuf:"bytes,4,opt,name=installation,proto3" json:"installation,omitempty"`    // the installation field of the blob's context; it must be the installation the block was started with
-	Generation    uint32                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`       // the generation field of the blob's context
+	Generation    uint64                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`       // the generation field of the blob's context, the key port's type; the block signs only in the generation's window (docs/seal-block.md, "The window")
 	Blob          []byte                 `protobuf:"bytes,6,opt,name=blob,proto3" json:"blob,omitempty"`                    // the pair's private key under the root, 1 to 8192 octets
 	Kid           string                 `protobuf:"bytes,7,opt,name=kid,proto3" json:"kid,omitempty"`                      // the key the caller expects: the RFC 7638 thumbprint of the pair's public key, base64url of its SHA-256, 43 octets
 	Algorithm     string                 `protobuf:"bytes,8,opt,name=algorithm,proto3" json:"algorithm,omitempty"`          // "ES256" or "ES384"; it must be the algorithm of the purpose's declaration
@@ -1005,7 +1021,7 @@ func (x *SignWrappedRequest) GetInstallation() string {
 	return ""
 }
 
-func (x *SignWrappedRequest) GetGeneration() uint32 {
+func (x *SignWrappedRequest) GetGeneration() uint64 {
 	if x != nil {
 		return x.Generation
 	}
@@ -1721,14 +1737,16 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\bpurposes\x18\x01 \x03(\v2 .atoom.seal.v1alpha1.PurposeInfoR\bpurposes\x12\x1c\n" +
 	"\trecipient\x18\x02 \x01(\tR\trecipient\x120\n" +
 	"\x14seals_per_generation\x18\x03 \x01(\x04R\x12sealsPerGeneration\x12)\n" +
-	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\"\xc2\x01\n" +
+	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\"\x96\x02\n" +
 	"\vPurposeInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12*\n" +
 	"\x03use\x18\x02 \x01(\x0e2\x18.atoom.seal.v1alpha1.UseR\x03use\x12\x12\n" +
 	"\x04code\x18\x03 \x01(\rR\x04code\x12\x1c\n" +
 	"\talgorithm\x18\x04 \x01(\tR\talgorithm\x12+\n" +
 	"\x11caller_generation\x18\x05 \x01(\bR\x10callerGeneration\x12\x14\n" +
-	"\x05class\x18\x06 \x01(\tR\x05class\"\x9b\x01\n" +
+	"\x05class\x18\x06 \x01(\tR\x05class\x12)\n" +
+	"\x10interval_seconds\x18\a \x01(\rR\x0fintervalSeconds\x12'\n" +
+	"\x0foverlap_seconds\x18\b \x01(\rR\x0eoverlapSeconds\"\x9b\x01\n" +
 	"\vSealRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x18\n" +
@@ -1782,7 +1800,7 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\"\n" +
 	"\finstallation\x18\x04 \x01(\tR\finstallation\x12\x1e\n" +
 	"\n" +
-	"generation\x18\x05 \x01(\rR\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
 	"generation\x12\x12\n" +
 	"\x04blob\x18\x06 \x01(\fR\x04blob\x12\x10\n" +
 	"\x03kid\x18\a \x01(\tR\x03kid\x12\x1c\n" +

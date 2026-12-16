@@ -19,9 +19,6 @@ const (
 	// maxPlaintext is the most that Encrypt takes, in octets: what KMS Encrypt takes. A root encrypts key material, never a stored
 	// value: a value is sealed by a data key, and one Decrypt opens the data key for as long as the host caches it.
 	maxPlaintext = 4096
-	// maxContextValue is the longest value of the encryption context that the driver passes on, in octets. KMS limits the whole context
-	// and answers a mistake with an error that is not the caller's refusal; this limit makes it a refusal, before KMS is asked.
-	maxContextValue = 1024
 )
 
 // The specs of a data key and of a data key pair, as the port names them.
@@ -145,23 +142,16 @@ func (s *Service) rootCall(ctx context.Context, method, name string, op purpose.
 	return k, kmsCtx, nil
 }
 
-// encryptionContext is the KMS EncryptionContext of a context of the port: its five keys, the generation in decimal. It returns the path
+// encryptionContext is the KMS EncryptionContext of a context of the port: its five keys, the generation in decimal. The rule of the
+// context is purpose.ValidateContext, the one that the blocks use too. It returns the path
 // of the field at fault instead when the context is absent or has an empty domain, installation, scope or purpose, or a value over the
 // limit. The five fields are the canonical key set, so a context has no key missing and none added by construction.
 func encryptionContext(c *keyv1alpha1.EncryptionContext) (map[string]string, string) {
-	if c == nil {
-		return nil, "context"
+	if field := purpose.ValidateContext(c); field != "" {
+		return nil, field
 	}
-	fields := []struct{ name, value string }{
-		{"domain", c.GetDomain()}, {"installation", c.GetInstallation()}, {"scope", c.GetScope()}, {"purpose", c.GetPurpose()},
-	}
-	out := make(map[string]string, 5)
-	for _, f := range fields {
-		if f.value == "" || len(f.value) > maxContextValue {
-			return nil, "context." + f.name
-		}
-		out[f.name] = f.value
-	}
-	out["generation"] = strconv.FormatUint(c.GetGeneration(), 10)
-	return out, ""
+	return map[string]string{
+		"domain": c.GetDomain(), "installation": c.GetInstallation(), "scope": c.GetScope(), "purpose": c.GetPurpose(),
+		"generation": strconv.FormatUint(c.GetGeneration(), 10),
+	}, ""
 }

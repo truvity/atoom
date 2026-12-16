@@ -31,9 +31,40 @@ type root struct {
 	decryptN atomic.Int64 // the Decrypt calls that reached the root, whatever their answer
 	fail     atomic.Bool  // the root does not answer: unavailable
 	delay    atomic.Int64 // nanoseconds a Decrypt waits, so that concurrent callers meet
+	keyID    atomic.Pointer[string]
+	gate     atomic.Pointer[gate]
 
 	mu       sync.Mutex
 	contexts []*keyv1alpha1.EncryptionContext
+}
+
+// gate holds the Decrypt calls that reach the root until the test lets them go: entered gets one value for each call that waits.
+type gate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+// hold makes every Decrypt wait until the returned function is called, and says when one is waiting.
+func (r *root) hold() (entered <-chan struct{}, release func()) {
+	g := &gate{entered: make(chan struct{}, 64), release: make(chan struct{})}
+	r.gate.Store(g)
+	var once sync.Once
+	return g.entered, func() {
+		once.Do(func() {
+			r.gate.Store(nil)
+			close(g.release)
+		})
+	}
+}
+
+// setKeyID changes the key_id that the root answers with.
+func (r *root) setKeyID(id string) { r.keyID.Store(&id) }
+
+func (r *root) currentKeyID() string {
+	if id := r.keyID.Load(); id != nil {
+		return *id
+	}
+	return "fake-root"
 }
 
 func (r *root) init() {
@@ -102,6 +133,14 @@ func (f *fakeKeys) Decrypt(ctx context.Context, req *connect.Request[keyv1alpha1
 			return nil, ctx.Err()
 		}
 	}
+	if g := f.root.gate.Load(); g != nil {
+		g.entered <- struct{}{}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if f.root.fail.Load() {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("down"))
 	}
@@ -123,7 +162,7 @@ func (f *fakeKeys) Decrypt(ctx context.Context, req *connect.Request[keyv1alpha1
 	if err != nil {
 		return nil, refusal.New(connect.CodeInvalidArgument, "blob", "blob")
 	}
-	return connect.NewResponse(&keyv1alpha1.DecryptResponse{Plaintext: pt, KeyId: "fake-root"}), nil
+	return connect.NewResponse(&keyv1alpha1.DecryptResponse{Plaintext: pt, KeyId: f.root.currentKeyID()}), nil
 }
 
 func (f *fakeKeys) decryptContexts() []*keyv1alpha1.EncryptionContext {

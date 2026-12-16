@@ -10,7 +10,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -27,7 +31,8 @@ const (
 	ReasonBlob      = "blob"      // the blob does not open under the context, or is no blob of a signing pair, or the installation is not this block's
 	ReasonContext   = "context"   // a field of the context that the key port would refuse: empty, or over 1024 octets
 	ReasonAlgorithm = "algorithm" // not ES256 or ES384, not the purpose's algorithm, or not the algorithm of the opened key's curve
-	ReasonRoot      = "root"      // the root layer of the key port did not answer
+	ReasonRoot      = "root"      // the root layer of the key port did not answer, or answered with another key than the block's root
+	ReasonStale     = "stale"     // a Forget, an Erase or a Close ended while the pair was being opened: the call is refused, and may be made again
 )
 
 // The limits of SignWrapped.
@@ -35,8 +40,8 @@ const (
 	// MaxWrappedBlob is the longest blob that the block passes to the root: a P-384 private key under a symmetric root is a few hundred
 	// octets, and the root layer takes at most 4096 octets of key material.
 	MaxWrappedBlob = 8192
-	// MaxContextValue is the longest value of a field of the context, as the drivers of the key port take it.
-	MaxContextValue = 1024
+	// MaxContextValue is the longest value of a field of the context, the rule of the key port for every caller (purpose.ValidateContext).
+	MaxContextValue = purpose.MaxContextValue
 	// MaxWrappedCache is the most opened pairs the block keeps at once: past it, the one that expires first is wiped and dropped.
 	MaxWrappedCache = 1024
 )
@@ -55,14 +60,37 @@ var (
 	errCurve = errors.New("seal: the opened key's curve is not the algorithm's")
 	// errSelfCheck says the signature the block made did not verify under the opened key.
 	errSelfCheck = errors.New("seal: the signature does not verify")
+	// errStale says a Forget, an Erase or a Close came while the pair was being opened: it is not kept, and the call is refused.
+	errStale = errors.New("seal: the opened pair was dropped while it was being opened")
+	// errRootKey says the root answered with another key_id than the one the block holds for it.
+	errRootKey = errors.New("seal: the root answered with another key")
 )
 
 // pairRef names an opened pair in the cache: the whole context it was opened under, and the SHA-256 of the blob. A call with any other
 // field, or another blob, is another reference, so one context never reaches the key that another opened.
 type pairRef struct {
 	domain, installation, scope, purpose string
-	generation                           uint32
+	generation                           uint64
 	blob                                 [sha256.Size]byte
+}
+
+// flightRef names an open that is under way: the pair, and the kid the first caller expects, so that a pair is checked against the kid
+// before it is kept, and callers that expect another kid do not share the check.
+type flightRef struct {
+	pairRef
+	kid string
+}
+
+// window is the interval of time in which a generation of a purpose may sign: from its start to its end plus the purpose's overlap. It is
+// derived from the generation alone (generation = unix milliseconds / interval milliseconds, the rule of the token block's ring), never from
+// a time that the caller gives. ok is false for a generation whose start is beyond what a time can hold.
+func window(p Purpose, generation uint64) (start, end time.Time, ok bool) {
+	ms := p.Interval.Milliseconds()
+	if ms <= 0 || generation > uint64(math.MaxInt64/ms) { //nolint:gosec // ms is positive
+		return time.Time{}, time.Time{}, false
+	}
+	start = time.UnixMilli(int64(generation) * ms) //nolint:gosec // bounded by the check above
+	return start, start.Add(p.Interval + p.Overlap), true
 }
 
 // pairEntry is an opened signing pair in the cache. Users hold the read lock while they use the key, so it is never zeroed under a
@@ -136,12 +164,21 @@ func (c *pairCache) get(ref pairRef) *pairEntry {
 	return e
 }
 
-// put keeps the pair of ref for the time to live and returns its entry, which now owns the key. When the cache is full, expired entries
-// go first, and then the one that expires first.
-func (c *pairCache) put(ref pairRef, key *ecdsa.PrivateKey, kid string) *pairEntry {
+// put keeps the pair of ref for the time to live, and never past notAfter (the end of its generation's window), and returns its entry,
+// which now owns the key. It returns nil, and keeps nothing, when stale is set: a Forget, an Erase or a Close marked the open that made
+// the pair before it ended. The check is made under the lock that the drops take, and the mark is set before they run, so a pair is
+// either dropped after it is put, or never put. When the cache is full, expired entries go first, and then the one that expires first.
+func (c *pairCache) put(ref pairRef, key *ecdsa.PrivateKey, kid string, notAfter time.Time, stale *atomic.Bool) *pairEntry {
 	now := c.now()
 	e := &pairEntry{key: key, kid: kid, expires: now.Add(c.ttl)}
+	if notAfter.Before(e.expires) {
+		e.expires = notAfter
+	}
 	c.mu.Lock()
+	if stale.Load() {
+		c.mu.Unlock()
+		return nil
+	}
 	if c.closed {
 		c.mu.Unlock()
 		e.transient = true // the block is closed: the call uses the key, and the cache does not keep it
@@ -178,12 +215,12 @@ func (c *pairCache) put(ref pairRef, key *ecdsa.PrivateKey, kid string) *pairEnt
 	return e
 }
 
-// dropScope removes every entry of a scope, of every purpose, and wipes the keys.
-func (c *pairCache) dropScope(scope string) {
+// dropScope removes every entry of a scope that is of one of the purposes, and wipes the keys.
+func (c *pairCache) dropScope(scope string, purposes []string) {
 	c.mu.Lock()
 	var dead []*pairEntry
 	for ref, e := range c.m {
-		if ref.scope == scope {
+		if ref.scope == scope && slices.Contains(purposes, ref.purpose) {
 			delete(c.m, ref)
 			dead = append(dead, e)
 		}
@@ -218,6 +255,28 @@ type pairFlight struct {
 	done  chan struct{}
 	entry *pairEntry
 	err   error
+	// stale is set by a Forget, an Erase of its scope and purpose, or a Close while the open is under way: the pair is then not kept.
+	stale atomic.Bool
+}
+
+// staleFlights marks the opens that are under way and match, so that none of them keeps its pair. A drop of the cache calls it first.
+func (b *Block) staleFlights(match func(flightRef) bool) {
+	b.flightMu.Lock()
+	defer b.flightMu.Unlock()
+	for ref, f := range b.pairFlights {
+		if match(ref) {
+			f.stale.Store(true)
+		}
+	}
+}
+
+// dropPairs forgets the opened pairs of a scope and of the wrapped purposes named, and the opens of them that are under way.
+func (b *Block) dropPairs(scope string, purposes []string) {
+	if len(purposes) == 0 {
+		return
+	}
+	b.staleFlights(func(r flightRef) bool { return r.scope == scope && slices.Contains(purposes, r.purpose) })
+	b.pairs.dropScope(scope, purposes)
 }
 
 // kidOf is the kid of a public key: the RFC 7638 thumbprint, base64url without padding (the thumbprint rule of record 0020), and the
@@ -262,27 +321,26 @@ func algorithmCurve(algorithm string) elliptic.Curve {
 // SignWrapped signs content with a signing pair that the caller keeps as a blob under the root (record 0050). The order is fixed:
 //
 //  1. the form of the call, with no key and no root: the purpose (a UseSignWrapped purpose of the declaration, so an anchor purpose is
-//     refused here), the scope, the context, the blob, the kid, the algorithm and the size;
-//  2. the host's rules, with the operation, the purpose, the scope, the generation, the domain, the kid and the content, on every call,
-//     the pair cached or not: a refusal here is the end, and the root is never asked;
-//  3. the pair, from the cache or opened through the root with Decrypt under the whole of the context;
-//  4. the opened key is the key of the kid, and its curve is the algorithm's;
-//  5. the signature, which the block verifies under the opened key before it answers.
+//     refused here), the context by the key port's one rule (purpose.ValidateContext), the blob, the kid, the algorithm and the size;
+//  2. the window: the generation must be one whose window holds now, computed from the generation alone (window); a generation that has
+//     not started, or ended more than the purpose's overlap ago, is refused, and neither the rules nor the root is asked;
+//  3. the host's rules, with the operation, the purpose, the scope, the generation, the domain, the kid and the content, on every call and
+//     on every attempt, the pair cached or not: a refusal here is the end, and the root is never asked;
+//  4. the pair, from the cache or opened through the root with Decrypt under the whole of the context;
+//  5. the opened key is the key of the kid, and its curve is the algorithm's (a pair that fails either is never kept);
+//  6. the signature, which the block verifies under the opened key before it answers.
 func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alpha1.SignWrappedRequest]) (*connect.Response[sealv1alpha1.SignWrappedResponse], error) {
 	m := req.Msg
 	p, ok := b.purposeOf(m.GetPurpose(), UseSignWrapped)
 	if !ok {
 		return nil, b.refuse(ctx, OpSignWrapped, m.GetPurpose(), connect.CodeInvalidArgument, ReasonPurpose, "purpose")
 	}
+	if field := purpose.ValidateContext(&keyv1alpha1.EncryptionContext{
+		Domain: m.GetDomain(), Installation: m.GetInstallation(), Scope: m.GetScope(), Purpose: p.Name, Generation: m.GetGeneration(),
+	}); field != "" {
+		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonContext, strings.TrimPrefix(field, "context."))
+	}
 	switch {
-	case !validScope(m.GetScope()):
-		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonScope, "scope")
-	case m.GetScope() == "":
-		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonContext, "scope")
-	case m.GetDomain() == "" || len(m.GetDomain()) > MaxContextValue:
-		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonContext, "domain")
-	case m.GetInstallation() == "" || len(m.GetInstallation()) > MaxContextValue:
-		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonContext, "installation")
 	case m.GetInstallation() != b.opts.Installation:
 		// A blob of another installation cannot open under this block's root; the block says so without asking.
 		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonBlob, "installation")
@@ -295,24 +353,32 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 	case len(m.GetContent()) > MaxValue:
 		return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInvalidArgument, ReasonSize, "content")
 	}
-	if _, err := b.decide(ctx, Request{
-		Op: OpSignWrapped, Purpose: p.Name, Scope: m.GetScope(), Generation: m.GetGeneration(), Domain: m.GetDomain(), KeyID: m.GetKid(),
-		Content: m.GetContent(), Authorization: m.GetAuthorization(),
-	}, "purpose"); err != nil {
-		return nil, err
-	}
 	ref := pairRef{
 		domain: m.GetDomain(), installation: m.GetInstallation(), scope: m.GetScope(), purpose: p.Name, generation: m.GetGeneration(),
 		blob: sha256.Sum256(m.GetBlob()),
 	}
 	var der []byte
 	for range 3 {
+		// Every attempt asks for the window and the rules again: a retry is a new decision, and time has passed.
+		start, end, ok := window(p, ref.generation)
+		if now := b.opts.Now(); !ok || now.Before(start) || !now.Before(end) {
+			return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeFailedPrecondition, ReasonGeneration, "generation")
+		}
+		if _, err := b.decide(ctx, Request{
+			Op: OpSignWrapped, Purpose: p.Name, Scope: m.GetScope(), PairGeneration: m.GetGeneration(), Domain: m.GetDomain(), KeyID: m.GetKid(),
+			Content: m.GetContent(), Authorization: m.GetAuthorization(),
+		}, "purpose"); err != nil {
+			return nil, err
+		}
 		e := b.pairs.get(ref)
 		if e == nil {
 			var err error
-			if e, err = b.openPair(ctx, ref, m.GetBlob()); err != nil {
+			if e, err = b.openPair(ctx, ref, p, m.GetKid(), end, m.GetBlob()); err != nil {
 				return nil, b.pairFailure(ctx, p.Name, err)
 			}
+		}
+		if b.afterGet != nil {
+			b.afterGet()
 		}
 		used, err := e.use(func(key *ecdsa.PrivateKey, kid string) error {
 			var serr error
@@ -371,6 +437,10 @@ func (b *Block) pairFailure(ctx context.Context, p string, err error) error {
 		return b.refuse(ctx, OpSignWrapped, p, connect.CodeFailedPrecondition, ReasonAlgorithm, "algorithm")
 	case errors.Is(err, errRoot):
 		return b.refuse(ctx, OpSignWrapped, p, connect.CodeUnavailable, ReasonRoot, "")
+	case errors.Is(err, errRootKey):
+		return b.refuse(ctx, OpSignWrapped, p, connect.CodeFailedPrecondition, ReasonRoot, "")
+	case errors.Is(err, errStale):
+		return b.refuse(ctx, OpSignWrapped, p, connect.CodeUnavailable, ReasonStale, "")
 	case errors.Is(err, context.Canceled):
 		return connect.NewError(connect.CodeCanceled, errors.New("canceled"))
 	case errors.Is(err, context.DeadlineExceeded):
@@ -381,13 +451,18 @@ func (b *Block) pairFailure(ctx context.Context, p string, err error) error {
 
 // openPair opens the pair of ref from its blob, once for all the callers that ask for it at the same time, on the first caller's
 // context without its cancellation and under openTimeout, as openShared does for a data key.
-func (b *Block) openPair(ctx context.Context, ref pairRef, blob []byte) (*pairEntry, error) {
+//
+// The open checks the pair against the kid and the curve of the purpose's algorithm before it keeps it, and keeps it only until notAfter,
+// the end of its generation's window: a pair that fails a check, or that a Forget, an Erase or a Close overtook, is wiped and never
+// cached. Callers that expect another kid have an open of their own.
+func (b *Block) openPair(ctx context.Context, ref pairRef, p Purpose, kid string, notAfter time.Time, blob []byte) (*pairEntry, error) {
+	fr := flightRef{pairRef: ref, kid: kid}
 	b.flightMu.Lock()
-	f, ok := b.pairFlights[ref]
+	f, ok := b.pairFlights[fr]
 	if !ok {
 		f = &pairFlight{done: make(chan struct{})}
-		b.pairFlights[ref] = f
-		go b.runPairFlight(context.WithoutCancel(ctx), ref, append([]byte(nil), blob...), f)
+		b.pairFlights[fr] = f
+		go b.runPairFlight(context.WithoutCancel(ctx), fr, p.Algorithm, notAfter, append([]byte(nil), blob...), f)
 	}
 	b.flightMu.Unlock()
 	select {
@@ -398,25 +473,57 @@ func (b *Block) openPair(ctx context.Context, ref pairRef, blob []byte) (*pairEn
 	}
 }
 
-func (b *Block) runPairFlight(ctx context.Context, ref pairRef, blob []byte, f *pairFlight) {
+func (b *Block) runPairFlight(ctx context.Context, fr flightRef, algorithm string, notAfter time.Time, blob []byte, f *pairFlight) {
 	defer func() {
 		if r := recover(); r != nil {
 			f.entry, f.err = nil, fmt.Errorf("seal: opening a wrapped pair panicked (%T)", r)
 		}
 		b.flightMu.Lock()
-		delete(b.pairFlights, ref)
+		delete(b.pairFlights, fr)
 		b.flightMu.Unlock()
 		close(f.done)
 	}()
 	ctx, cancel := context.WithTimeout(ctx, openTimeout)
 	defer cancel()
-	key, kid, err := b.decryptPair(ctx, ref, blob)
+	key, kid, err := b.decryptPair(ctx, fr.pairRef, blob)
 	if err != nil {
 		f.err = err
 		return
 	}
-	f.entry = b.pairs.put(ref, key, kid)
-	b.observe(ctx, Event{Action: EventOpenPair, Purpose: ref.purpose, Scope: ref.scope, Generation: ref.generation})
+	// The checks come before the pair is kept: a pair that is not the kid's, or is on another curve, never enters the cache.
+	switch {
+	case kid != fr.kid:
+		wipeScalar(key)
+		f.err = errKidMismatch
+		return
+	case key.Curve != algorithmCurve(algorithm):
+		wipeScalar(key)
+		f.err = errCurve
+		return
+	}
+	e := b.pairs.put(fr.pairRef, key, kid, notAfter, &f.stale)
+	if e == nil {
+		wipeScalar(key) // overtaken by a Forget, an Erase or a Close: nothing is kept, and the call is refused
+		f.err = errStale
+		return
+	}
+	f.entry = e
+	b.observe(ctx, Event{Action: EventOpenPair, Purpose: fr.purpose, Scope: fr.scope, PairGeneration: fr.generation})
+}
+
+// checkRoot holds the key_id that the root answers to the one the block has: the host's RootKeyID, or else the first answer. A different
+// key, or an empty answer where one is held, is errRootKey.
+func (b *Block) checkRoot(id string) error {
+	b.rootMu.Lock()
+	defer b.rootMu.Unlock()
+	if b.rootKeyID == "" {
+		b.rootKeyID = id
+		return nil
+	}
+	if id != b.rootKeyID {
+		return errRootKey
+	}
+	return nil
 }
 
 // decryptPair asks the root to open the blob under the whole of the context, parses the PKCS#8 DER it opens to, and zeroes the DER.
@@ -424,7 +531,7 @@ func (b *Block) decryptPair(ctx context.Context, ref pairRef, blob []byte) (*ecd
 	res, err := b.opts.Keys.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{
 		Purpose: b.opts.RootPurpose,
 		Context: &keyv1alpha1.EncryptionContext{
-			Domain: ref.domain, Installation: ref.installation, Scope: ref.scope, Purpose: ref.purpose, Generation: uint64(ref.generation),
+			Domain: ref.domain, Installation: ref.installation, Scope: ref.scope, Purpose: ref.purpose, Generation: ref.generation,
 		},
 		Blob: blob,
 	}))
@@ -438,6 +545,10 @@ func (b *Block) decryptPair(ctx context.Context, ref pairRef, blob []byte) (*ecd
 		return nil, "", errRoot
 	}
 	der := res.Msg.GetPlaintext()
+	if err := b.checkRoot(res.Msg.GetKeyId()); err != nil {
+		clear(der) // the key of another root is not read
+		return nil, "", err
+	}
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
 	clear(der) // the DER holds the private key: it does not outlive the parse
 	if err != nil {

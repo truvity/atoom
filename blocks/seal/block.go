@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"connectrpc.com/connect"
@@ -65,8 +66,14 @@ type Block struct {
 
 	flightMu    sync.Mutex
 	flights     map[keyRef]*flight
-	pairFlights map[pairRef]*pairFlight
+	pairFlights map[flightRef]*pairFlight
 	makeMu      sync.Mutex
+
+	// rootKeyID is the key_id that the root answered first, or the host's RootKeyID: another answer is refused.
+	rootMu    sync.Mutex
+	rootKeyID string
+	// afterGet is a seam of the tests, called between the cache lookup of SignWrapped and the use of the entry.
+	afterGet func()
 
 	budgetMu sync.Mutex
 	budgets  map[keyRef]*budget
@@ -93,6 +100,11 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		if p == nil || p.GetAlgorithm() != d.Algorithm || !slices.Contains(p.GetOperations(), string(d.Operations[0])) {
 			return nil, fmt.Errorf("seal: the key store does not serve the purpose %q as %s with %s: start it with seal.KeyPurposes", d.Name, d.Algorithm, d.Operations[0])
 		}
+		if d.Algorithm == purpose.ROOT && slices.Contains(p.GetOperations(), string(purpose.Encrypt)) {
+			// The block is the server of record 0049: it opens blobs and never makes a key, so a root that it could encrypt under is a
+			// configuration that lets a leaked block make keys.
+			return nil, fmt.Errorf("seal: the key store lets this block encrypt under the root %q: declare the root with decrypt only for the seal block (record 0049: the server never encrypts)", d.Name)
+		}
 	}
 	res, err := opts.Keys.Ensure(ctx, connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: opts.WrappingPurpose, Algorithm: purpose.ECDHP384}))
 	if err != nil {
@@ -113,7 +125,8 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 	return &Block{
 		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping),
 		cache: newCache(opts.CacheTTL, opts.Now), flights: map[keyRef]*flight{}, budgets: map[keyRef]*budget{},
-		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[pairRef]*pairFlight{},
+		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[flightRef]*pairFlight{},
+		rootKeyID: opts.RootKeyID,
 	}, nil
 }
 
@@ -133,6 +146,7 @@ func (b *Block) WrappingKey() *ecdh.PublicKey { return b.wrapping }
 // It also wipes every opened signing pair of SignWrapped: a host that revokes a pair calls it, so that no instance signs with the pair
 // after it.
 func (b *Block) Forget() {
+	b.staleFlights(func(flightRef) bool { return true }) // before the drop, so that an open under way cannot put its pair after it
 	b.cache.forget()
 	b.pairs.forget()
 }
@@ -140,6 +154,7 @@ func (b *Block) Forget() {
 // Close wipes every cached data key and keeps none after it: the end of the host. A call after Close still works, opening its key from
 // its wrap each time (and a SignWrapped, opening its pair through the root each time).
 func (b *Block) Close() {
+	b.staleFlights(func(flightRef) bool { return true })
 	b.cache.close()
 	b.pairs.close()
 }
@@ -231,6 +246,8 @@ func (b *Block) Capabilities(context.Context, *connect.Request[sealv1alpha1.Capa
 		case UseSignWrapped:
 			info.Use = sealv1alpha1.Use_USE_SIGN_WRAPPED
 			info.Class = p.Class
+			info.IntervalSeconds = uint32(p.Interval / time.Second) //nolint:gosec // whole seconds, checked at New to be a few at most
+			info.OverlapSeconds = uint32(p.Overlap / time.Second)   //nolint:gosec // as above
 		}
 		out.Purposes = append(out.Purposes, info)
 	}
@@ -501,7 +518,9 @@ func (b *Block) Rotate(ctx context.Context, req *connect.Request[sealv1alpha1.Ro
 // Erase deletes every wrap of a scope, for the purposes named or for every data-key purpose: every generation and every recipient. What
 // was sealed under them no longer opens, because the wrap was the only route to the key. A later Seal that may make a key makes a new
 // one, which opens nothing sealed under the erased one. Another instance stops opening at its next Rewrap, or when its cache entry ends.
-// The opened signing pairs of the scope (SignWrapped) are dropped from this instance's memory too; their blobs are the host's to delete.
+// The opened signing pairs of the scope and of the wrapped purposes named (SignWrapped; every wrapped purpose when none is named) are
+// dropped from this instance's memory too, and the rules decide on each of those purposes like on the others; their blobs are the host's
+// to delete.
 func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.EraseRequest]) (*connect.Response[sealv1alpha1.EraseResponse], error) {
 	m := req.Msg
 	if !validScope(m.GetScope()) {
@@ -510,26 +529,37 @@ func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.Era
 	names := m.GetPurposes()
 	if len(names) == 0 {
 		for _, p := range b.opts.Purposes {
-			if p.dataKey() {
+			if p.dataKey() || p.Use == UseSignWrapped {
 				names = append(names, p.Name)
 			}
 		}
 	}
 	for _, n := range names {
-		if _, ok := b.purposeOf(n, UseSeal, UseMac); !ok {
+		if _, ok := b.purposeOf(n, UseSeal, UseMac, UseSignWrapped); !ok {
 			return nil, b.refuse(ctx, OpErase, n, connect.CodeInvalidArgument, ReasonPurpose, "purposes")
 		}
 	}
+	// The rules decide on every purpose that the call drops, the wrapped ones included, and one refusal refuses the whole call: nothing is
+	// erased and no opened pair is dropped.
 	for _, n := range names {
 		if _, err := b.decide(ctx, Request{Op: OpErase, Purpose: n, Scope: m.GetScope(), Authorization: m.GetAuthorization()}, "purposes"); err != nil {
 			return nil, err
 		}
 	}
 	// The scope's wrapped signing pairs are blobs that the host keeps, not wraps of the block: the block forgets the pairs it holds open
-	// for the scope, and the host deletes the blobs.
-	b.pairs.dropScope(m.GetScope())
+	// for the scope and the purposes named, and the host deletes the blobs. An open that is under way for them is not kept.
+	var wrapped []string
+	for _, n := range names {
+		if _, ok := b.purposeOf(n, UseSignWrapped); ok {
+			wrapped = append(wrapped, n)
+		}
+	}
+	b.dropPairs(m.GetScope(), wrapped)
 	total := 0
 	for _, n := range names {
+		if _, ok := b.purposeOf(n, UseSeal, UseMac); !ok {
+			continue
+		}
 		c, err := b.erase(ctx, line{m.GetScope(), n})
 		total += c
 		if err != nil {
