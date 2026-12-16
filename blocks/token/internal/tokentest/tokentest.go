@@ -220,9 +220,6 @@ func (f *Items) Transact(_ context.Context, req *connect.Request[storev1alpha1.T
 		}
 	}
 	out := &storev1alpha1.TransactResponse{}
-	for _, d := range req.Msg.GetDeletes() {
-		delete(f.items, string(d.GetKey()))
-	}
 	for _, p := range req.Msg.GetPuts() {
 		v := uint64(1)
 		if old, ok := f.items[string(p.GetKey())]; ok {

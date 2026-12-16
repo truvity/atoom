@@ -56,8 +56,6 @@ const (
 	// TokenServiceConfirmPublishedProcedure is the fully-qualified name of the TokenService's
 	// ConfirmPublished RPC.
 	TokenServiceConfirmPublishedProcedure = "/atoom.token.v1alpha1.TokenService/ConfirmPublished"
-	// TokenServiceEraseProcedure is the fully-qualified name of the TokenService's Erase RPC.
-	TokenServiceEraseProcedure = "/atoom.token.v1alpha1.TokenService/Erase"
 )
 
 // TokenServiceClient is a client for the atoom.token.v1alpha1.TokenService service.
@@ -70,7 +68,6 @@ type TokenServiceClient interface {
 	Reconcile(context.Context, *connect.Request[v1alpha1.ReconcileRequest]) (*connect.Response[v1alpha1.ReconcileResponse], error)
 	Revoke(context.Context, *connect.Request[v1alpha1.RevokeRequest]) (*connect.Response[v1alpha1.RevokeResponse], error)
 	ConfirmPublished(context.Context, *connect.Request[v1alpha1.ConfirmPublishedRequest]) (*connect.Response[v1alpha1.ConfirmPublishedResponse], error)
-	Erase(context.Context, *connect.Request[v1alpha1.EraseRequest]) (*connect.Response[v1alpha1.EraseResponse], error)
 }
 
 // NewTokenServiceClient constructs a client for the atoom.token.v1alpha1.TokenService service. By
@@ -132,12 +129,6 @@ func NewTokenServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(tokenServiceMethods.ByName("ConfirmPublished")),
 			connect.WithClientOptions(opts...),
 		),
-		erase: connect.NewClient[v1alpha1.EraseRequest, v1alpha1.EraseResponse](
-			httpClient,
-			baseURL+TokenServiceEraseProcedure,
-			connect.WithSchema(tokenServiceMethods.ByName("Erase")),
-			connect.WithClientOptions(opts...),
-		),
 	}
 }
 
@@ -151,7 +142,6 @@ type tokenServiceClient struct {
 	reconcile        *connect.Client[v1alpha1.ReconcileRequest, v1alpha1.ReconcileResponse]
 	revoke           *connect.Client[v1alpha1.RevokeRequest, v1alpha1.RevokeResponse]
 	confirmPublished *connect.Client[v1alpha1.ConfirmPublishedRequest, v1alpha1.ConfirmPublishedResponse]
-	erase            *connect.Client[v1alpha1.EraseRequest, v1alpha1.EraseResponse]
 }
 
 // Capabilities calls atoom.token.v1alpha1.TokenService.Capabilities.
@@ -194,11 +184,6 @@ func (c *tokenServiceClient) ConfirmPublished(ctx context.Context, req *connect.
 	return c.confirmPublished.CallUnary(ctx, req)
 }
 
-// Erase calls atoom.token.v1alpha1.TokenService.Erase.
-func (c *tokenServiceClient) Erase(ctx context.Context, req *connect.Request[v1alpha1.EraseRequest]) (*connect.Response[v1alpha1.EraseResponse], error) {
-	return c.erase.CallUnary(ctx, req)
-}
-
 // TokenServiceHandler is an implementation of the atoom.token.v1alpha1.TokenService service.
 type TokenServiceHandler interface {
 	Capabilities(context.Context, *connect.Request[v1alpha1.CapabilitiesRequest]) (*connect.Response[v1alpha1.CapabilitiesResponse], error)
@@ -209,7 +194,6 @@ type TokenServiceHandler interface {
 	Reconcile(context.Context, *connect.Request[v1alpha1.ReconcileRequest]) (*connect.Response[v1alpha1.ReconcileResponse], error)
 	Revoke(context.Context, *connect.Request[v1alpha1.RevokeRequest]) (*connect.Response[v1alpha1.RevokeResponse], error)
 	ConfirmPublished(context.Context, *connect.Request[v1alpha1.ConfirmPublishedRequest]) (*connect.Response[v1alpha1.ConfirmPublishedResponse], error)
-	Erase(context.Context, *connect.Request[v1alpha1.EraseRequest]) (*connect.Response[v1alpha1.EraseResponse], error)
 }
 
 // NewTokenServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -267,12 +251,6 @@ func NewTokenServiceHandler(svc TokenServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(tokenServiceMethods.ByName("ConfirmPublished")),
 		connect.WithHandlerOptions(opts...),
 	)
-	tokenServiceEraseHandler := connect.NewUnaryHandler(
-		TokenServiceEraseProcedure,
-		svc.Erase,
-		connect.WithSchema(tokenServiceMethods.ByName("Erase")),
-		connect.WithHandlerOptions(opts...),
-	)
 	return "/atoom.token.v1alpha1.TokenService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case TokenServiceCapabilitiesProcedure:
@@ -291,8 +269,6 @@ func NewTokenServiceHandler(svc TokenServiceHandler, opts ...connect.HandlerOpti
 			tokenServiceRevokeHandler.ServeHTTP(w, r)
 		case TokenServiceConfirmPublishedProcedure:
 			tokenServiceConfirmPublishedHandler.ServeHTTP(w, r)
-		case TokenServiceEraseProcedure:
-			tokenServiceEraseHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -332,8 +308,4 @@ func (UnimplementedTokenServiceHandler) Revoke(context.Context, *connect.Request
 
 func (UnimplementedTokenServiceHandler) ConfirmPublished(context.Context, *connect.Request[v1alpha1.ConfirmPublishedRequest]) (*connect.Response[v1alpha1.ConfirmPublishedResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.token.v1alpha1.TokenService.ConfirmPublished is not implemented"))
-}
-
-func (UnimplementedTokenServiceHandler) Erase(context.Context, *connect.Request[v1alpha1.EraseRequest]) (*connect.Response[v1alpha1.EraseResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.token.v1alpha1.TokenService.Erase is not implemented"))
 }

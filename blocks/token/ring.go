@@ -3,6 +3,7 @@ package token
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"time"
@@ -346,7 +347,26 @@ func (b *Block) reconcile(ctx context.Context, op Op, p Purpose, held []slotKey)
 		return b.reconcileWrapped(ctx, op, p)
 	}
 	now := b.now()
-	return b.mutate(ctx, op, p.Name, func(st *tokenv1alpha1.RingState) []change { return plan(st, p, b.opts.Node, held, now) })
+	// A ring of slots never keeps a wrapped pair published or active (record 0049: an anchor's keys never leave their store). A purpose
+	// that was a working purpose with a wrapped-pair ring and is declared again without it (an anchor, or a ring of slots) finds its old
+	// pairs in the item: the block refuses to read the ring, fail closed, at the start and at every call, until the pairs are out of it
+	// (revoked, or retired and dropped); it does not retire them itself, so that a wrong declaration changes nothing in the item.
+	var foreign error
+	st, changes, err := b.mutate(ctx, op, p.Name, func(st *tokenv1alpha1.RingState) []change {
+		foreign = nil
+		if i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool {
+			return isWrapped(k) && (k.GetState() == statePre || k.GetState() == stateActive)
+		}); i >= 0 {
+			foreign = fmt.Errorf("%w: the ring of %q holds the wrapped pair %q, which is %s, and the purpose is declared without a wrapped-pair source; revoke the pair (Revoke, by a block that still declares it) or give the purpose another RingPrefix",
+				errRingMismatch, p.Name, st.Keys[i].GetKid(), stateWord(st.Keys[i].GetState()))
+			return nil
+		}
+		return plan(st, p, b.opts.Node, held, now)
+	})
+	if foreign != nil {
+		return nil, nil, foreign
+	}
+	return st, changes, err
 }
 
 // stateWord is the state as the facts name it.
@@ -375,6 +395,8 @@ func (b *Block) ringFailure(ctx context.Context, op Op, p string, err error) err
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonNotActive, "purpose")
 	case errors.Is(err, errRoot):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonRoot, "")
+	case errors.Is(err, errRingMismatch):
+		return b.refuse(ctx, op, p, connect.CodeInternal, ReasonKey, "")
 	}
 	return b.sealFailure(ctx, op, p, err)
 }

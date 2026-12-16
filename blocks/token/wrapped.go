@@ -6,6 +6,9 @@ package token
 //   - The minter (RoleMinter) calls GenerateDataKeyPairWithoutPlaintext, ahead, from Reconcile. It never opens a pair and signs nothing.
 //   - A server (RoleServer) calls Decrypt on a cache miss and signs with the opened key. It never makes a pair.
 //   - Both apply the states of record 0024 to the ring at every call that reads it, so an idle ring moves on time.
+//   - A server keeps the opened key (an *ecdsa.PrivateKey) in memory for as long as the ring says the pair is active, up to a generation.
+//     Only the DER buffer it was parsed from is cleared; Go cannot wipe the key's big integers, and the process hardening of record 0049
+//     (no core file, locked pages, no debug endpoint) is the step that follows, whose rules apply to a process that holds the key.
 
 import (
 	"bytes"
@@ -28,11 +31,10 @@ import (
 	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
 	"github.com/truvity/atoom/key/purpose"
 	"github.com/truvity/atoom/key/signature"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
 )
 
-// ReasonScope is the refusal of an Erase whose scope is not a scope.
-const ReasonScope = "scope"
+// ReasonWindow is the reason of a pair retired because its not_before is not the start of its generation.
+const ReasonWindow = "window"
 
 // maxBlob is the largest wrapped private key the block accepts from the root layer (a P-384 key in a KMS blob is about 300 octets).
 const maxBlob = 8 << 10
@@ -42,6 +44,10 @@ const (
 	specP256 = "P-256"
 	specP384 = "P-384"
 )
+
+// errRingMismatch is a stored ring that does not match the declaration: a ring of another interval, or one that holds a key of another
+// source than the declaration's. The block refuses to use it (fail closed), at the start and at every call that reads it.
+var errRingMismatch = errors.New("token: the stored ring does not match the declaration")
 
 // errRoot is a root layer that did not answer, or refused for a reason of its own.
 var errRoot = errors.New("token: the root layer of the key port did not serve the call")
@@ -146,9 +152,21 @@ func (b *Block) mintPair(ctx context.Context, p Purpose, generation uint64) (*ma
 	return &madePair{pub: pub, blob: bytes.Clone(res.Msg.GetPrivateBlob())}, nil
 }
 
+// begin is when a wrapped pair starts to sign: the start of its generation. It is computed from the generation, which the encryption
+// context binds (a blob opens only under it), and not read from the item's not_before, which nothing binds.
+func begin(p Purpose, k *tokenv1alpha1.RingKey) time.Time {
+	return p.Ring.Wrapped.startOf(k.GetGeneration())
+}
+
 // end is when a wrapped pair stops signing: the start of the next generation.
 func end(p Purpose, k *tokenv1alpha1.RingKey) time.Time {
-	return time.UnixMilli(k.GetNotBeforeUnixMs()).Add(p.Ring.Wrapped.interval())
+	return begin(p, k).Add(p.Ring.Wrapped.interval())
+}
+
+// windowHeld is whether the item's not_before is the start of the pair's generation, as the minter wrote it. A pair for which it is not
+// was changed in the item: it is never activated and never signs, and a pre-published or active one is retired.
+func windowHeld(p Purpose, k *tokenv1alpha1.RingKey) bool {
+	return k.GetNotBeforeUnixMs() == begin(p, k).UnixMilli()
 }
 
 func isWrapped(k *tokenv1alpha1.RingKey) bool {
@@ -156,8 +174,9 @@ func isWrapped(k *tokenv1alpha1.RingKey) bool {
 }
 
 // missingGenerations are the generations the minter makes now: the one that holds now and the one that holds now plus the mint-ahead,
-// each when the ring has no key of it that is not revoked. A revoked pair is replaced under the same generation, which is how a ring
-// that lost its signing pair gets another.
+// each when the ring has no pre-published or active key of it with its window as the minter wrote it. A pair that was revoked, or
+// retired because its window was changed, is replaced under the same generation, which is how a ring that lost its signing pair gets
+// another.
 func missingGenerations(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []uint64 {
 	w := p.Ring.Wrapped
 	gens := []uint64{w.generationAt(now)}
@@ -167,7 +186,7 @@ func missingGenerations(st *tokenv1alpha1.RingState, p Purpose, now time.Time) [
 	var out []uint64
 	for _, g := range gens {
 		if !slices.ContainsFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool {
-			return isWrapped(k) && k.GetGeneration() == g && k.GetState() != stateRevoked
+			return isWrapped(k) && k.GetGeneration() == g && (k.GetState() == statePre || k.GetState() == stateActive) && windowHeld(p, k)
 		}) {
 			out = append(out, g)
 		}
@@ -184,7 +203,9 @@ func missingGenerations(st *tokenv1alpha1.RingState, p Purpose, now time.Time) [
 //  2. Once a pair is active, every older generation retires: a pre_published one at once, an active one after the overlap.
 //  3. A retiring pair is dropped after the retention, and a tombstone stays, as in a ring of slots.
 //
-// A pair signs while it is active and its generation lasts, so a copied pair signs for one generation at most.
+// A pair signs while it is active and its generation lasts, so a copied pair signs for one generation at most. The window is the
+// generation's, computed from the generation number (which the encryption context binds); the item's not_before has to say the same,
+// and a pair for which it does not is retired at once (step 0) and never signs.
 func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change {
 	r := p.Ring
 	var out []change
@@ -192,10 +213,16 @@ func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change
 		out = append(out, change{kid: k.GetKid(), what: what, state: k.GetState(), reason: reason})
 	}
 	eligible := func(k *tokenv1alpha1.RingKey) bool {
-		return isWrapped(k) && k.GetState() == stateActive && now.Before(end(p, k))
+		return isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && now.Before(end(p, k))
 	}
-	notBefore := func(k *tokenv1alpha1.RingKey) time.Time { return time.UnixMilli(k.GetNotBeforeUnixMs()) }
 
+	// 0. A pair whose not_before is not the start of its generation was changed in the item: it never signs, and it retires.
+	for _, k := range st.GetKeys() {
+		if isWrapped(k) && (k.GetState() == statePre || k.GetState() == stateActive) && !windowHeld(p, k) {
+			enter(k, stateRetiring, now)
+			add(k, ChangeRetired, ReasonWindow)
+		}
+	}
 	for _, k := range st.GetKeys() {
 		if !isWrapped(k) || k.GetState() != statePre {
 			continue
@@ -205,7 +232,7 @@ func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change
 			add(k, ChangeRetired, "")
 			continue
 		}
-		started := !now.Before(notBefore(k))
+		started := !now.Before(begin(p, k))
 		lead := started && !now.Before(time.UnixMilli(k.GetStateSinceUnixMs()).Add(r.Lead))
 		short := started && !slices.ContainsFunc(st.GetKeys(), eligible)
 		if lead || short {
@@ -244,7 +271,7 @@ func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change
 func signingWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) (*tokenv1alpha1.RingKey, error) {
 	var best *tokenv1alpha1.RingKey
 	for _, k := range st.GetKeys() {
-		if isWrapped(k) && k.GetState() == stateActive && now.Before(end(p, k)) && len(k.GetWrappedBlob()) > 0 &&
+		if isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && now.Before(end(p, k)) && len(k.GetWrappedBlob()) > 0 &&
 			(best == nil || k.GetGeneration() >= best.GetGeneration()) {
 			best = k
 		}
@@ -261,10 +288,19 @@ func signingWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) (*tok
 func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv1alpha1.RingState, []change, error) {
 	mint := op == OpReconcile && b.opts.Role == RoleMinter
 	made := map[uint64]*madePair{}
-	var mintErr error
+	var mintErr, mismatch error
+	want := seconds(p.Ring.Wrapped.interval())
 	st, changes, err := b.mutate(ctx, op, p.Name, func(st *tokenv1alpha1.RingState) []change {
 		now := b.now()
 		var out []change
+		mismatch = nil
+		// The interval numbers the generations, so a ring made with another one is not read as this one: the generation of a pair would
+		// fall in another interval, and a pair of the old numbering would be retired or kept past its time. The first pair writes it.
+		if have := st.GetWrappedIntervalSeconds(); have != 0 && have != want {
+			mismatch = fmt.Errorf("%w: the ring of %q was made with an interval of %ds and the declaration says %ds; a new interval needs an empty ring (another RingPrefix)",
+				errRingMismatch, p.Name, have, want)
+			return nil
+		}
 		if mint && mintErr == nil {
 			for _, g := range missingGenerations(st, p, now) {
 				m := made[g]
@@ -284,11 +320,15 @@ func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv
 					WrappedBlob: m.blob,
 				}
 				st.Keys = append(st.Keys, k)
+				st.WrappedIntervalSeconds = want
 				out = append(out, change{kid: kid, what: ChangeJoined, state: statePre})
 			}
 		}
 		return append(out, planWrapped(st, p, now)...)
 	})
+	if mismatch != nil {
+		return nil, nil, mismatch
+	}
 	if mintErr != nil {
 		return nil, nil, mintErr
 	}
@@ -409,64 +449,4 @@ func (b *Block) wrappedEntries(ctx context.Context, op Op, p Purpose, keep func(
 		}
 	}
 	return out, signingKid, nil
-}
-
-// Erase deletes the ring of each wrapped-pair purpose that has the scope, and with it the wrapped pairs, with the guard of the ring's
-// version. The pairs were only ever blobs in that item, so no key is left to open. It is the block's half of the erasure of a scope; the
-// seal block erases the scope's data keys. A host that erases a scope also takes its purposes out of the declaration: a minter that
-// still declares one makes the first generation again at its next Reconcile.
-func (b *Block) Erase(ctx context.Context, req *connect.Request[tokenv1alpha1.EraseRequest]) (*connect.Response[tokenv1alpha1.EraseResponse], error) {
-	scope := req.Msg.GetScope()
-	if scope == "" || len(scope) > maxContextValue {
-		return nil, b.refuse(ctx, OpErase, "", connect.CodeInvalidArgument, ReasonScope, "scope")
-	}
-	if err := b.decide(ctx, Request{Op: OpErase}); err != nil {
-		return nil, err
-	}
-	out := &tokenv1alpha1.EraseResponse{}
-	for _, p := range b.opts.Purposes {
-		if w := p.wrapped(); w == nil || w.Scope != scope {
-			continue
-		}
-		erased, err := b.deleteRing(ctx, p)
-		if err != nil {
-			return nil, b.ringFailure(ctx, OpErase, p.Name, err)
-		}
-		if erased {
-			out.Purposes = append(out.Purposes, p.Name)
-		}
-	}
-	return connect.NewResponse(out), nil
-}
-
-// deleteRing deletes the ring item of a purpose, guarded by the version read; a lost race reads again. It drops the opened keys too.
-func (b *Block) deleteRing(ctx context.Context, p Purpose) (bool, error) {
-	for range ringAttempts {
-		_, version, err := b.readRing(ctx, p.Name)
-		if err != nil {
-			return false, err
-		}
-		if version == 0 {
-			b.keepOpened(p, &tokenv1alpha1.RingState{})
-			return false, nil
-		}
-		key := b.ringKey(p.Name)
-		_, err = b.opts.Items.Transact(ctx, connect.NewRequest(&storev1alpha1.TransactRequest{
-			Conditions: []*storev1alpha1.Condition{{Key: key, Expect: &storev1alpha1.Condition_Version{Version: version}}},
-			Deletes:    []*storev1alpha1.Delete{{Key: key}},
-		}))
-		switch {
-		case err == nil:
-			b.observeEvent(ctx, Event{Action: EventRing, Op: OpErase, Purpose: p.Name, Change: ChangeErased})
-			b.keepOpened(p, &tokenv1alpha1.RingState{})
-			return true, nil
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return false, err
-		}
-		if r, _ := refusal.Reason(err); connect.CodeOf(err) == connect.CodeAborted && r == "version" {
-			continue
-		}
-		return false, errRing
-	}
-	return false, errRing
 }
