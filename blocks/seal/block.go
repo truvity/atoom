@@ -523,9 +523,6 @@ func (b *Block) Rotate(ctx context.Context, req *connect.Request[sealv1alpha1.Ro
 // to delete.
 func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.EraseRequest]) (*connect.Response[sealv1alpha1.EraseResponse], error) {
 	m := req.Msg
-	if !validScope(m.GetScope()) {
-		return nil, b.refuse(ctx, OpErase, "", connect.CodeInvalidArgument, ReasonScope, "scope")
-	}
 	names := m.GetPurposes()
 	if len(names) == 0 {
 		for _, p := range b.opts.Purposes {
@@ -538,6 +535,22 @@ func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.Era
 		if _, ok := b.purposeOf(n, UseSeal, UseMac, UseSignWrapped); !ok {
 			return nil, b.refuse(ctx, OpErase, n, connect.CodeInvalidArgument, ReasonPurpose, "purposes")
 		}
+	}
+	// Each purpose is checked by the scope rule of its own kind: a data-key purpose by the data-key pattern, a wrapped purpose by the key
+	// port's context rule (purpose.ValidateContext). A scope that one named purpose cannot take refuses the whole call, so with no
+	// purposes named (every purpose of the declaration) the scope must suit every kind that the declaration has, and nothing is
+	// erased on a scope that only some of the purposes could name.
+	for _, n := range names {
+		scoped := validScope(m.GetScope())
+		if _, ok := b.purposeOf(n, UseSignWrapped); ok {
+			scoped = validWrappedScope(m.GetScope())
+		}
+		if !scoped {
+			return nil, b.refuse(ctx, OpErase, n, connect.CodeInvalidArgument, ReasonScope, "scope")
+		}
+	}
+	if len(names) == 0 && !validScope(m.GetScope()) {
+		return nil, b.refuse(ctx, OpErase, "", connect.CodeInvalidArgument, ReasonScope, "scope")
 	}
 	// The rules decide on every purpose that the call drops, the wrapped ones included, and one refusal refuses the whole call: nothing is
 	// erased and no opened pair is dropped.

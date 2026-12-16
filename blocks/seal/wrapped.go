@@ -259,6 +259,11 @@ type pairFlight struct {
 	stale atomic.Bool
 }
 
+// validWrappedScope says whether s is a scope of a wrapped pair: the key port's rule for a context field, 1 to 1024 octets.
+func validWrappedScope(s string) bool {
+	return purpose.ValidateContext(&keyv1alpha1.EncryptionContext{Domain: "-", Installation: "-", Scope: s, Purpose: "-"}) == ""
+}
+
 // staleFlights marks the opens that are under way and match, so that none of them keeps its pair. A drop of the cache calls it first.
 func (b *Block) staleFlights(match func(flightRef) bool) {
 	b.flightMu.Lock()

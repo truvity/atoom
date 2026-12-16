@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 
 	"github.com/truvity/atoom/blocks/seal"
+	"github.com/truvity/atoom/blocks/seal/conformance"
 	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
 	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
 	"github.com/truvity/atoom/key/purpose"
@@ -524,5 +525,78 @@ func TestSignWrappedCapabilitiesSayTheWindow(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("not in the capabilities: %v", want)
+	}
+}
+
+// The scope of an Erase is checked by the rule of each purpose it names: a wrapped pair's scope is the key port's context rule (1 to 1024
+// octets), so a pair whose scope is "a:b", outside the data-key pattern, is erased, with the rules asked and the pair dropped.
+func TestEraseTakesAWrappedPairsScopeByTheSharedContextRule(t *testing.T) {
+	const scope = "a:b"
+	for name, purposes := range map[string][]string{"no purpose named": nil, "the purpose named": {wsES256}} {
+		t.Run(name, func(t *testing.T) {
+			rules := &countingRules{}
+			var mu sync.Mutex
+			var asked []string
+			rules.deny = func(r seal.Request) error {
+				if r.Op == seal.OpErase {
+					mu.Lock()
+					asked = append(asked, r.Purpose+"@"+r.Scope)
+					mu.Unlock()
+				}
+				return nil
+			}
+			e := startW(t, setup{purposes: wrappedOnly(nil), rules: rules})
+			p := e.mint(t, wsES256, scope, wGen)
+			if _, err := e.signWrapped(p.request("x")); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.eraseScope(t, scope, purposes...); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			if len(asked) != 1 || asked[0] != wsES256+"@"+scope {
+				t.Fatalf("the rules were asked %v", asked)
+			}
+			mu.Unlock()
+			if _, err := e.signWrapped(p.request("x")); err != nil {
+				t.Fatal(err)
+			}
+			if n := e.keys.root.decryptN.Load(); n != 2 {
+				t.Fatalf("%d opens, want 2: the Erase dropped the pair", n)
+			}
+		})
+	}
+}
+
+// The same scope on a data-key purpose is refused, and a call that names both kinds, or none on a declaration that has both, is refused as
+// a whole: each purpose has its own rule, one failure fails the call, and nothing is asked or dropped.
+func TestEraseRefusesAScopeThatADataKeyPurposeCannotTake(t *testing.T) {
+	const scope = "a:b"
+	rules := &countingRules{}
+	e := startW(t, setup{rules: rules})
+	p := e.mint(t, wsES256, scope, wGen)
+	if _, err := e.signWrapped(p.request("x")); err != nil {
+		t.Fatal(err)
+	}
+	asked := rules.n.Load()
+	for name, purposes := range map[string][]string{
+		"a data-key purpose": {conformance.PurposeSeal},
+		"both kinds":         {conformance.PurposeSeal, wsES256},
+		"none named":         nil,
+	} {
+		wantRefusal(t, name, e.eraseScope(t, scope, purposes...), connect.CodeInvalidArgument, seal.ReasonScope, "scope")
+		if rules.n.Load() != asked {
+			t.Fatalf("%s: the rules were asked", name)
+		}
+	}
+	if _, err := e.signWrapped(p.request("x")); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.keys.root.decryptN.Load(); n != 1 {
+		t.Fatalf("%d opens, want 1: a refused Erase dropped the pair", n)
+	}
+	// The wrapped purpose alone takes it.
+	if err := e.eraseScope(t, scope, wsES256); err != nil {
+		t.Fatal(err)
 	}
 }
