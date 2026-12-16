@@ -1,0 +1,868 @@
+package token_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/truvity/atoom/blocks/token"
+	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
+	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"github.com/truvity/atoom/blocks/token/internal/tokentest"
+	"github.com/truvity/atoom/common/call"
+	"github.com/truvity/atoom/common/refusal"
+	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"github.com/truvity/atoom/key/purpose"
+	"github.com/truvity/atoom/socket"
+	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+)
+
+const (
+	wrappedName  = "client-assertion"
+	wrappedRoot  = "token-root"
+	wrappedScope = "scope-1"
+	wrappedInst  = "inst-1"
+	ringItem     = "token-ring/" + wrappedName
+)
+
+// wrappedPurpose is a working purpose with a wrapped-pair ring: ES256, the thumbprint kid, a daily generation (the default), a lead of
+// 10 minutes (so the minter makes a generation 20 minutes ahead) and an overlap of 2.
+func wrappedPurpose() token.Purpose {
+	return token.Purpose{Name: wrappedName, Class: token.ClassWorking, Algorithm: purpose.ES256, Types: []string{"JWT"}, Kid: token.KidThumbprint, Ring: &token.Ring{
+		Lead: 10 * time.Minute, Retain: 20 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 15 * time.Minute, Overlap: 2 * time.Minute,
+		Wrapped: &token.Wrapped{Root: wrappedRoot, Scope: wrappedScope},
+	}}
+}
+
+func rootClient(t *testing.T, r *tokentest.Root) keyv1alpha1connect.KeyStoreServiceClient {
+	t.Helper()
+	hc, stop := socket.InProcess(keyv1alpha1connect.NewKeyStoreServiceHandler(r))
+	t.Cleanup(stop)
+	return keyv1alpha1connect.NewKeyStoreServiceClient(hc, "http://root", call.ClientOptions()...)
+}
+
+func itemsClient(t *testing.T, items *tokentest.Items) storev1alpha1connect.ItemServiceClient {
+	t.Helper()
+	hc, stop := socket.InProcess(storev1alpha1connect.NewItemServiceHandler(items))
+	t.Cleanup(stop)
+	return storev1alpha1connect.NewItemServiceClient(hc, "http://items", call.ClientOptions()...)
+}
+
+// wrappedEnv is a minter and a server over one root key, one store and one clock.
+type wrappedEnv struct {
+	t         *testing.T
+	clock     *clock
+	items     *tokentest.Items
+	mintRoot  *tokentest.Root // the minter's process: encrypt, no decrypt
+	serveRoot *tokentest.Root // the server's process: decrypt, no encrypt
+	minter    tokenv1alpha1connect.TokenServiceClient
+	server    tokenv1alpha1connect.TokenServiceClient
+	purpose   token.Purpose
+	events    []token.Event
+}
+
+// block starts another block of this environment, as another process of the host would.
+func (e *wrappedEnv) block(role token.Role, root *tokentest.Root, mutate func(*token.Options)) (tokenv1alpha1connect.TokenServiceClient, error) {
+	e.t.Helper()
+	o := token.Options{
+		Keys: rootClient(e.t, root), Role: role, Installation: wrappedInst, Purposes: []token.Purpose{e.purpose}, Rules: token.AllowAll(),
+		Items: itemsClient(e.t, e.items), Clock: e.clock.now, Observe: func(_ context.Context, ev token.Event) { e.events = append(e.events, ev) },
+	}
+	if mutate != nil {
+		mutate(&o)
+	}
+	b, err := token.New(context.Background(), o)
+	if err != nil {
+		return nil, err
+	}
+	hc, stop := socket.InProcess(b.Handler())
+	e.t.Cleanup(stop)
+	return tokenv1alpha1connect.NewTokenServiceClient(hc, "http://token", call.ClientOptions()...), nil
+}
+
+// newWrapped starts the minter first (it makes the first generation at its start) and then the server.
+func newWrapped(t *testing.T, mutate func(*token.Purpose)) *wrappedEnv {
+	t.Helper()
+	e := &wrappedEnv{t: t, clock: newClock(), items: tokentest.NewItems(), purpose: wrappedPurpose()}
+	if mutate != nil {
+		mutate(&e.purpose)
+	}
+	e.mintRoot = tokentest.NewRoot(tokentest.RootPurpose(wrappedRoot, purpose.Encrypt))
+	e.serveRoot = e.mintRoot.Sibling(tokentest.RootPurpose(wrappedRoot, purpose.Decrypt))
+	var err error
+	if e.minter, err = e.block(token.RoleMinter, e.mintRoot, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.server, err = e.block(token.RoleServer, e.serveRoot, nil); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e *wrappedEnv) sign(c tokenv1alpha1connect.TokenServiceClient) (*tokenv1alpha1.SignResponse, error) {
+	res, err := c.Sign(context.Background(), connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{"sub":"s"}`)}))
+	if err != nil {
+		return nil, err
+	}
+	return res.Msg, nil
+}
+
+func (e *wrappedEnv) mustSign() *tokenv1alpha1.SignResponse {
+	e.t.Helper()
+	res, err := e.sign(e.server)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res
+}
+
+// reconcile runs the minter's loop once.
+func (e *wrappedEnv) reconcile(c tokenv1alpha1connect.TokenServiceClient) *tokenv1alpha1.PurposeRing {
+	e.t.Helper()
+	res, err := c.Reconcile(context.Background(), connect.NewRequest(&tokenv1alpha1.ReconcileRequest{}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return res.Msg.GetRings()[0]
+}
+
+// states is the ring as "g<n>:state" in order, n counted from the first generation the test saw.
+func (e *wrappedEnv) states(base uint64) string {
+	e.t.Helper()
+	res, err := e.server.Ring(context.Background(), connect.NewRequest(&tokenv1alpha1.RingRequest{}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for _, k := range res.Msg.GetRings()[0].GetKeys() {
+		out = append(out, fmt.Sprintf("g%d:%s", k.GetGeneration()-base, strings.TrimPrefix(strings.ToLower(k.GetState().String()), "key_state_")))
+	}
+	return strings.Join(out, " ")
+}
+
+// ring is the item as the block keeps it: the blobs are in it, which the Ring call hides.
+func (e *wrappedEnv) ring() *tokenv1alpha1.RingState {
+	e.t.Helper()
+	st := &tokenv1alpha1.RingState{}
+	if err := proto.Unmarshal(e.items.Value(ringItem), st); err != nil {
+		e.t.Fatal(err)
+	}
+	return st
+}
+
+func (e *wrappedEnv) generation() uint64 {
+	return uint64(e.clock.now().UnixMilli() / (24 * time.Hour).Milliseconds()) //nolint:gosec // a time after the epoch
+}
+
+// jwks is the key set of the server, parsed by the test.
+func (e *wrappedEnv) jwks() []map[string]string {
+	e.t.Helper()
+	res, err := e.server.KeySet(context.Background(), connect.NewRequest(&tokenv1alpha1.KeySetRequest{}))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var doc struct {
+		Keys []map[string]string `json:"keys"`
+	}
+	if err := json.Unmarshal(res.Msg.GetJwksJson(), &doc); err != nil {
+		e.t.Fatal(err)
+	}
+	return doc.Keys
+}
+
+// verifyWithJWK checks a compact ES256 JWS against a JWK with the standard library only: nothing of the block is trusted.
+func verifyWithJWK(t *testing.T, tok string, k map[string]string) bool {
+	t.Helper()
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a compact JWS: %q", tok)
+	}
+	dec := func(s string) []byte {
+		b, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, dec(k["x"])...), dec(k["y"])...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := dec(parts[2])
+	if len(sig) != 64 {
+		return false
+	}
+	d := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	return ecdsa.Verify(pub, d[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:]))
+}
+
+// thumbprint is the RFC 7638 thumbprint of an EC JWK, computed by the test.
+func thumbprint(k map[string]string) string {
+	d := sha256.Sum256([]byte(fmt.Sprintf(`{"crv":%q,"kty":%q,"x":%q,"y":%q}`, k["crv"], k["kty"], k["x"], k["y"])))
+	return base64.RawURLEncoding.EncodeToString(d[:])
+}
+
+func TestAWrappedRingMintsOpensAndSignsInMemory(t *testing.T) {
+	e := newWrapped(t, nil)
+	base := e.generation()
+	if got := e.states(base); got != "g0:active" {
+		t.Fatalf("the ring after the minter's start is %q, want its first generation active (the shortcut)", got)
+	}
+	if e.mintRoot.Generates.Load() != 1 || e.mintRoot.Decrypts.Load() != 0 || e.serveRoot.Generates.Load() != 0 || e.serveRoot.Encrypts.Load() != 0 {
+		t.Fatal("the minter made one pair and opened none, and the server made nothing")
+	}
+
+	first := e.mustSign()
+	for range 10 {
+		if res := e.mustSign(); res.GetKid() != first.GetKid() {
+			t.Fatal("the kid changed inside one generation")
+		}
+	}
+	if n := e.serveRoot.Decrypts.Load(); n != 1 {
+		t.Fatalf("%d Decrypt calls for 11 signatures, want one: the opened pair is kept in memory", n)
+	}
+
+	// The key set: one key, its kid the RFC 7638 thumbprint that the test computes itself, and the token verifies under it with the
+	// standard library only.
+	keys := e.jwks()
+	if len(keys) != 1 || keys[0]["kid"] != first.GetKid() || thumbprint(keys[0]) != first.GetKid() || keys[0]["alg"] != "ES256" || keys[0]["use"] != "sig" || keys[0]["kty"] != "EC" {
+		t.Fatalf("the key set: %v", keys)
+	}
+	if !verifyWithJWK(t, first.GetToken(), keys[0]) {
+		t.Fatal("the token does not verify under the published key")
+	}
+	if _, err := e.server.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: first.GetToken()})); err != nil {
+		t.Fatal(err)
+	}
+	// The token carries the thumbprint kid and no key_id of a driver.
+	if first.GetKeyId() != "" {
+		t.Fatalf("key_id %q: a wrapped pair has none", first.GetKeyId())
+	}
+
+	// The wrapped blob is in the ring's item, with the public key, the generation and the start of the generation.
+	st := e.ring()
+	k := st.GetKeys()[0]
+	if len(st.GetKeys()) != 1 || len(k.GetWrappedBlob()) == 0 || k.GetGeneration() != base || k.GetSource() != tokenv1alpha1.KeySource_KEY_SOURCE_WRAPPED_PAIR {
+		t.Fatalf("the ring item: %v", st)
+	}
+	// Its generation started at midnight of the day it holds.
+	if nb := time.UnixMilli(k.GetNotBeforeUnixMs()).UTC(); !nb.Equal(nb.Truncate(24*time.Hour)) || nb.After(e.clock.now()) || e.clock.now().Sub(nb) >= 24*time.Hour {
+		t.Fatalf("the generation starts at %v", nb)
+	}
+	// The Ring call shows no blob.
+	res, err := e.server.Ring(context.Background(), connect.NewRequest(&tokenv1alpha1.RingRequest{}))
+	if err != nil || len(res.Msg.GetRings()[0].GetKeys()[0].GetWrappedBlob()) != 0 || res.Msg.GetRings()[0].GetSigningKid() != first.GetKid() {
+		t.Fatalf("the Ring call: %v %v", res, err)
+	}
+
+	// The encryption context of the pair: the five fields of record 0048.
+	c := <-e.mintRoot.Contexts
+	if c.GetDomain() != token.RootDomain || c.GetInstallation() != wrappedInst || c.GetScope() != wrappedScope || c.GetPurpose() != wrappedName || c.GetGeneration() != base {
+		t.Fatalf("the context of the mint: %v", c)
+	}
+	c = <-e.serveRoot.Contexts
+	if c.GetDomain() != token.RootDomain || c.GetInstallation() != wrappedInst || c.GetScope() != wrappedScope || c.GetPurpose() != wrappedName || c.GetGeneration() != base {
+		t.Fatalf("the context of the Decrypt: %v", c)
+	}
+
+	// What the host's Capabilities shows.
+	caps, err := e.server.Capabilities(context.Background(), connect.NewRequest(&tokenv1alpha1.CapabilitiesRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := caps.Msg.GetPurposes()[0]
+	w := p.GetRing().GetWrapped()
+	if p.GetClass() != tokenv1alpha1.Class_CLASS_WORKING || p.GetKid() != tokenv1alpha1.Kid_KID_THUMBPRINT || p.GetRing().GetSource() != tokenv1alpha1.KeySource_KEY_SOURCE_WRAPPED_PAIR ||
+		w.GetRoot() != wrappedRoot || w.GetScope() != wrappedScope || w.GetIntervalSeconds() != 86400 || w.GetMintAheadSeconds() != 1200 || w.GetRole() != "server" || len(p.GetRing().GetSlots()) != 0 {
+		t.Fatalf("the capabilities: %v", p)
+	}
+}
+
+func TestTheRingMintsTheNextGenerationAheadAndRotatesAtItsStart(t *testing.T) {
+	e := newWrapped(t, nil)
+	base := e.generation()
+	a := e.mustSign()
+
+	// Noon: nothing is made ahead yet.
+	e.reconcile(e.minter)
+	if got := e.states(base); got != "g0:active" || e.mintRoot.Generates.Load() != 1 {
+		t.Fatalf("at noon the ring is %q after %d pairs", got, e.mintRoot.Generates.Load())
+	}
+
+	// 23:39:59: the minter's time (20 minutes before the next generation) has not come.
+	e.clock.add(11*time.Hour + 39*time.Minute + 59*time.Second)
+	e.reconcile(e.minter)
+	if e.mintRoot.Generates.Load() != 1 {
+		t.Fatal("the minter made a pair before its published time")
+	}
+	// 23:40: it makes the next one. The new key is published at once and does not sign.
+	e.clock.add(time.Second)
+	e.reconcile(e.minter)
+	if got := e.states(base); got != "g0:active g1:pre_published" || e.mintRoot.Generates.Load() != 2 {
+		t.Fatalf("at 23:40 the ring is %q after %d pairs", got, e.mintRoot.Generates.Load())
+	}
+	keys := e.jwks()
+	if len(keys) != 2 || keys[0]["kid"] != a.GetKid() {
+		t.Fatalf("the key set holds %d keys: the next generation is published before it signs, after the key that signs", len(keys))
+	}
+	next := keys[1]["kid"]
+	// Several minter runs make no second pair for the same generation.
+	e.reconcile(e.minter)
+	if e.mintRoot.Generates.Load() != 2 {
+		t.Fatal("a second pair for one generation")
+	}
+	// 23:59:59: still the old generation, and the published lead (10 minutes) is long over.
+	e.clock.add(19*time.Minute + 59*time.Second)
+	if res := e.mustSign(); res.GetKid() != a.GetKid() {
+		t.Fatal("the new generation signed before its start")
+	}
+
+	// Midnight: the new generation signs. The old key is still active for the overlap (2 minutes) and still verifies.
+	e.clock.add(time.Second)
+	b := e.mustSign()
+	if b.GetKid() != next || b.GetKid() == a.GetKid() {
+		t.Fatalf("at midnight the kid is %q, want the new generation's %q", b.GetKid(), next)
+	}
+	if got := e.states(base); got != "g0:active g1:active" {
+		t.Fatalf("at midnight the ring is %q", got)
+	}
+	for _, tok := range []string{a.GetToken(), b.GetToken()} {
+		if _, err := e.server.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The old generation never signs again, even while it is active.
+	for range 3 {
+		if e.mustSign().GetKid() != next {
+			t.Fatal("the old generation signed after its end")
+		}
+	}
+
+	// After the overlap the old key retires: it leaves the signing and keeps verifying; its blob leaves the item.
+	e.clock.add(2 * time.Minute)
+	if got := e.states(base); got != "g0:active g1:active" {
+		t.Fatalf("the states are applied by a call that reads the ring: %q", got)
+	}
+	e.reconcile(e.server)
+	if got := e.states(base); got != "g0:retiring g1:active" {
+		t.Fatalf("after the overlap the ring is %q", got)
+	}
+	st := e.ring()
+	if len(st.GetKeys()[0].GetWrappedBlob()) != 0 || len(st.GetKeys()[1].GetWrappedBlob()) == 0 {
+		t.Fatal("a retiring pair keeps its blob, or the active pair lost it")
+	}
+	if _, err := e.server.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: a.GetToken()})); err != nil {
+		t.Fatalf("a token of the retiring key: %v", err)
+	}
+	if keys := e.jwks(); len(keys) != 2 {
+		t.Fatalf("the retiring key leaves the key set early: %d keys", len(keys))
+	}
+
+	// After the retention it is dropped: a tombstone, no key, and its tokens no longer verify.
+	e.clock.add(20 * time.Minute)
+	e.reconcile(e.server)
+	if got := e.states(base); got != "g0:dropped g1:active" {
+		t.Fatalf("after the retention the ring is %q", got)
+	}
+	if len(e.ring().GetKeys()[0].GetSpkiDer()) != 0 {
+		t.Fatal("a dropped pair keeps its public key")
+	}
+	_, err := e.server.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: a.GetToken()}))
+	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonToken)
+	if keys := e.jwks(); len(keys) != 1 || keys[0]["kid"] != next {
+		t.Fatalf("the key set after the drop: %v", keys)
+	}
+	// The rotation never restarted anything: the server opened two pairs in all, one for each generation.
+	if n := e.serveRoot.Decrypts.Load(); n != 2 {
+		t.Fatalf("%d Decrypt calls, want one for each generation", n)
+	}
+}
+
+func TestAServerWithNoMinterSignsNothingPastItsGeneration(t *testing.T) {
+	e := newWrapped(t, nil)
+	e.mustSign()
+	// Past midnight, with no run of the minter between: the pair's generation is over, and a copied pair signs for one generation at most.
+	e.clock.add(12 * time.Hour)
+	_, err := e.sign(e.server)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	if e.serveRoot.Generates.Load() != 0 || e.serveRoot.Encrypts.Load() != 0 {
+		t.Fatal("the server made a key")
+	}
+	// The minter's next run makes the current generation, and it signs at once (no pair could sign: the shortcut).
+	e.reconcile(e.minter)
+	base := e.generation() - 1
+	got := e.states(base)
+	if !strings.HasSuffix(got, "g1:active") {
+		t.Fatalf("the ring is %q", got)
+	}
+	e.mustSign()
+}
+
+func TestRevokingAWrappedPairStopsEveryNextSignature(t *testing.T) {
+	e := newWrapped(t, nil)
+	tok := e.mustSign()
+	opened := e.serveRoot.Decrypts.Load()
+	if opened != 1 {
+		t.Fatal("the server did not open its pair")
+	}
+	// A second server instance holds the same pair opened.
+	other, err := e.block(token.RoleServer, e.serveRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.sign(other); err != nil || res.GetKid() != tok.GetKid() {
+		t.Fatalf("%v %v", res, err)
+	}
+
+	if _, err := e.server.Revoke(context.Background(), connect.NewRequest(&tokenv1alpha1.RevokeRequest{Purpose: wrappedName, Kid: tok.GetKid()})); err != nil {
+		t.Fatal(err)
+	}
+	// Every instance's next signature is refused, though each still holds the opened key: the ring is read at every call.
+	for name, c := range map[string]tokenv1alpha1connect.TokenServiceClient{"the one that revoked": e.server, "the other instance": other} {
+		_, err := e.sign(c)
+		if r, _ := refusal.Reason(err); err == nil || r != token.ReasonNotActive {
+			t.Fatalf("%s signed after the revocation: %v", name, err)
+		}
+	}
+	if len(e.ring().GetKeys()[0].GetWrappedBlob()) != 0 || len(e.ring().GetKeys()[0].GetSpkiDer()) != 0 {
+		t.Fatal("a revoked pair keeps its blob or its public key")
+	}
+	_, err = e.server.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok.GetToken()}))
+	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonToken)
+	if keys := e.jwks(); len(keys) != 0 {
+		t.Fatalf("the key set of a ring with only a revoked key: %v", keys)
+	}
+
+	// The minter's next run makes a replacement under the same generation; it signs at once, with another key, opened by Decrypt.
+	e.reconcile(e.minter)
+	res := e.mustSign()
+	if res.GetKid() == tok.GetKid() {
+		t.Fatal("the revoked kid signs again")
+	}
+	if e.mintRoot.Generates.Load() != 2 || e.serveRoot.Decrypts.Load() <= opened {
+		t.Fatal("no replacement was made, or it was not opened")
+	}
+	// A kid revoked before the ring has seen it never joins: the replacement of a recorded kid is another key anyway.
+	if _, err := e.server.Revoke(context.Background(), connect.NewRequest(&tokenv1alpha1.RevokeRequest{Purpose: wrappedName, Kid: "never-seen"})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheRolesSplitTheRoot(t *testing.T) {
+	e := newWrapped(t, nil)
+	// A minter signs nothing, whatever its ring holds.
+	_, err := e.sign(e.minter)
+	wantRefusal(t, err, connect.CodeFailedPrecondition, token.ReasonRole)
+	if e.mintRoot.Decrypts.Load() != 0 {
+		t.Fatal("the minter opened a pair")
+	}
+	// A server only moves the states: an empty ring stays empty, and it signs nothing.
+	empty := tokentest.NewItems()
+	sroot := e.mintRoot.Sibling(tokentest.RootPurpose(wrappedRoot, purpose.Decrypt))
+	e3 := &wrappedEnv{t: t, clock: e.clock, items: empty, purpose: e.purpose}
+	c, err := e3.block(token.RoleServer, sroot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e3.reconcile(c)
+	}
+	_, err = e3.sign(c)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	if sroot.Generates.Load() != 0 || sroot.Encrypts.Load() != 0 || empty.Value(ringItem) != nil {
+		t.Fatal("a server made a key, or wrote an empty ring")
+	}
+
+	// The options: the root of each role is declared with its own operations, and the block checks them at the start.
+	both := tokentest.RootPurpose(wrappedRoot, purpose.Encrypt, purpose.Decrypt)
+	for name, tc := range map[string]struct {
+		role token.Role
+		decl []purpose.Declaration
+	}{
+		"a server whose root also encrypts":  {token.RoleServer, []purpose.Declaration{both}},
+		"a minter whose root also decrypts":  {token.RoleMinter, []purpose.Declaration{both}},
+		"a server whose root cannot decrypt": {token.RoleServer, []purpose.Declaration{tokentest.RootPurpose(wrappedRoot, purpose.Encrypt)}},
+		"a minter whose root cannot encrypt": {token.RoleMinter, []purpose.Declaration{tokentest.RootPurpose(wrappedRoot, purpose.Decrypt)}},
+		"no such root purpose":               {token.RoleServer, []purpose.Declaration{tokentest.RootPurpose("other", purpose.Decrypt)}},
+		"a root that is no ROOT":             {token.RoleServer, []purpose.Declaration{{Name: wrappedRoot, Algorithm: purpose.ES256, Operations: []purpose.Operation{purpose.Sign}}}},
+	} {
+		if _, err := e.block(tc.role, tokentest.NewRoot(tc.decl...), nil); err == nil {
+			t.Errorf("%s: New took it", name)
+		}
+	}
+	for name, mutate := range map[string]func(*token.Options){
+		"no role":         func(o *token.Options) { o.Role = "" },
+		"a role of none":  func(o *token.Options) { o.Role = "both" },
+		"no key port":     func(o *token.Options) { o.Keys = nil },
+		"no installation": func(o *token.Options) { o.Installation = "" },
+		"no store":        func(o *token.Options) { o.Items = nil },
+	} {
+		if _, err := e.block(token.RoleServer, e.serveRoot, mutate); err == nil {
+			t.Errorf("%s: New took it", name)
+		}
+	}
+}
+
+func TestAWrappedPairThatDoesNotOpenIsRefused(t *testing.T) {
+	e := newWrapped(t, nil)
+	e.mustSign()
+	base := e.generation()
+
+	rewrite := func(f func(*tokenv1alpha1.RingKey)) {
+		st := e.ring()
+		f(st.GetKeys()[0])
+		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.items.Put(ringItem, raw)
+	}
+	original := e.ring().GetKeys()[0].GetWrappedBlob()
+
+	// A blob that was changed, read by an instance that has not opened it yet.
+	rewrite(func(k *tokenv1alpha1.RingKey) { k.WrappedBlob = tokentest.Tamper(original) })
+	fresh, err := e.block(token.RoleServer, e.serveRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := e.serveRoot.Decrypts.Load()
+	_, err = e.sign(fresh)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	if e.serveRoot.Decrypts.Load() != opened+1 {
+		t.Fatal("the root was not asked")
+	}
+	// The instance that kept the opened pair does not read the blob again: its pair is the one it opened from the blob it had, and it
+	// opens again only when the blob in the ring changes (here it did, so it asks and is refused as well).
+	_, err = e.sign(e.server)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+
+	// A blob that opens, under the right context, to another pair than the ring's public key: refused too.
+	other := e.mintRoot.Sibling(tokentest.RootPurpose(wrappedRoot, purpose.Encrypt))
+	cl := rootClient(t, other)
+	pair, err := cl.GenerateDataKeyPairWithoutPlaintext(context.Background(), connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{
+		Purpose: wrappedRoot, Spec: "P-256",
+		Context: &keyv1alpha1.EncryptionContext{Domain: token.RootDomain, Installation: wrappedInst, Scope: wrappedScope, Purpose: wrappedName, Generation: base},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewrite(func(k *tokenv1alpha1.RingKey) { k.WrappedBlob = pair.Msg.GetPrivateBlob() })
+	_, err = e.sign(e.server)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+
+	// A blob made for another generation, another scope, or another installation does not open under this pair's context.
+	for name, ctx := range map[string]*keyv1alpha1.EncryptionContext{
+		"another generation":   {Domain: token.RootDomain, Installation: wrappedInst, Scope: wrappedScope, Purpose: wrappedName, Generation: base + 1},
+		"another scope":        {Domain: token.RootDomain, Installation: wrappedInst, Scope: "scope-2", Purpose: wrappedName, Generation: base},
+		"another installation": {Domain: token.RootDomain, Installation: "inst-2", Scope: wrappedScope, Purpose: wrappedName, Generation: base},
+		"another purpose":      {Domain: token.RootDomain, Installation: wrappedInst, Scope: wrappedScope, Purpose: "other", Generation: base},
+	} {
+		p, err := cl.GenerateDataKeyPairWithoutPlaintext(context.Background(), connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{Purpose: wrappedRoot, Spec: "P-256", Context: ctx}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewrite(func(k *tokenv1alpha1.RingKey) { k.WrappedBlob = p.Msg.GetPrivateBlob() })
+		if _, err := e.sign(e.server); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+
+	// A server configured with another installation or another scope cannot open the real blob.
+	rewrite(func(k *tokenv1alpha1.RingKey) { k.WrappedBlob = original })
+	if _, err := e.sign(e.server); err != nil {
+		t.Fatalf("the original blob does not open: %v", err)
+	}
+	wrongInst, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Installation = "inst-2" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.sign(wrongInst)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	e.purpose.Ring.Wrapped = &token.Wrapped{Root: wrappedRoot, Scope: "scope-2"}
+	wrongScope, err := e.block(token.RoleServer, e.serveRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.sign(wrongScope)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+
+	// A root that is down is another refusal: unavailable, reason root.
+	e.purpose = wrappedPurpose()
+	down, err := e.block(token.RoleServer, e.serveRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.serveRoot.Fail.Store(true)
+	_, err = e.sign(down)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonRoot)
+}
+
+func TestTheClassIsDeclaredAndAnAnchorRefusesAWrappedPair(t *testing.T) {
+	e := newWrapped(t, nil)
+	with := func(f func(*token.Purpose)) func(*token.Options) {
+		return func(o *token.Options) {
+			p := wrappedPurpose()
+			f(&p)
+			o.Purposes = []token.Purpose{p}
+		}
+	}
+	for name, mutate := range map[string]func(*token.Purpose){
+		"no class":                     func(p *token.Purpose) { p.Class = 0 },
+		"a class that is none":         func(p *token.Purpose) { p.Class = 9 },
+		"an anchor with a wrapped key": func(p *token.Purpose) { p.Class = token.ClassAnchor },
+	} {
+		_, err := e.block(token.RoleMinter, e.mintRoot, with(mutate))
+		if err == nil {
+			t.Errorf("%s: New took it", name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "Class") {
+			t.Errorf("%s: the refusal does not name the class: %v", name, err)
+		}
+	}
+	// A purpose of a key store has no class either, whatever it signs with.
+	sealed := newStack(t, stackOptions{purposes: []token.Purpose{{Name: "plain", Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"JWT"}}}})
+	for _, class := range []token.Class{0, 9} {
+		_, err := token.New(context.Background(), token.Options{Seal: sealed.seal, Rules: token.AllowAll(),
+			Purposes: []token.Purpose{{Name: "plain", Class: class, Algorithm: purpose.ES256, Types: []string{"JWT"}}}})
+		if err == nil || !strings.Contains(err.Error(), "Class") {
+			t.Errorf("a key-store purpose of class %d: %v", class, err)
+		}
+	}
+	// The class is on the wire.
+	caps, err := sealed.client.Capabilities(context.Background(), connect.NewRequest(&tokenv1alpha1.CapabilitiesRequest{}))
+	if err != nil || caps.Msg.GetPurposes()[0].GetClass() != tokenv1alpha1.Class_CLASS_ANCHOR {
+		t.Fatalf("the class of a purpose in Capabilities: %v %v", caps, err)
+	}
+}
+
+func TestAHostMixesAnchorKeysOfTheKeyPortAndWrappedPairs(t *testing.T) {
+	ctx := context.Background()
+	anchor := ringPurpose("ring-a", "ring-a", "ring-b") // a slot ring of two key-port keys, an anchor
+	s := newStack(t, stackOptions{purposes: []token.Purpose{anchor}})
+	e := newWrapped(t, nil)
+	b, err := token.New(ctx, token.Options{
+		Seal: s.seal, Keys: rootClient(t, e.serveRoot), Role: token.RoleServer, Installation: wrappedInst,
+		Purposes: []token.Purpose{anchor, e.purpose}, Rules: token.AllowAll(), Items: itemsClient(t, e.items), Clock: e.clock.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, stop := socket.InProcess(b.Handler())
+	t.Cleanup(stop)
+	c := tokenv1alpha1connect.NewTokenServiceClient(hc, "http://token", call.ClientOptions()...)
+	a, err := c.Sign(ctx, connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: ringName, Typ: "JWT", ClaimsJson: []byte(`{}`)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Sign(ctx, connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{}`)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Msg.GetKeyId() == "" || w.Msg.GetKeyId() != "" || a.Msg.GetKid() == w.Msg.GetKid() {
+		t.Fatalf("the anchor's key is the key port's (key_id %q), the wrapped pair has none (%q)", a.Msg.GetKeyId(), w.Msg.GetKeyId())
+	}
+	set, err := c.KeySet(ctx, connect.NewRequest(&tokenv1alpha1.KeySetRequest{}))
+	if err != nil || len(set.Msg.GetKeys()) != 2 {
+		t.Fatalf("the key set of both: %v %v", set, err)
+	}
+	// The key port signed the anchor's token once, and the wrapped token was signed in memory: the key port's Sign was not called for it.
+	signs := s.keys.Signs.Load()
+	if _, err := c.Sign(ctx, connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{}`)})); err != nil {
+		t.Fatal(err)
+	}
+	if s.keys.Signs.Load() != signs {
+		t.Fatal("a wrapped pair was signed with by the key port")
+	}
+	// Each verifies, whichever key set it is in.
+	for _, tok := range []string{a.Msg.GetToken(), w.Msg.GetToken()} {
+		if _, err := c.Verify(ctx, connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok})); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestTheWrappedOptions(t *testing.T) {
+	e := newWrapped(t, nil)
+	for what, f := range map[string]func(*token.Purpose){
+		"an interval not longer than the token":  func(p *token.Purpose) { p.Ring.Wrapped.Interval = p.Ring.TokenLifetime },
+		"an interval of half a second":           func(p *token.Purpose) { p.Ring.Wrapped.Interval = 1500 * time.Millisecond },
+		"a mint-ahead below the lead":            func(p *token.Purpose) { p.Ring.Wrapped.MintAhead = p.Ring.Lead - time.Second },
+		"a mint-ahead of the whole interval":     func(p *token.Purpose) { p.Ring.Wrapped.MintAhead = 24 * time.Hour },
+		"slots":                                  func(p *token.Purpose) { p.Ring.Slots = []string{"a"} },
+		"a current slot":                         func(p *token.Purpose) { p.Ring.Current = "a" },
+		"AtOnce":                                 func(p *token.Purpose) { p.Ring.AtOnce = true },
+		"Confirm":                                func(p *token.Purpose) { p.Ring.Confirm = true },
+		"Bootstrap":                              func(p *token.Purpose) { p.Ring.Bootstrap = time.Minute },
+		"the key_id kid rule":                    func(p *token.Purpose) { p.Kid = token.KidKeyID },
+		"RS256":                                  func(p *token.Purpose) { p.Algorithm = purpose.RS256 },
+		"no algorithm":                           func(p *token.Purpose) { p.Algorithm = "" },
+		"no root":                                func(p *token.Purpose) { p.Ring.Wrapped.Root = "" },
+		"no scope":                               func(p *token.Purpose) { p.Ring.Wrapped.Scope = "" },
+		"a lead below the cache":                 func(p *token.Purpose) { p.Ring.Lead = p.Ring.CacheMaxAge - time.Second },
+		"a retention below the longest token":    func(p *token.Purpose) { p.Ring.Retain = p.Ring.TokenLifetime - time.Second },
+		"a longest token of none":                func(p *token.Purpose) { p.Ring.TokenLifetime = 0 },
+		"a scope longer than the context allows": func(p *token.Purpose) { p.Ring.Wrapped.Scope = strings.Repeat("s", 1025) },
+		"a negative overlap":                     func(p *token.Purpose) { p.Ring.Overlap = -time.Second },
+		"a slot named like the purpose":          func(p *token.Purpose) { p.Ring.Slots = []string{wrappedName} },
+	} {
+		p := wrappedPurpose()
+		f(&p)
+		if _, err := e.block(token.RoleMinter, e.mintRoot, func(o *token.Options) { o.Purposes = []token.Purpose{p} }); err == nil {
+			t.Errorf("%s: New took it", what)
+		}
+	}
+	// Daily is the default, and a shorter interval is the host's.
+	p := wrappedPurpose()
+	p.Ring.Wrapped.Interval, p.Ring.Wrapped.MintAhead = time.Hour, 30*time.Minute
+	if _, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Purposes = []token.Purpose{p} }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTheDeclarationFileCarriesTheClassAndTheWrappedSource(t *testing.T) {
+	p := wrappedPurpose()
+	p.Ring.Wrapped.Interval, p.Ring.Wrapped.MintAhead = 12*time.Hour, 25*time.Minute
+	anchor := token.Purpose{Name: "issuer", Class: token.ClassAnchor, Algorithm: purpose.ES384, Types: []string{"JWT"}, Kid: token.KidThumbprint}
+	raw := token.MarshalDeclaration([]token.Purpose{p, anchor})
+	got, err := token.ParseDeclaration(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, raw)
+	}
+	w := got[0].Ring.Wrapped
+	if got[0].Class != token.ClassWorking || got[1].Class != token.ClassAnchor || w == nil || w.Root != wrappedRoot || w.Scope != wrappedScope ||
+		w.Interval != 12*time.Hour || w.MintAhead != 25*time.Minute || len(got[0].Ring.Slots) != 0 {
+		t.Fatalf("the declaration did not come back: %+v\n%s", got[0], raw)
+	}
+	for name, doc := range map[string]string{
+		"an anchor with a wrapped source": strings.Replace(string(raw), `"class": "working"`, `"class": "anchor"`, 1),
+		"a wrapped source of no root":     strings.Replace(string(raw), `"root": "`+wrappedRoot+`"`, `"root": ""`, 1),
+		"an interval that is no duration": strings.Replace(string(raw), `"interval": "12h0m0s"`, `"interval": "daily"`, 1),
+		"an unknown member of the source": strings.Replace(string(raw), `"scope": "`+wrappedScope+`"`, `"scope": "`+wrappedScope+`", "role": "server"`, 1),
+	} {
+		if doc == string(raw) {
+			t.Fatalf("%s: the test did not change the document", name)
+		}
+		if _, err := token.ParseDeclaration(strings.NewReader(doc)); err == nil {
+			t.Errorf("%s: parsed", name)
+		}
+	}
+}
+
+func TestEraseDeletesTheWrappedPairsOfAScope(t *testing.T) {
+	ctx := context.Background()
+	var denied bool
+	e := newWrapped(t, nil)
+	rules := token.RulesFunc(func(_ context.Context, r token.Request) error {
+		if r.Op == token.OpErase && denied {
+			return errors.New("not this one")
+		}
+		return nil
+	})
+	c, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Rules = rules })
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.mustSign()
+	if e.items.Value(ringItem) == nil {
+		t.Fatal("no ring item")
+	}
+
+	_, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: ""}))
+	wantRefusal(t, err, connect.CodeInvalidArgument, token.ReasonScope)
+	res, err := c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: "another-scope"}))
+	if err != nil || len(res.Msg.GetPurposes()) != 0 || e.items.Value(ringItem) == nil {
+		t.Fatalf("the erasure of another scope: %v %v", res, err)
+	}
+	denied = true
+	_, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope}))
+	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonRule)
+	if e.items.Value(ringItem) == nil {
+		t.Fatal("a refused erasure deleted the ring")
+	}
+	denied = false
+
+	res, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope}))
+	if err != nil || len(res.Msg.GetPurposes()) != 1 || res.Msg.GetPurposes()[0] != wrappedName {
+		t.Fatalf("the erasure: %v %v", res, err)
+	}
+	if e.items.Value(ringItem) != nil {
+		t.Fatal("the wrapped pairs are still in the store")
+	}
+	// No pair is left to sign with, in any instance: not even the one that held it opened.
+	for _, cl := range []tokenv1alpha1connect.TokenServiceClient{c, e.server} {
+		_, err := e.sign(cl)
+		wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	}
+	// An erasure again finds nothing.
+	if res, err := c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope})); err != nil || len(res.Msg.GetPurposes()) != 0 {
+		t.Fatalf("the second erasure: %v %v", res, err)
+	}
+}
+
+func TestTwoMintersMakeOnePairForAGeneration(t *testing.T) {
+	e := newWrapped(t, nil)
+	second := e.mintRoot.Sibling(tokentest.RootPurpose(wrappedRoot, purpose.Encrypt))
+	c, err := e.block(token.RoleMinter, second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile(c)
+	if second.Generates.Load() != 0 || len(e.ring().GetKeys()) != 1 {
+		t.Fatalf("the second minter made %d pairs, the ring holds %d keys", second.Generates.Load(), len(e.ring().GetKeys()))
+	}
+	// A race: another minter writes the ring between this one's read and its write; the loser reads again and makes none.
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	raced := false
+	e.items.BeforeWrite = func() {
+		if raced {
+			return
+		}
+		raced = true
+		e.items.BeforeWrite = nil
+		e.reconcile(e.minter) // the winner
+	}
+	e.reconcile(c)
+	if got := len(e.ring().GetKeys()); got != 2 {
+		t.Fatalf("the ring holds %d keys after the race, want one for each generation", got)
+	}
+}
+
+func TestTheRingsFactsNameTheWrappedPair(t *testing.T) {
+	e := newWrapped(t, nil)
+	var joined, activated int
+	for _, ev := range e.events {
+		if ev.Action == token.EventRing && ev.Purpose == wrappedName {
+			switch ev.Change {
+			case token.ChangeJoined:
+				joined++
+			case token.ChangeActivated:
+				activated++
+				if ev.Reason != token.ReasonShortcut {
+					t.Fatalf("the first generation became active with the reason %q, want the shortcut", ev.Reason)
+				}
+			}
+		}
+	}
+	if joined != 1 || activated != 1 {
+		t.Fatalf("%d joins and %d activations", joined, activated)
+	}
+	tok := e.mustSign()
+	last := e.events[len(e.events)-1]
+	if last.Action != token.EventSign || last.Kid != tok.GetKid() {
+		t.Fatalf("the last fact: %+v", last)
+	}
+}

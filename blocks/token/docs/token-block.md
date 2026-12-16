@@ -7,6 +7,8 @@ It is the second block ([record 0008](../../../docs/decisions/0008-blocks.md)), 
 - **sluis's `signer`** issues ID tokens and access tokens: ES384, RS256 for a named audience, kid the RFC 7638 thumbprint, and an `x5c` chain when its CA certifies the key.
 - **session** signs the `private_key_jwt` client assertion and the identity header: ES256, kid the key port's `key_id`, each purpose on its own key driver.
 
+Two records add to this, and the page says where: every purpose declares its **class** ([record 0049](../../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md); [Purposes](#purposes)), and a ring of a working purpose may **mint its own generations** as wrapped pairs ([record 0050](../../../docs/decisions/0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md); [the wrapped-pair ring](#the-wrapped-pair-ring)).
+
 What each keeps:
 - its claims rules;
 - its HTTP endpoint for the key set and that endpoint's cache;
@@ -19,6 +21,7 @@ What each keeps:
 | --- | --- |
 | the [seal block](../../seal/docs/seal-block.md) | `Capabilities` at the start; `PublicKey` of each signing purpose; `Sign` of a JWS signing input, which seal hashes for the algorithm and has the key port sign ([record 0016](../../../docs/decisions/0016-the-key-port-signs-digests.md)) |
 | the store port | for a purpose with a ring: `Get` and `Transact` of one item per ring, with the version guard |
+| the key port's [root layer](../../../key/docs/key-port.md#the-root-layer) | for a purpose with a wrapped-pair ring only: `Capabilities` at the start, `GenerateDataKeyPairWithoutPlaintext` (a minter) or `Decrypt` (a server) of a ROOT purpose. Never `Sign`: the pair is opened in this process |
 | the host | the purposes, the rules, where the facts go, and for a ring the store, its node and the clock |
 
 The block signs through seal, not through the key port directly:
@@ -39,14 +42,19 @@ A host whose purposes sit on different key drivers puts [`key/route`](../../../k
 | `Reconcile` | applies the ring's rules now and answers the rings and what changed: a host's loop calls it, so an idle ring moves on time |
 | `Revoke` | revokes a kid of a ring purpose, at once and for good |
 | `ConfirmPublished` | the host's statement that every published copy of the key set has these kids since a time |
+| `Erase` | deletes the ring, and with it the wrapped pairs, of each wrapped-pair purpose that has a scope |
 
 ## Purposes
 
-- **A purpose** is a signing purpose (`seal.UseSign`) of the seal block that the host gives the block. `token.New` reads seal's `Capabilities` and refuses a purpose seal does not serve for signing. It takes the algorithm (`ES384`, `ES256` or `RS256`) from seal; a host that names the algorithm must name seal's.
+- **Its class** (`Purpose.Class`, [record 0049](../../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)) is `ClassAnchor` or `ClassWorking`, and **there is no default**: the zero value is no class, and `token.New` and `ParseDeclaration` refuse a purpose declared without one, before anything else is read.
+  - **`anchor`** is a purpose whose keys other parties rely on as trust anchors, such as the installation's own issuer signing keys. It signs only with a key that never leaves its store: a key of the key port, which the seal block has the key port `Sign`. It **refuses a wrapped-pair source** when it is declared (the declaration check fails and the host does not start), and no option allows one.
+  - **`working`** is a purpose of per-scope working signing pairs, such as a web-session service's client assertion or identity header. Its ring may mint wrapped pairs. A working purpose may also still sign with a key of the key port, as a host does while it moves off per-purpose KMS keys; the class refuses nothing there.
+  - The host classes its purposes against the list of record 0049; the block holds it to the declaration and does not decide the line. A security review settles it before a host's first production installation.
+- **A purpose** is a signing purpose (`seal.UseSign`) of the seal block that the host gives the block. `token.New` reads seal's `Capabilities` and refuses a purpose seal does not serve for signing. It takes the algorithm (`ES384`, `ES256` or `RS256`) from seal; a host that names the algorithm must name seal's. A purpose with a wrapped-pair ring is the exception: it is no purpose of the seal block (the block signs it in its own process), it names its algorithm (`ES256` or `ES384`), and `SealPurposes` declares nothing for it.
 - **Its types** are the values of the `typ` header it signs. Each is 1 to 64 of `A-Z`, `a-z`, `0-9`, `.`, `+`, `_` and `-`, starting with a letter or a digit. Examples: sluis's `JWT` and `at+jwt`, session's `JWT` and `session-identity+jwt`. A `Sign` of another type is refused. Several types on one key are the host's choice; one key per type keeps a verifier from taking one kind of token for another.
 - **Its kid rule**:
   - `KidKeyID` (the default) is the key port's `key_id` as it is. That is session's rule and the consequence of record 0016. On AWS KMS the kid carries the key ARN.
-  - `KidThumbprint` is the RFC 7638 thumbprint of the key, base64url without padding. That is sluis's rule, and what its standards page claims.
+  - `KidThumbprint` is the RFC 7638 thumbprint of the key, base64url without padding. That is sluis's rule, and what its standards page claims. A purpose with a wrapped-pair ring must declare it (a wrapped pair has no `key_id` of a driver).
 - **Its ring**, when it has one (`Purpose.Ring`): below.
 - **`token.SealPurposes(purposes)`** is the block's declaration to a seal block that a host starts for it: a signing purpose for each purpose (for a ring, one for each of its slots), with its algorithm. The host adds its own seal purposes, and starts its key driver with `seal.KeyPurposes` of the whole list.
 
@@ -108,6 +116,44 @@ A purpose with a ring ([record 0024](../../../docs/decisions/0024-the-rotation-r
 | session, a restart rotation | one slot, `AtOnce`, `CacheMaxAge` of its `max-age` of 300 s, a lead of at least that, a retention of at least its longest token with the skew, `Overlap` for its rolling restart; a timer that calls `Reconcile` |
 | session, later | two slots; the deployment binds the spare to a new key and makes it current |
 | sluis's `signer` | a ring per algorithm, its board as the node, the slots of its card, 30 and 65 minutes, `Bootstrap` of 15 minutes, `Confirm` from its exporter's reports, `Revoke` from its revocation items, `key_chains` from its certificates |
+
+## The wrapped-pair ring
+
+A ring of a working purpose may take its keys from a **wrapped-pair source** (`Ring.Wrapped`, [record 0050](../../../docs/decisions/0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md)) in place of slots. The ring then **mints its own generations**: it makes a signing pair for each interval, keeps the private half as a blob under a root of the key port, and a server opens the blob into its memory and signs there. A rotation is a new item of the ring, with no restart, and one KMS root serves every purpose and scope of an installation.
+
+**Where each thing is.**
+
+| What | Where |
+| --- | --- |
+| The pair, made ahead | the key port's `GenerateDataKeyPairWithoutPlaintext`, with the root purpose `Wrapped.Root` and the context below. The block never sees the private key at that moment |
+| The private key | a blob (`RingKey.wrapped_blob`) in the ring's own item of the store port, beside the public key, the generation and its start. The Ring call hides the blob. The blob is kept while the key is `pre_published` or `active`, and cleared when it retires, is dropped or is revoked |
+| The opened key | the memory of a server, by purpose and kid, opened by `Decrypt` on a miss. It is used only while the ring, read at that call, says the key is `active`, and it is forgotten when the ring says otherwise |
+| The kid | the RFC 7638 thumbprint of the public key (`Kid: KidThumbprint`; a wrapped pair has no `key_id` of a driver, and `Sign` answers none) |
+
+**What signs.** The block signs a wrapped pair itself, in a server's process: the host's rules (`Options.Rules`) see the `Sign` as for any purpose, and the seal block is not asked, so there is no seal host to receive the request's `authorization` or to refuse the signing input (sluis key@ checks what it signs for a key of the key port; a host that needs that check for a purpose declares it an anchor purpose, or checks its claims before it calls).
+
+**The encryption context** of a pair is the five fields of [record 0048](../../../docs/decisions/0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md): `domain` is `token` (`token.RootDomain`), `installation` is `Options.Installation`, `scope` is `Wrapped.Scope` (opaque, no personal data: a key service writes it in clear), `purpose` is the purpose's name, and `generation` is the pair's generation. A blob opens only under that context, so a server of another installation or scope, or a blob moved to another generation, is refused.
+
+**Generations.** A generation is the number of the interval since the epoch: `unix time / Wrapped.Interval`. The interval is a day when `Interval` is 0, and it is longer than the ring's `TokenLifetime` (the longest token with the skew), so a token lives shorter than one rotation. A generation's start, `generation * interval`, is the fixed time its pair signs from. Every minter computes the same number, so two minters that race make one pair: the loser reads the ring again and finds the generation made. Changing the interval changes the numbering, which a host does with an empty ring.
+
+**The minter and the server.** The host declares the role of each instance (`Options.Role`; there is no default) and gives it a client of the key port (`Options.Keys`) and the installation.
+- A **minter** (`RoleMinter`) makes the generation that holds now and the one that holds now plus `MintAhead` (twice the lead when 0; at least the lead, less than the interval), each when the ring has no key of that generation that is not revoked. It makes pairs only in `Reconcile` and at its start, so a host runs the loop at its published time, and it never calls `Decrypt`: its `Sign` is refused (`failed_precondition`, reason `role`).
+- A **server** (`RoleServer`) signs and never makes a pair or a key: it calls `Decrypt` only. A ring that no minter made yet is empty, and `Sign` is `unavailable`, reason `not_active`.
+- The key port's declaration of the root must agree: the minter's process declares `Wrapped.Root` with the operation `encrypt` and without `decrypt`, the server's with `decrypt` and without `encrypt`. `token.New` reads the declaration at the start and refuses a process that holds both, the wrong one, or a purpose that is not `ROOT` (record 0049: on the KMS root the key policy gives the same split).
+
+**The states** are those of record 0024, with the generation's start and end as the clock:
+
+1. A minted pair joins `pre_published` with its blob and public key in one write: the key is published, in the key set after the keys that sign, **before** it signs, and a public key is never published without the blob that signs for it.
+2. It becomes `active` when it has been published for `Lead` **and** its generation has started. When no pair of the ring can sign and its generation is the current one, it becomes `active` at once (the shortcut: a first deploy, a minter that was late, or the replacement of a revoked pair, which the minter makes under the same generation). A pair whose generation is over without it ever signing retires.
+3. Once a pair is `active`, every older generation retires: a `pre_published` one at once, an `active` one after `Ring.Overlap` (how long the earlier generation still signs for the instances that have not seen the new one; a pair signs only while its own generation lasts, so a copied pair signs for one generation at most).
+4. A `retiring` pair is dropped after `Ring.Retain`, with a tombstone, as in a ring of slots. A revoked pair leaves the key set and `Verify` at once, and **every instance's next signature is refused**: the ring is read at every `Sign`, so an instance that holds the key opened signs nothing after the revocation.
+5. The key that signs is the active pair of the newest generation whose generation still lasts. With none, `Sign` is `unavailable`, reason `not_active`: a minter that did not run leaves a gap at the end of the generation, and `MintAhead` is the slack against that.
+
+**A host that moves from per-purpose KMS signing keys** hands the old public keys in as host keys (`HostKey`, [the key set](#the-key-set)) for the retain period: tokens the old keys signed verify until they expire, and the ring publishes the new keys beside them.
+
+`Erase(scope)` deletes the ring item of every wrapped-pair purpose declared with the scope, and with it every pair, which is the block's half of the erasure of a scope (the seal block erases the scope's data keys). A host that erases a scope also takes the purpose out of its declaration: a minter that still declares it makes the first generation again at its next `Reconcile`.
+
+**Not here.** The process hardening that record 0049 asks of a process that holds opened keys (no core file, locked key pages, no debug endpoint) is a package of its own and not part of this block. Go cannot wipe the opened key's big integers, so the block zeroes the DER it parsed and leaves the rest to that package. The software root driver and its daemon are another step; this block calls the key port's root layer and no driver by name.
 
 ## The key set
 
@@ -172,10 +218,16 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../../
 | `invalid_argument` | `time` | a confirmation of a time after now |
 | `unavailable` | `not_active` | this node holds no `active` key of the ring purpose: still published, revoked or dropped |
 | `unavailable` | `ring` | the ring cannot be read or written, or another instance won the race three times |
+| `failed_precondition` | `role` | a `Sign` on an instance whose role is minter: it opens no pair |
+| `unavailable` | `root` | the key port's root layer did not answer a `GenerateDataKeyPairWithoutPlaintext` or a `Decrypt`, or refused for a reason of its own (a key policy, for one) |
+| `internal` | `key` | (also) a wrapped pair that does not hold together: its blob does not open under its context (another context, another root, or a changed blob: the root says one thing for all three), or opens to a key that is not the ring's public key, or a kid that is not the key's thumbprint |
+| `invalid_argument` | `scope` | an `Erase` of a scope that is not a scope |
+
+A purpose declared without a class, or as an anchor with a wrapped-pair ring, and a process whose role does not match the declaration of its root, are refused at `token.New` (and by `ParseDeclaration`), before the block serves.
 
 ## The facts
 
-`Options.Observe` receives the block's facts, with no claim and no key in them: a token signed (with its purpose and kid), every change of a ring (`token.ring`, with the kid, what happened, `joined`, `activated`, `retired`, `dropped`, `forgotten`, `revoked` or `confirmed`, the state after it and the reason `shortcut` when a key skipped its lead), and every refusal with its reason. A host that keeps audit facts emits them.
+`Options.Observe` receives the block's facts, with no claim and no key in them: a token signed (with its purpose and kid), every change of a ring (`token.ring`, with the kid, what happened, `joined`, `activated`, `retired`, `dropped`, `forgotten`, `revoked` or `confirmed`, the state after it and the reason `shortcut` when a key skipped its lead; `erased`, with no kid, when `Erase` deleted a ring), and every refusal with its reason. A host that keeps audit facts emits them.
 
 ## The kit
 
@@ -208,6 +260,8 @@ Its rules (`conformance.Rules()`) refuse a `Sign` whose claims name the member `
 
 The block under test needs a fresh ring: the hosted command keeps its rings under a prefix of its own run.
 
+The kit declares its purposes `anchor`, as they sign with keys of the key port. It has no wrapped-pair purpose: that needs a driver that serves a ROOT purpose, which the kit's memory drivers (`key/software`, `store/memory`) do not, so the wrapped-pair ring is held by the block's own tests over a stand-in root (`internal/tokentest`).
+
 The block's own tests cover what the kit cannot:
 - the public key read once for many signatures;
 - a key that changes behind the block, at `Sign` and at `Verify`;
@@ -218,6 +272,7 @@ The block's own tests cover what the kit cannot:
 - the options;
 - the declaration file;
 - session's shape: two drivers behind `key/route`, with the `key_id` of each;
+- the wrapped-pair ring over a stand-in root that binds the encryption context as a key service does, and a clock the test moves: the first generation and the pair opened once for many signatures, the next generation made ahead at its published time and published before it signs, the rotation at its start with the old key's overlap, retirement and drop with the blob leaving the item, a minter that ran late, a revocation that stops every instance's next signature, the two roles and their refusals at the start, a blob that is changed or made under another context, scope, installation, generation or key, a root that is down, the class refusals, `Erase`, and two minters that race;
 - the ring over a clock the test moves: a rotation through a spare slot (an instance not yet restarted signs with the new key, a dropped key presented again does not come back), a restart rotation with `AtOnce` and the overlap, one without it that waits, the shortcut after a revocation, a kid revoked before it is seen, keys per node with the first-deploy window, `Confirm`, a store that fails, a lost race, chains by kid, the bounded tombstones, the options and the declaration.
 
 `just conformance` runs the kit over a seal block on the memory drivers of its ports, `key/software` and `store/memory`, each behind the socket of its thin main (`tools/scripts/conformance-token.sh`). It runs twice:
@@ -240,7 +295,8 @@ The block's own tests cover what the kit cannot:
   - With `--seal-socket` it calls a seal block that another process serves (sluis key@).
   - With `--key-socket` and `--store-socket` it hosts a seal block of the declaration's signing purposes in its own process and is its one caller.
   - A declaration with a ring needs `--store-socket`, also with `--seal-socket`: the rings are kept there, under `--ring-prefix`; `--node` names this instance's node.
-  - The declaration file is JSON: `{"purposes": [{"name", "algorithm", "types", "kid": "key_id" | "thumbprint", "ring": {"slots", "current", "lead", "retain", "cache_max_age", "token_lifetime", "bootstrap", "overlap", "at_once", "confirm"}}]}`, the durations as Go durations (`"90s"`, `"30m"`).
+  - With a wrapped-pair ring the main needs no seal block when every purpose has one: `token serve --socket PATH --purposes FILE --store-socket PATH --role minter|server --installation NAME --root-socket PATH` (`--key-socket` serves as the root when it hosts seal on the same driver). `--role` has no default, and a role given with no wrapped-pair ring is a usage error.
+  - The declaration file is JSON: `{"purposes": [{"name", "class": "anchor" | "working", "algorithm", "types", "kid": "key_id" | "thumbprint", "ring": {"slots", "current", "lead", "retain", "cache_max_age", "token_lifetime", "bootstrap", "overlap", "at_once", "confirm", "wrapped": {"root", "scope", "interval", "mint_ahead"}}}]}`, the durations as Go durations (`"90s"`, `"30m"`). `class` is required.
   - The socket guard is its access rule.
 - **A Rust host** uses the crate `atoom-blocks-token`: the generated `TokenServiceClient` over `atoom_socket`'s client.
 

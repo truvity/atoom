@@ -16,6 +16,21 @@ service TokenService {
   rpc Reconcile(ReconcileRequest) returns (ReconcileResponse);           // applies the ring's rules now, for a host's loop
   rpc Revoke(RevokeRequest) returns (RevokeResponse);                    // a kid of a ring purpose is revoked, at once and for good
   rpc ConfirmPublished(ConfirmPublishedRequest) returns (ConfirmPublishedResponse); // the host: every published copy has these kids
+  rpc Erase(EraseRequest) returns (EraseResponse);                       // deletes the wrapped pairs of a scope (record 0050)
+}
+
+// Class is the class of a signing purpose (record 0049): there is no default, a purpose declared without one is refused at the start.
+enum Class {
+  CLASS_UNSPECIFIED = 0;  // not declared: refused
+  CLASS_ANCHOR = 1;       // signs only with a key that never leaves its store (a key of the key port); refuses a wrapped-pair source
+  CLASS_WORKING = 2;      // a working key: minted by a ring as a wrapped pair, or a key of the key port
+}
+
+// KeySource is where a ring's keys come from (record 0050).
+enum KeySource {
+  KEY_SOURCE_UNSPECIFIED = 0;  // not a key of a ring
+  KEY_SOURCE_SLOT = 1;         // a key of the key port held in a slot of the seal block (record 0024)
+  KEY_SOURCE_WRAPPED_PAIR = 2; // a signing pair that the ring mints, kept as a blob under a root, opened in memory
 }
 
 // Kid is how the kid of a purpose's key is made.
@@ -40,6 +55,7 @@ message PurposeInfo {
   repeated string types = 3;  // the values of the JWS typ header that the purpose signs
   Kid kid = 4;                // how its kid is made
   RingInfo ring = 5;          // its ring; absent for a purpose without one
+  Class class = 6;            // the class the host declared: anchor or working
 }
 
 // RingInfo is the ring of a purpose, as the host declared it (record 0024).
@@ -55,6 +71,17 @@ message RingInfo {
   bool at_once = 9;                  // a new key signs at once when this node holds no other active key (a restart rotation)
   bool confirm = 10;                 // a key becomes active only after the host confirmed it published
   string node = 11;                  // the node of this instance, as the host named it
+  KeySource source = 12;             // where the ring's keys come from
+  WrappedInfo wrapped = 13;          // the wrapped-pair source's figures; absent for a ring of slots
+}
+
+// WrappedInfo is the wrapped-pair source of a ring, as the host declared it (record 0050).
+message WrappedInfo {
+  string root = 1;                   // the key port's ROOT purpose that wraps the pairs
+  string scope = 2;                  // the scope in the encryption context (opaque; no personal data)
+  int64 interval_seconds = 3;        // the interval of a generation (daily by default); the longest token is shorter than it
+  int64 mint_ahead_seconds = 4;      // the minter makes a generation this long before it starts; at least the lead
+  string role = 5;                   // this instance's role on the root: "minter" or "server"
 }
 
 // SignRequest asks for a compact JWS of the claims.
@@ -135,6 +162,10 @@ message RingKey {
   int64 added_unix_ms = 8;        // when it joined the ring, milliseconds since the epoch
   int64 state_since_unix_ms = 9;  // when it entered its state
   int64 confirmed_unix_ms = 10;   // when the host confirmed it published; 0: not confirmed
+  KeySource source = 11;          // where the key came from; unspecified is a slot key, as before the wrapped-pair source
+  uint64 generation = 12;         // a wrapped pair's generation: the number of its interval, and the generation of its encryption context
+  int64 not_before_unix_ms = 13;  // a wrapped pair: the start of its generation, the earliest it signs (apart from the shortcut)
+  bytes wrapped_blob = 14;        // a wrapped pair: its private key as a blob under the root; kept while the key is pre-published or active
 }
 
 // RingState is a ring as the block keeps it in its item of the store port. Its readers call the block; the format is the block's.
@@ -200,6 +231,16 @@ message ConfirmPublishedRequest {
 // ConfirmPublishedResponse says which kids it confirmed.
 message ConfirmPublishedResponse {
   repeated string confirmed = 1;  // the kids whose first confirmation this was
+}
+
+// EraseRequest deletes the rings of the wrapped-pair purposes of a scope, and with them the wrapped pairs (record 0050).
+message EraseRequest {
+  string scope = 1;  // the scope of the encryption context; the purposes declared with this scope
+}
+
+// EraseResponse names the purposes whose ring was deleted.
+message EraseResponse {
+  repeated string purposes = 1;  // in the order of the declaration; none when no purpose has the scope or its ring was absent
 }
 
 // VerifyRequest asks whether a token is signed by a key of the set.

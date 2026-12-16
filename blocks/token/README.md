@@ -4,9 +4,9 @@ The `token` block ([record 0008](../../docs/decisions/0008-blocks.md), [record 0
 
 | | |
 | --- | --- |
-| Contract | `atoom.token.v1alpha1.TokenService` ([token.proto](proto/atoom/token/v1alpha1/token.proto)): `Capabilities`, `Sign`, `KeySet`, `Verify`, and for rings `Ring`, `Reconcile`, `Revoke`, `ConfirmPublished`; Go stubs in `gen/`, Rust stubs in the crate `atoom-blocks-token` (this directory, made by `build.rs`) |
-| Library | Go module `github.com/truvity/atoom/blocks/token`: `token.New(ctx, token.Options{Seal, Purposes, Rules})` returns the block (with `Items`, `Node` and `RingPrefix` for a purpose with a `Ring`); `Block.Handler()` is the ConnectRPC handler, to mount in-process (`socket.InProcess`) or on a socket (`socket.Serve`); `token.SealPurposes` is the block's declaration to a seal block that a host starts for it |
-| Thin main | `token serve --socket P --purposes FILE --seal-socket S`, or `--key-socket K --store-socket S --installation NAME` to host a seal block in the same process; `token key-purposes`, `token check`, `token version` (`cmd/token`) |
+| Contract | `atoom.token.v1alpha1.TokenService` ([token.proto](proto/atoom/token/v1alpha1/token.proto)): `Capabilities`, `Sign`, `KeySet`, `Verify`, and for rings `Ring`, `Reconcile`, `Revoke`, `ConfirmPublished`, `Erase`; Go stubs in `gen/`, Rust stubs in the crate `atoom-blocks-token` (this directory, made by `build.rs`) |
+| Library | Go module `github.com/truvity/atoom/blocks/token`: `token.New(ctx, token.Options{Seal, Purposes, Rules})` returns the block (with `Items`, `Node` and `RingPrefix` for a purpose with a `Ring`, and `Keys`, `Role` and `Installation` for a ring with a wrapped-pair source); every `token.Purpose` declares its `Class` (`ClassAnchor` or `ClassWorking`, no default); `Block.Handler()` is the ConnectRPC handler, to mount in-process (`socket.InProcess`) or on a socket (`socket.Serve`); `token.SealPurposes` is the block's declaration to a seal block that a host starts for it |
+| Thin main | `token serve --socket P --purposes FILE --seal-socket S`, or `--key-socket K --store-socket S --installation NAME` to host a seal block in the same process, or, for wrapped-pair rings, `--role minter\|server --root-socket R` (no default role); `token key-purposes`, `token check`, `token version` (`cmd/token`) |
 | Kit | package `conformance` (`conformance.Run(ctx, client, out)`, with the kit's `Purposes()` and `Rules()`), and the command `token-conformance` (`--key-socket K --store-socket S` hosts a seal block and the token block over two drivers and runs the kit in-process; `--socket P` runs it against a block that another host serves; `--print-declaration`, `--print-purposes`) |
 
 ```go
@@ -14,8 +14,8 @@ keys, _ := route.New(map[string]keyv1alpha1connect.KeyStoreServiceClient{ // one
     "wrapping": kms, "identity-header": kms, "client-assertion": software,
 })
 ps := []token.Purpose{
-    {Name: "client-assertion", Algorithm: purpose.ES256, Types: []string{"JWT"}},
-    {Name: "identity-header", Algorithm: purpose.ES256, Types: []string{"session-identity+jwt"}},
+    {Name: "client-assertion", Class: token.ClassWorking, Algorithm: purpose.ES256, Types: []string{"JWT"}},
+    {Name: "identity-header", Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"session-identity+jwt"}},
 }
 sps, _ := token.SealPurposes(ps)
 s, _ := seal.New(ctx, seal.Options{Keys: keys, Items: items, Purposes: append(myPurposes, sps...), Rules: sealRules, Installation: "site-1"})
@@ -29,6 +29,20 @@ b, _ := token.New(ctx, token.Options{
 thc, stop2 := socket.InProcess(b.Handler())
 defer stop2()
 client := tokenv1alpha1connect.NewTokenServiceClient(thc, "http://token", call.ClientOptions()...)
+```
+
+A working purpose can have the ring mint its own generations instead of holding a key of the key port ([record 0050](../../docs/decisions/0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md)); an anchor purpose cannot ([record 0049](../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)):
+
+```go
+p := token.Purpose{
+    Name: "client-assertion", Class: token.ClassWorking, Algorithm: purpose.ES256, Types: []string{"JWT"}, Kid: token.KidThumbprint,
+    Ring: &token.Ring{
+        Lead: 10 * time.Minute, Retain: 20 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 15 * time.Minute, Overlap: 2 * time.Minute,
+        Wrapped: &token.Wrapped{Root: "token-root", Scope: "site-1"}, // a daily generation, made 2 * Lead ahead
+    },
+}
+// the minter's process: Role: token.RoleMinter, and a loop that calls Reconcile; the server's: Role: token.RoleServer, which signs
+b, _ := token.New(ctx, token.Options{Keys: keys, Role: token.RoleServer, Installation: "site-1-prod", Purposes: []token.Purpose{p}, Rules: rules, Items: items})
 ```
 
 `just conformance` runs the kit over a seal block on the memory drivers of its ports, `key/software` and `store/memory`, through their sockets, once in the kit's process and once behind the thin main (`tools/scripts/conformance-token.sh`); the block's own tests run it over a seal block on stand-ins and test what the kit cannot (a key that changes behind the block, a seal block that does not answer or refuses, a signature that does not verify, the facts, session's shape of a driver per purpose).

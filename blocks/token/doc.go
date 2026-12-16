@@ -9,4 +9,10 @@
 // is stateless: its key set is its current key and the keys the host hands in. A purpose with a ring (Purpose.Ring, record 0024) keeps
 // its keys in one item of the store port (Options.Items): a key published before it signs and kept after it stops, held in slots of the
 // seal block, a key per node, revocations and the host's confirmations of publication.
+//
+// Every purpose declares its class (Purpose.Class, record 0049): ClassAnchor, whose keys never leave a store of the key port, or
+// ClassWorking; there is no default, and a purpose without a class is refused at the start. A working purpose's ring may mint its own
+// generations (Ring.Wrapped, record 0050): the minter (Options.Role) makes a signing pair for each generation through the root layer of
+// the key port (Options.Keys) and the ring keeps it as a blob under the root; a server opens it in memory and signs there. An anchor
+// purpose refuses that source.
 package token

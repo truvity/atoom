@@ -48,10 +48,10 @@ const RefusedClaim = "kit-refused"
 // rules.
 func Purposes() []token.Purpose {
 	return []token.Purpose{
-		{Name: PurposeES384, Algorithm: purpose.ES384, Types: []string{TypeJWT, TypeAccess}, Kid: token.KidKeyID},
-		{Name: PurposeES256, Algorithm: purpose.ES256, Types: []string{TypeKit}, Kid: token.KidThumbprint},
-		{Name: PurposeRS256, Algorithm: purpose.RS256, Types: []string{TypeJWT}, Kid: token.KidThumbprint},
-		{Name: PurposeRing, Algorithm: purpose.ES256, Types: []string{TypeKit}, Kid: token.KidKeyID, Ring: &token.Ring{
+		{Name: PurposeES384, Class: token.ClassAnchor, Algorithm: purpose.ES384, Types: []string{TypeJWT, TypeAccess}, Kid: token.KidKeyID},
+		{Name: PurposeES256, Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{TypeKit}, Kid: token.KidThumbprint},
+		{Name: PurposeRS256, Class: token.ClassAnchor, Algorithm: purpose.RS256, Types: []string{TypeJWT}, Kid: token.KidThumbprint},
+		{Name: PurposeRing, Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{TypeKit}, Kid: token.KidKeyID, Ring: &token.Ring{
 			Slots: []string{SlotRingA, SlotRingB}, Current: SlotRingA,
 			Lead: 10 * time.Minute, Retain: 10 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 5 * time.Minute,
 		}},

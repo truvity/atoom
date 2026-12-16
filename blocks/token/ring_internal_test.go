@@ -20,7 +20,7 @@ func TestTheTombstonesAreBounded(t *testing.T) {
 		}
 		st.Keys = append(st.Keys, &tokenv1alpha1.RingKey{Kid: fmt.Sprintf("k%d", i), State: stateDropped, AddedUnixMs: ms(now.Add(-48 * time.Hour)), StateSinceUnixMs: ms(since)})
 	}
-	p := Purpose{Name: "r", Algorithm: purpose.ES256, Types: []string{"JWT"}, Ring: &Ring{Lead: time.Minute, Retain: time.Minute, CacheMaxAge: time.Minute, TokenLifetime: time.Minute}}
+	p := Purpose{Name: "r", Class: ClassAnchor, Algorithm: purpose.ES256, Types: []string{"JWT"}, Ring: &Ring{Lead: time.Minute, Retain: time.Minute, CacheMaxAge: time.Minute, TokenLifetime: time.Minute}}
 	changes := plan(st, p, "", nil, now.Add(time.Hour*10))
 	if len(st.GetKeys()) != MaxDropped || len(changes) != 2 {
 		t.Fatalf("%d keys, %d changes", len(st.GetKeys()), len(changes))

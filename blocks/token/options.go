@@ -12,6 +12,7 @@ import (
 	"github.com/truvity/atoom/blocks/seal"
 	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
 	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
+	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"github.com/truvity/atoom/key/purpose"
 	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
@@ -44,8 +45,117 @@ func (k Kid) proto() tokenv1alpha1.Kid {
 	return tokenv1alpha1.Kid_KID_KEY_ID
 }
 
-// Purpose is one purpose that the host declares to the block: a signing purpose (seal.UseSign) of the seal block it is given.
+// Class is the class of a signing purpose (record 0049): the host says whether its keys are trust anchors or working keys. There is no
+// default: the zero value is no class, and a purpose declared with it is refused at the start.
+type Class int
+
+// The classes.
+const (
+	// ClassAnchor is a purpose that signs only with a key that never leaves its store (a key of the key port, signed through the seal
+	// block's Sign): the installation's own issuer keys, for example. A purpose of this class refuses a wrapped-pair source, and no switch
+	// allows one.
+	ClassAnchor Class = iota + 1
+	// ClassWorking is a purpose of per-scope working signing pairs (record 0050). Its ring mints wrapped pairs; a working purpose may
+	// also still sign with a key of the key port, as a host does while it moves from per-purpose KMS keys.
+	ClassWorking
+)
+
+func (c Class) String() string {
+	switch c {
+	case ClassAnchor:
+		return "anchor"
+	case ClassWorking:
+		return "working"
+	case 0:
+		return ""
+	}
+	return fmt.Sprintf("Class(%d)", int(c))
+}
+
+func (c Class) proto() tokenv1alpha1.Class {
+	switch c {
+	case ClassAnchor:
+		return tokenv1alpha1.Class_CLASS_ANCHOR
+	case ClassWorking:
+		return tokenv1alpha1.Class_CLASS_WORKING
+	}
+	return tokenv1alpha1.Class_CLASS_UNSPECIFIED
+}
+
+// Role is what an instance may do on the root of the wrapped pairs (record 0049). The host declares it; there is no default.
+type Role string
+
+// The roles.
+const (
+	// RoleMinter makes the next generation ahead (GenerateDataKeyPairWithoutPlaintext of the root layer) and never opens a pair: its
+	// root purpose is declared with encrypt and without decrypt, and it signs nothing.
+	RoleMinter Role = "minter"
+	// RoleServer signs: it opens the pair of the active generation with Decrypt and never makes one: its root purpose is declared with
+	// decrypt and without encrypt.
+	RoleServer Role = "server"
+)
+
+// RootDomain is the domain of the encryption context of the pairs that the block wraps.
+const RootDomain = "token"
+
+// The figures of a wrapped-pair source that have a default.
+const (
+	// DefaultInterval is the interval of a generation: daily (record 0050, the owner's decision).
+	DefaultInterval = 24 * time.Hour
+)
+
+// Wrapped is the wrapped-pair source of a ring (record 0050): the ring mints a signing pair for each generation, keeps it as a blob under
+// a root of the key port, and the servers open it in memory. A ring with it has no slots and holds no key of the key port.
+type Wrapped struct {
+	// Root is the key port's ROOT purpose that wraps the pairs. The minter's process declares it with the operation encrypt and without
+	// decrypt, the server's with decrypt and without encrypt; token.New checks that against Options.Role at the start.
+	Root string
+	// Scope is the scope of the encryption context, an opaque name: a key service writes it in clear in its log, so it carries no
+	// personal data. The purpose's name is the purpose of the context, and the generation is the interval's number.
+	Scope string
+	// Interval is the interval of a generation; DefaultInterval (a day) when 0. A generation is the number of the interval since the
+	// epoch, so every minter agrees on it and its start is fixed. It is longer than the ring's TokenLifetime, so a token lives shorter
+	// than one rotation. Changing it changes the numbering: the host does it with an empty ring, or accepts that a smaller number is
+	// refused as a generation that exists.
+	Interval time.Duration
+	// MintAhead is how long before a generation starts the minter makes it: at least the ring's Lead, so that the key is published for the
+	// lead before it signs, and less than the interval. 2 * Lead when 0, so that a minter that is late by one lead still keeps a ring
+	// that never has a gap.
+	MintAhead time.Duration
+}
+
+// interval is the interval of a generation.
+func (w *Wrapped) interval() time.Duration {
+	if w.Interval == 0 {
+		return DefaultInterval
+	}
+	return w.Interval
+}
+
+// ahead is how long before its start a generation is made.
+func (w *Wrapped) ahead(r *Ring) time.Duration {
+	if w.MintAhead == 0 {
+		return 2 * r.Lead
+	}
+	return w.MintAhead
+}
+
+// generationAt is the generation of the interval that holds t.
+func (w *Wrapped) generationAt(t time.Time) uint64 {
+	return uint64(t.UnixMilli() / w.interval().Milliseconds()) //nolint:gosec // a time after the epoch over a positive interval
+}
+
+// startOf is the start of a generation.
+func (w *Wrapped) startOf(g uint64) time.Time {
+	return time.UnixMilli(int64(g) * w.interval().Milliseconds()) //nolint:gosec // a generation is a number of intervals since the epoch, far below 2^63
+}
+
+// Purpose is one purpose that the host declares to the block: a signing purpose (seal.UseSign) of the seal block it is given, or, with a
+// wrapped-pair ring, a purpose whose keys the ring makes.
 type Purpose struct {
+	// Class is the class of the purpose (record 0049): ClassAnchor or ClassWorking. There is no default, and a purpose without a class is
+	// refused. An anchor purpose refuses a wrapped-pair source.
+	Class Class
 	// Name is the seal block's purpose.
 	Name string
 	// Types are the values of the typ header that the purpose signs: at least one, each 1 to 64 of A-Z, a-z, 0-9, '.', '+', '_' and
@@ -93,22 +203,40 @@ type Ring struct {
 	// Confirm holds activation until the host confirms the key published (ConfirmPublished), and Lead counts from that confirmation.
 	// It cannot go with AtOnce.
 	Confirm bool
+	// Wrapped is the wrapped-pair source (record 0050): the ring mints its own generations, and holds no slot. With it Slots, Current,
+	// Bootstrap, AtOnce and Confirm stay empty (the generation's start is the fixed time a pair signs from, and Overlap is how long the
+	// earlier generation still signs after the new one became active). The purpose's class is ClassWorking, its kid the thumbprint.
+	Wrapped *Wrapped
 }
 
-// slots are the ring's slots, its own name when none is named.
+// slots are the ring's slots, its own name when none is named, and none for a wrapped-pair ring.
 func (r *Ring) slots(name string) []string {
+	if r.Wrapped != nil {
+		return nil
+	}
 	if len(r.Slots) == 0 {
 		return []string{name}
 	}
 	return r.Slots
 }
 
-// current is the current slot.
+// current is the current slot ("" for a wrapped-pair ring).
 func (r *Ring) current(name string) string {
+	if r.Wrapped != nil {
+		return ""
+	}
 	if r.Current == "" {
 		return r.slots(name)[0]
 	}
 	return r.Current
+}
+
+// wrapped is the wrapped-pair source of a purpose, or nil.
+func (p Purpose) wrapped() *Wrapped {
+	if p.Ring == nil {
+		return nil
+	}
+	return p.Ring.Wrapped
 }
 
 // seconds is a duration as whole seconds, rounded up.
@@ -127,6 +255,8 @@ const (
 	OpReconcile Op = "reconcile"
 	OpRevoke    Op = "revoke"
 	OpConfirm   Op = "confirm_published"
+	// OpErase is the deletion of the wrapped pairs of a scope (record 0050).
+	OpErase Op = "erase"
 )
 
 // Request is what the rules decide on. The block has checked the form of every field before it asks.
@@ -184,6 +314,7 @@ const (
 	ChangeForgotten = "forgotten" // a tombstone left the ring, beyond MaxDropped: a driver that presents the key again adds it as new
 	ChangeRevoked   = "revoked"
 	ChangeConfirmed = "confirmed"
+	ChangeErased    = "erased" // the ring's item was deleted with its wrapped pairs (Erase); Kid is empty
 )
 
 // ReasonShortcut is the reason of a key that became active before its lead: no key of the ring was active (or the first deploy, or a
@@ -202,6 +333,15 @@ type Options struct {
 	Observe func(context.Context, Event)
 	// Items is a client of the store port that holds the rings (record 0024); required when a purpose has a ring, unused otherwise.
 	Items storev1alpha1connect.ItemServiceClient
+	// Keys is a client of the key port whose root layer wraps the pairs (record 0050); required when a purpose has a wrapped-pair ring,
+	// unused otherwise. The block calls GenerateDataKeyPairWithoutPlaintext as a minter and Decrypt as a server, and nothing else.
+	Keys keyv1alpha1connect.KeyStoreServiceClient
+	// Role is this instance's role on the root, RoleMinter or RoleServer: required when a purpose has a wrapped-pair ring, and there is
+	// no default (record 0049). It must be the role the key port's declaration of the root gives this process.
+	Role Role
+	// Installation is the installation of the encryption context of the wrapped pairs: one operator, one customer and one environment;
+	// required with a wrapped-pair ring.
+	Installation string
 	// RingPrefix is the prefix of the rings' keys in the store; DefaultRingPrefix when empty. A ring is the item RingPrefix + purpose.
 	RingPrefix string
 	// Node is the node of this instance: the holder of the keys in its slots, as the host names it. The replicas that share a key share
@@ -219,7 +359,7 @@ var typPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$`)
 func (o Options) check() error {
 	var problems []error
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
-	if o.Seal == nil {
+	if o.Seal == nil && slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() == nil }) {
 		add("Seal: no client of the seal block")
 	}
 	if o.Rules == nil {
@@ -229,6 +369,17 @@ func (o Options) check() error {
 	rings := slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.Ring != nil })
 	if rings && o.Items == nil {
 		add("Items: a purpose has a ring, and there is no client of the store port")
+	}
+	if slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() != nil }) {
+		if o.Keys == nil {
+			add("Keys: a purpose has a wrapped-pair ring, and there is no client of the key port")
+		}
+		if o.Role != RoleMinter && o.Role != RoleServer {
+			add("Role: RoleMinter or RoleServer; there is no default")
+		}
+		if o.Installation == "" || len(o.Installation) > maxContextValue {
+			add("Installation: the installation of the encryption context, 1 to %d octets", maxContextValue)
+		}
 	}
 	if o.RingPrefix != "" && !validKey(o.RingPrefix) {
 		add("RingPrefix: not a key prefix of the store port (printable ASCII, no space)")
@@ -274,6 +425,7 @@ func checkPurposes(purposes []Purpose) []error {
 		if p.Algorithm != "" && purpose.DigestLen(p.Algorithm) == 0 {
 			add("%s.Algorithm: ES384, ES256 or RS256", where)
 		}
+		problems = append(problems, checkClass(where, p)...)
 		if p.Ring != nil {
 			problems = append(problems, checkRing(where+".Ring", p)...)
 		}
@@ -298,10 +450,66 @@ func slotsOf(p Purpose) []string {
 	return p.Ring.slots(p.Name)
 }
 
+// maxContextValue is the longest value of the encryption context that the block builds: what the strictest driver takes (key/awskms).
+const maxContextValue = 1024
+
+// checkClass holds a purpose to its class (record 0049): every purpose declares one, there is no default, and an anchor purpose refuses a
+// wrapped-pair source, which no option allows.
+func checkClass(where string, p Purpose) []error {
+	switch p.Class {
+	case ClassAnchor:
+		if p.wrapped() != nil {
+			return []error{fmt.Errorf("%s.Class: an anchor purpose signs only with a key that never leaves its store; it refuses a wrapped-pair ring (record 0049)", where)}
+		}
+		return nil
+	case ClassWorking:
+		return nil
+	case 0:
+		return []error{fmt.Errorf("%s.Class: ClassAnchor or ClassWorking; there is no default (record 0049)", where)}
+	}
+	return []error{fmt.Errorf("%s.Class: ClassAnchor or ClassWorking", where)}
+}
+
+// checkWrapped holds a wrapped-pair source to the rules of record 0050.
+func checkWrapped(where string, p Purpose) []error {
+	var problems []error
+	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
+	r, w := p.Ring, p.Ring.Wrapped
+	if p.Algorithm != purpose.ES256 && p.Algorithm != purpose.ES384 {
+		add("%s.Algorithm: a wrapped pair is ES256 (P-256) or ES384 (P-384), and the purpose names it", where)
+	}
+	if p.Kid != KidThumbprint {
+		// The block cannot tell an unset Kid from KidKeyID, so it does not guess: a wrapped pair has no key_id of a driver.
+		add("%s.Kid: a wrapped pair's kid is its RFC 7638 thumbprint (KidThumbprint)", where)
+	}
+	if len(r.Slots) > 0 || r.Current != "" || r.Bootstrap != 0 || r.AtOnce || r.Confirm {
+		add("%s: a wrapped-pair ring has no slots and no Current, Bootstrap, AtOnce or Confirm: its generations are minted ahead at a fixed time", where)
+	}
+	if w.Root == "" || len(w.Root) > purpose.MaxName {
+		add("%s.Wrapped.Root: not a purpose name of the key port", where)
+	}
+	if w.Scope == "" || len(w.Scope) > maxContextValue {
+		add("%s.Wrapped.Scope: 1 to %d octets", where, maxContextValue)
+	}
+	iv := w.interval()
+	if iv < time.Second || iv%time.Second != 0 {
+		add("%s.Wrapped.Interval: whole seconds, at least one second", where)
+	} else if r.TokenLifetime > 0 && iv <= r.TokenLifetime {
+		add("%s.Wrapped.Interval: not longer than TokenLifetime, so a token could outlive its generation's successor (record 0050)", where)
+	}
+	if ahead := w.ahead(r); ahead < r.Lead || (iv >= time.Second && ahead >= iv) {
+		add("%s.Wrapped.MintAhead: at least Lead, so that the key is published for its lead, and less than the interval", where)
+	}
+	return problems
+}
+
 func checkRing(where string, p Purpose) []error {
 	var problems []error
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
 	r := p.Ring
+	if r.Wrapped != nil {
+		problems = append(problems, checkWrapped(where, p)...)
+	}
 	for i, s := range r.Slots {
 		if s == "" || len(s) > purpose.MaxName {
 			add("%s.Slots[%d]: not a purpose name", where, i)
