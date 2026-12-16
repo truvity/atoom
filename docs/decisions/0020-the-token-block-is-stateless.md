@@ -1,6 +1,6 @@
 # 0020. The token block signs through seal and is stateless; the rotation ring is a step of its own
 
-Status: accepted, 2026-11-25 (owner decision on the pull request of step B8a; the owner's answers on signing through `seal`, the key set, the kid rule and the Rust stubs with a thin main, and on the release names). Partly supersedes [0008](0008-blocks.md): the row of `token` in its table of the first blocks, "JWT signing under a signing policy, JWKS, rotation", now reads "JWS signing by purpose, the key set, verification", and rotation is step B8b.
+Status: accepted, 2026-11-25 (owner decision on the pull request of step B8a; the owner's answers on signing through `seal`, the key set, the kid rule and the Rust stubs with a thin main, and on the release names). Partly supersedes [0008](0008-blocks.md): the row of `token` in its table of the first blocks, "JWT signing under a signing policy, JWKS, rotation", now reads "JWS signing by purpose, the key set, verification", and rotation is step B8b.; amended by [0050](0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md): under a wrapped-pair source the private key is opened in the host's memory, not held behind the key port
 
 ## Context
 

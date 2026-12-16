@@ -1,6 +1,6 @@
 # 0040. One wrap method for the seal block on every installation shape: ECDH P-384 through the key port, no symmetric mode, tenants kept apart by seal scopes
 
-Status: accepted, 2026-12-03 (owner decision)
+Status: accepted, 2026-12-03 (owner decision); partly superseded by [0048](0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md): its "no symmetric mode" (no encryption context and no IAM per tenant at the key service) and its "no key-port call that makes a data key"; ECDH on every shape stays as the card-direct method for tier-0 hosts, and tenants stay seal scopes
 
 ## Context
 

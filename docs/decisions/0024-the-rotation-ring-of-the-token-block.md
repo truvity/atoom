@@ -1,6 +1,6 @@
 # 0024. The rotation ring of the token block: slots, states and a ring item on the store port
 
-Status: accepted, 2026-11-25 (owner decision on the pull request; step B8b of the [plan](../plan.md); designed against sluis's `SigningRing`, as [0020](0020-the-token-block-is-stateless.md) says)
+Status: accepted, 2026-11-25 (owner decision on the pull request; step B8b of the [plan](../plan.md); designed against sluis's `SigningRing`, as [0020](0020-the-token-block-is-stateless.md) says); amended by [0050](0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md): a ring slot may have a wrapped-pair source, and such a ring mints its own generations; a rotation is then no longer a new key and a restart
 
 ## Context
 
