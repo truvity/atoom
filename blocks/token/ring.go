@@ -66,7 +66,7 @@ type slotKey struct {
 
 // observe is the keys of a ring purpose's slots, as the block keeps them (read when it has none, or read again with fresh).
 func (b *Block) observe(ctx context.Context, p Purpose, fresh bool) ([]slotKey, error) {
-	var out []slotKey
+	var out []slotKey // a wrapped-pair ring has no slot, so none is read
 	for _, s := range p.Ring.slots(p.Name) {
 		read := b.cachedSlot
 		if fresh {
@@ -99,9 +99,45 @@ type change struct {
 	reason string
 }
 
+// enter moves a key to a state. A wrapped pair keeps its blob only while it is pre-published or active: from retiring on it signs
+// nothing, so the item no longer holds anything that opens.
 func enter(k *tokenv1alpha1.RingKey, s tokenv1alpha1.KeyState, now time.Time) {
 	k.State = s
 	k.StateSinceUnixMs = ms(now)
+	if s != stateActive && s != statePre {
+		k.WrappedBlob = nil
+	}
+}
+
+// dropExpired drops the retiring keys whose retention is over, by any node (a tombstone stays), and forgets the oldest tombstones beyond
+// MaxDropped.
+func dropExpired(st *tokenv1alpha1.RingState, r *Ring, now time.Time) []change {
+	var out []change
+	add := func(k *tokenv1alpha1.RingKey, what string) {
+		out = append(out, change{kid: k.GetKid(), what: what, state: k.GetState()})
+	}
+	for _, k := range st.GetKeys() {
+		if k.GetState() == stateRetiring && !now.Before(time.UnixMilli(k.GetStateSinceUnixMs()).Add(r.Retain)) {
+			enter(k, stateDropped, now)
+			k.SpkiDer = nil
+			add(k, ChangeDropped)
+		}
+	}
+	var drops []*tokenv1alpha1.RingKey
+	for _, k := range st.GetKeys() {
+		if k.GetState() == stateDropped {
+			drops = append(drops, k)
+		}
+	}
+	if len(drops) > MaxDropped {
+		sort.SliceStable(drops, func(i, j int) bool { return drops[i].GetStateSinceUnixMs() < drops[j].GetStateSinceUnixMs() })
+		forget := drops[:len(drops)-MaxDropped]
+		st.Keys = slices.DeleteFunc(st.Keys, func(k *tokenv1alpha1.RingKey) bool { return slices.Contains(forget, k) })
+		for _, k := range forget {
+			add(k, ChangeForgotten)
+		}
+	}
+	return out
 }
 
 // plan applies the rules of record 0024 to st, in place, for node, with the keys its slots hold now, and says what changed. Nothing is
@@ -191,28 +227,7 @@ func plan(st *tokenv1alpha1.RingState, p Purpose, node string, held []slotKey, n
 	}
 
 	// 4. A retiring key is dropped after the retention, by any node: a tombstone stays.
-	for _, k := range st.GetKeys() {
-		if k.GetState() == stateRetiring && !now.Before(at(k.GetStateSinceUnixMs()).Add(r.Retain)) {
-			enter(k, stateDropped, now)
-			k.SpkiDer = nil
-			add(k, ChangeDropped, "")
-		}
-	}
-	var drops []*tokenv1alpha1.RingKey
-	for _, k := range st.GetKeys() {
-		if k.GetState() == stateDropped {
-			drops = append(drops, k)
-		}
-	}
-	if len(drops) > MaxDropped {
-		sort.SliceStable(drops, func(i, j int) bool { return drops[i].GetStateSinceUnixMs() < drops[j].GetStateSinceUnixMs() })
-		forget := drops[:len(drops)-MaxDropped]
-		st.Keys = slices.DeleteFunc(st.Keys, func(k *tokenv1alpha1.RingKey) bool { return slices.Contains(forget, k) })
-		for _, k := range forget {
-			add(k, ChangeForgotten, "")
-		}
-	}
-	return out
+	return append(out, dropExpired(st, r, now)...)
 }
 
 // signing is the ring key this node signs with, and its slot: the current slot's key when it is active, or else another slot's key that
@@ -327,6 +342,9 @@ func (b *Block) mutate(ctx context.Context, op Op, name string, fn func(*tokenv1
 
 // reconcile brings the ring of a purpose in line with the keys its slots hold and the clock.
 func (b *Block) reconcile(ctx context.Context, op Op, p Purpose, held []slotKey) (*tokenv1alpha1.RingState, []change, error) {
+	if p.wrapped() != nil {
+		return b.reconcileWrapped(ctx, op, p)
+	}
 	now := b.now()
 	return b.mutate(ctx, op, p.Name, func(st *tokenv1alpha1.RingState) []change { return plan(st, p, b.opts.Node, held, now) })
 }
@@ -355,6 +373,8 @@ func (b *Block) ringFailure(ctx context.Context, op Op, p string, err error) err
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonRing, "")
 	case errors.Is(err, errNotActive):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonNotActive, "purpose")
+	case errors.Is(err, errRoot):
+		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonRoot, "")
 	}
 	return b.sealFailure(ctx, op, p, err)
 }
@@ -383,10 +403,18 @@ func (b *Block) ringPurposes(ctx context.Context, op Op, names []string) ([]Purp
 }
 
 // purposeRing is the answer of one ring: its keys and the kid this instance signs with.
-func purposeRing(p Purpose, st *tokenv1alpha1.RingState, held []slotKey) *tokenv1alpha1.PurposeRing {
+func (b *Block) purposeRing(p Purpose, st *tokenv1alpha1.RingState, held []slotKey) *tokenv1alpha1.PurposeRing {
 	out := &tokenv1alpha1.PurposeRing{Purpose: p.Name}
 	for _, k := range st.GetKeys() {
-		out.Keys = append(out.Keys, proto.CloneOf(k))
+		c := proto.CloneOf(k)
+		c.WrappedBlob = nil // a reader of the ring has no use of the blob: the block's own item keeps it
+		out.Keys = append(out.Keys, c)
+	}
+	if p.wrapped() != nil {
+		if k, err := signingWrapped(st, p, b.now()); err == nil && b.opts.Role == RoleServer {
+			out.SigningKid = k.GetKid()
+		}
+		return out
 	}
 	if k, _, err := signing(st, p, held); err == nil {
 		out.SigningKid = k.GetKid()
@@ -413,7 +441,7 @@ func (b *Block) Ring(ctx context.Context, req *connect.Request[tokenv1alpha1.Rin
 		if err != nil {
 			return nil, b.ringFailure(ctx, OpRing, p.Name, err)
 		}
-		out.Rings = append(out.Rings, purposeRing(p, st, held))
+		out.Rings = append(out.Rings, b.purposeRing(p, st, held))
 	}
 	return connect.NewResponse(out), nil
 }
@@ -438,7 +466,7 @@ func (b *Block) Reconcile(ctx context.Context, req *connect.Request[tokenv1alpha
 		if err != nil {
 			return nil, b.ringFailure(ctx, OpReconcile, p.Name, err)
 		}
-		out.Rings = append(out.Rings, purposeRing(p, st, held))
+		out.Rings = append(out.Rings, b.purposeRing(p, st, held))
 		for _, c := range changes {
 			out.Changes = append(out.Changes, &tokenv1alpha1.RingChange{Purpose: p.Name, Kid: c.kid, Change: c.what, State: c.state, Reason: c.reason})
 		}
@@ -470,7 +498,7 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 		return nil, err
 	}
 	now := b.now()
-	_, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
+	st, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
 		i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool { return k.GetKid() == m.GetKid() })
 		if i < 0 {
 			k := &tokenv1alpha1.RingKey{Kid: m.GetKid(), Algorithm: p.Algorithm, State: stateRevoked, AddedUnixMs: ms(now), StateSinceUnixMs: ms(now)}
@@ -487,6 +515,9 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 	})
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
+	}
+	if p.wrapped() != nil {
+		b.keepOpened(p, st) // the opened pair of a revoked kid leaves this process's memory now
 	}
 	return connect.NewResponse(&tokenv1alpha1.RevokeResponse{Changed: len(changes) > 0}), nil
 }
@@ -536,6 +567,9 @@ func (b *Block) ConfirmPublished(ctx context.Context, req *connect.Request[token
 // ringEntries are the keys of a ring purpose that a key set publishes (keep = published) or that a verification uses (keep = verifies),
 // after a reconcile with the keys its slots hold, and the kid this node signs with.
 func (b *Block) ringEntries(ctx context.Context, op Op, p Purpose, fresh bool, keep func(tokenv1alpha1.KeyState) bool) ([]entry, string, error) {
+	if p.wrapped() != nil {
+		return b.wrappedEntries(ctx, op, p, keep)
+	}
 	held, err := b.observe(ctx, p, fresh)
 	if err != nil {
 		return nil, "", err
@@ -566,6 +600,9 @@ func (b *Block) ringEntries(ctx context.Context, op Op, p Purpose, fresh bool, k
 // active key or another slot's. A signature whose key_id is not the slot's kept key (a key replaced behind the block) reads the slot
 // again, plans again and signs once more.
 func (b *Block) signRing(ctx context.Context, p Purpose, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
+	if p.wrapped() != nil {
+		return b.signWrapped(ctx, p, typ, claims)
+	}
 	fresh := false
 	for attempt := 0; ; attempt++ {
 		held, err := b.observe(ctx, p, fresh)

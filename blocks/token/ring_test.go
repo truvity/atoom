@@ -44,7 +44,7 @@ const ringName = "ring"
 
 // ringPurpose is a ring purpose of the tests: ES256, kid the key_id, the slots given (none: its own name).
 func ringPurpose(current string, slots ...string) token.Purpose {
-	return token.Purpose{Name: ringName, Algorithm: purpose.ES256, Types: []string{"JWT"}, Ring: &token.Ring{
+	return token.Purpose{Name: ringName, Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"JWT"}, Ring: &token.Ring{
 		Slots: slots, Current: current,
 		Lead: 10 * time.Minute, Retain: 20 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 15 * time.Minute,
 	}}
@@ -468,7 +468,7 @@ func TestTheRingOptions(t *testing.T) {
 		"a negative overlap":             with(func(r *token.Ring) { r.Overlap = -time.Second }),
 		"a slot the seal does not serve": with(func(r *token.Ring) { r.Slots = []string{"ring-a", "ring-c"} }),
 		"a slot of two purposes": append(with(func(*token.Ring) {}),
-			token.Purpose{Name: "ring-b", Algorithm: purpose.ES256, Types: []string{"JWT"}}),
+			token.Purpose{Name: "ring-b", Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"JWT"}}),
 	} {
 		if _, err := token.New(ctx, token.Options{Seal: s.seal, Purposes: ps, Rules: token.AllowAll(), Items: s.store}); err == nil {
 			t.Errorf("%s: accepted", what)
@@ -485,7 +485,7 @@ func TestTheRingOptions(t *testing.T) {
 func TestTheDeclarationCarriesTheRing(t *testing.T) {
 	p := ringPurpose("ring-b", "ring-a", "ring-b")
 	p.Ring.Bootstrap, p.Ring.Overlap, p.Ring.AtOnce = 15*time.Minute, 90*time.Second, true
-	plain := token.Purpose{Name: "plain", Algorithm: purpose.ES384, Types: []string{"JWT"}}
+	plain := token.Purpose{Name: "plain", Class: token.ClassAnchor, Algorithm: purpose.ES384, Types: []string{"JWT"}}
 	raw := token.MarshalDeclaration([]token.Purpose{p, plain})
 	got, err := token.ParseDeclaration(bytes.NewReader(raw))
 	if err != nil {
@@ -498,10 +498,10 @@ func TestTheDeclarationCarriesTheRing(t *testing.T) {
 		t.Fatalf("the ring did not come back: %+v\n%s", r, raw)
 	}
 	for _, bad := range []string{
-		`{"purposes":[{"name":"r","types":["JWT"],"ring":{"lead":"ten","retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
-		`{"purposes":[{"name":"r","types":["JWT"],"ring":{"retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
-		`{"purposes":[{"name":"r","types":["JWT"],"ring":{"lead":"1m","retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
-		`{"purposes":[{"name":"r","types":["JWT"],"ring":{"lead":"10m","retain":"1h","cache_max_age":"5m","token_lifetime":"1h","x":1}}]}`,
+		`{"purposes":[{"name":"r","class":"anchor","types":["JWT"],"ring":{"lead":"ten","retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
+		`{"purposes":[{"name":"r","class":"anchor","types":["JWT"],"ring":{"retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
+		`{"purposes":[{"name":"r","class":"anchor","types":["JWT"],"ring":{"lead":"1m","retain":"1h","cache_max_age":"5m","token_lifetime":"1h"}}]}`,
+		`{"purposes":[{"name":"r","class":"anchor","types":["JWT"],"ring":{"lead":"10m","retain":"1h","cache_max_age":"5m","token_lifetime":"1h","x":1}}]}`,
 	} {
 		if _, err := token.ParseDeclaration(strings.NewReader(bad)); err == nil {
 			t.Errorf("accepted %s", bad)

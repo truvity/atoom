@@ -33,6 +33,9 @@ const (
 	ReasonNotActive = "not_active" // this node holds no active key of the ring purpose: still pre-published, revoked or dropped
 	ReasonRing      = "ring"       // the ring cannot be read or written
 	ReasonTime      = "time"       // a confirmation of a time after now
+	// The reasons of a wrapped-pair ring (record 0050).
+	ReasonRole = "role" // a Sign on an instance that is a minter: it holds no opened pair
+	ReasonRoot = "root" // the root layer of the key port did not answer, or refused for a reason of its own
 )
 
 // The limits of a call.
@@ -53,6 +56,9 @@ type Block struct {
 
 	mu      sync.Mutex
 	current map[string]*currentKey
+	// opened holds the opened private keys of wrapped pairs, by purpose and kid: memory only, used only while the ring says the key is
+	// active, and dropped when it is not (wrapped.go).
+	opened map[string]*openedPair
 }
 
 // currentKey is the current key of a purpose as the block last read it.
@@ -69,15 +75,20 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
 	}
-	caps, err := opts.Seal.Capabilities(ctx, connect.NewRequest(&sealv1alpha1.CapabilitiesRequest{}))
-	if err != nil {
-		return nil, fmt.Errorf("token: the seal block's Capabilities: %w", err)
-	}
 	served := map[string]*sealv1alpha1.PurposeInfo{}
-	for _, p := range caps.Msg.GetPurposes() {
-		served[p.GetName()] = p
+	if opts.Seal != nil {
+		caps, err := opts.Seal.Capabilities(ctx, connect.NewRequest(&sealv1alpha1.CapabilitiesRequest{}))
+		if err != nil {
+			return nil, fmt.Errorf("token: the seal block's Capabilities: %w", err)
+		}
+		for _, p := range caps.Msg.GetPurposes() {
+			served[p.GetName()] = p
+		}
 	}
-	b := &Block{opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{}}
+	b := &Block{opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{}, opened: map[string]*openedPair{}}
+	if err := b.checkRoots(ctx); err != nil {
+		return nil, err
+	}
 	b.opts.Purposes = make([]Purpose, 0, len(opts.Purposes))
 	for _, p := range opts.Purposes {
 		algorithm := p.Algorithm
@@ -97,12 +108,24 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 			r := *p.Ring
 			r.Slots = slices.Clone(r.slots(p.Name))
 			r.Current = r.current(p.Name)
+			if r.Wrapped != nil {
+				w := *r.Wrapped
+				r.Wrapped = &w
+			}
 			p.Ring = &r
 		}
 		b.opts.Purposes = append(b.opts.Purposes, p)
 		b.purposes[p.Name] = p
 	}
 	for _, p := range b.opts.Purposes {
+		if p.wrapped() != nil {
+			// A wrapped-pair ring has no slot to read. A minter makes what is missing now, at the start; a server only applies the rules,
+			// and an empty ring is not a failure: the first generation is the minter's.
+			if _, _, err := b.reconcile(ctx, OpReconcile, p, nil); err != nil {
+				return nil, fmt.Errorf("token: the ring of %q: %w", p.Name, err)
+			}
+			continue
+		}
 		if p.Ring == nil {
 			if _, err := b.refresh(ctx, p); err != nil {
 				return nil, fmt.Errorf("token: the key of the purpose %q: %w", p.Name, err)
@@ -223,12 +246,19 @@ func (b *Block) cachedSlot(ctx context.Context, p Purpose, slot string) (*curren
 func (b *Block) Capabilities(context.Context, *connect.Request[tokenv1alpha1.CapabilitiesRequest]) (*connect.Response[tokenv1alpha1.CapabilitiesResponse], error) {
 	out := &tokenv1alpha1.CapabilitiesResponse{}
 	for _, p := range b.opts.Purposes {
-		info := &tokenv1alpha1.PurposeInfo{Name: p.Name, Algorithm: p.Algorithm, Types: slices.Clone(p.Types), Kid: p.Kid.proto()}
+		info := &tokenv1alpha1.PurposeInfo{Name: p.Name, Algorithm: p.Algorithm, Types: slices.Clone(p.Types), Kid: p.Kid.proto(), Class: p.Class.proto()}
 		if r := p.Ring; r != nil {
 			info.Ring = &tokenv1alpha1.RingInfo{
 				Slots: slices.Clone(r.Slots), Current: r.Current, LeadSeconds: seconds(r.Lead), RetainSeconds: seconds(r.Retain),
 				CacheMaxAgeSeconds: seconds(r.CacheMaxAge), TokenLifetimeSeconds: seconds(r.TokenLifetime), BootstrapSeconds: seconds(r.Bootstrap),
 				OverlapSeconds: seconds(r.Overlap), AtOnce: r.AtOnce, Confirm: r.Confirm, Node: b.opts.Node,
+				Source: tokenv1alpha1.KeySource_KEY_SOURCE_SLOT,
+			}
+			if w := r.Wrapped; w != nil {
+				info.Ring.Source = tokenv1alpha1.KeySource_KEY_SOURCE_WRAPPED_PAIR
+				info.Ring.Wrapped = &tokenv1alpha1.WrappedInfo{
+					Root: w.Root, Scope: w.Scope, IntervalSeconds: seconds(w.interval()), MintAheadSeconds: seconds(w.ahead(r)), Role: string(b.opts.Role),
+				}
 			}
 		}
 		out.Purposes = append(out.Purposes, info)

@@ -72,6 +72,56 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// wrappedDeclaration is a declaration of one working purpose with a wrapped-pair ring.
+func wrappedDeclaration(t *testing.T, dir string) string {
+	t.Helper()
+	p := filepath.Join(dir, "wrapped.json")
+	raw := token.MarshalDeclaration([]token.Purpose{{
+		Name: "client-assertion", Class: token.ClassWorking, Algorithm: purpose.ES256, Types: []string{"JWT"}, Kid: token.KidThumbprint,
+		Ring: &token.Ring{
+			Lead: 10 * time.Minute, Retain: 20 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 15 * time.Minute,
+			Wrapped: &token.Wrapped{Root: "token-root", Scope: "scope-1"},
+		},
+	}})
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestAWrappedPairRingNeedsItsRoleAndItsRoot(t *testing.T) {
+	dir := shortDir(t)
+	decl := wrappedDeclaration(t, dir)
+	base := []string{"serve", "--socket", dir + "/t", "--purposes", decl, "--store-socket", dir + "/s"}
+	for name, extra := range map[string][]string{
+		"no role":             {"--installation", "i", "--root-socket", "r"},
+		"a role that is none": {"--role", "both", "--installation", "i", "--root-socket", "r"},
+		"no installation":     {"--role", "server", "--root-socket", "r"},
+		"no root":             {"--role", "server", "--installation", "i"},
+	} {
+		var out, errb bytes.Buffer
+		if code := run(append(append([]string{}, base...), extra...), &out, &errb); code != 2 {
+			t.Errorf("%s: exit %d, want 2 (%s)", name, code, errb.String())
+		}
+	}
+	// A role on a declaration with no wrapped pair is a mistake too.
+	var out, errb bytes.Buffer
+	if code := run([]string{"serve", "--socket", dir + "/t", "--purposes", declarationFile(t, dir), "--seal-socket", "s", "--role", "server"}, &out, &errb); code != 2 {
+		t.Errorf("a role with no wrapped pair: exit %d, want 2 (%s)", code, errb.String())
+	}
+	// The declaration checks, and a block that has no slot asks the key driver for no seal purpose.
+	if code := run([]string{"check", "--purposes", decl}, &out, &errb); code != 0 {
+		t.Fatalf("check: exit %d: %s", code, errb.String())
+	}
+	out.Reset()
+	if code := run([]string{"key-purposes", "--purposes", decl}, &out, &errb); code != 0 {
+		t.Fatalf("key-purposes: exit %d: %s", code, errb.String())
+	}
+	if strings.Contains(out.String(), "client-assertion") {
+		t.Fatalf("a wrapped pair is no purpose of the key driver: %s", out.String())
+	}
+}
+
 func TestKeyPurposesIsWhatTheKeyDriverTakes(t *testing.T) {
 	dir := shortDir(t)
 	var out, errb bytes.Buffer

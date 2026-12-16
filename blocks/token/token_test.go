@@ -255,22 +255,22 @@ func TestTheOptions(t *testing.T) {
 		"no seal":              {Purposes: ok, Rules: token.AllowAll()},
 		"no rules":             {Seal: s.seal, Purposes: ok},
 		"no purpose":           {Seal: s.seal, Rules: token.AllowAll()},
-		"no type":              {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384}}},
-		"a bad type":           {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Types: []string{"+jwt"}}}},
-		"a type twice":         {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Types: []string{"JWT", "JWT"}}}},
+		"no type":              {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor}}},
+		"a bad type":           {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor, Types: []string{"+jwt"}}}},
+		"a type twice":         {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor, Types: []string{"JWT", "JWT"}}}},
 		"a purpose twice":      {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{ok[0], ok[0]}},
-		"a bad kid rule":       {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Types: []string{"JWT"}, Kid: 7}}},
-		"a bad algorithm":      {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Types: []string{"JWT"}, Algorithm: "HS256"}}},
-		"another algorithm":    {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Types: []string{"JWT"}, Algorithm: purpose.ES256}}},
-		"not a seal purpose":   {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: "no-such", Types: []string{"JWT"}}}},
-		"seal's wrapping only": {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: seal.DefaultWrappingPurpose, Types: []string{"JWT"}}}},
+		"a bad kid rule":       {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor, Types: []string{"JWT"}, Kid: 7}}},
+		"a bad algorithm":      {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor, Types: []string{"JWT"}, Algorithm: "HS256"}}},
+		"another algorithm":    {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: conformance.PurposeES384, Class: token.ClassAnchor, Types: []string{"JWT"}, Algorithm: purpose.ES256}}},
+		"not a seal purpose":   {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: "no-such", Class: token.ClassAnchor, Types: []string{"JWT"}}}},
+		"seal's wrapping only": {Seal: s.seal, Rules: token.AllowAll(), Purposes: []token.Purpose{{Name: seal.DefaultWrappingPurpose, Class: token.ClassAnchor, Types: []string{"JWT"}}}},
 	} {
 		if _, err := token.New(ctx, o); err == nil {
 			t.Errorf("%s: New took it", name)
 		}
 	}
 	// The algorithm comes from the seal block when the host names none, and the caller's slice is left as it was.
-	ps := []token.Purpose{{Name: conformance.PurposeRS256, Types: []string{"JWT"}}}
+	ps := []token.Purpose{{Name: conformance.PurposeRS256, Class: token.ClassAnchor, Types: []string{"JWT"}}}
 	if _, err := token.New(ctx, token.Options{Seal: s.seal, Rules: token.AllowAll(), Purposes: ps}); err != nil {
 		t.Fatal(err)
 	}
@@ -297,18 +297,26 @@ func TestTheDeclarationFile(t *testing.T) {
 			t.Fatalf("purpose %d came back as %+v", i, got[i])
 		}
 	}
-	if p, err := token.ParseDeclaration(strings.NewReader(`{"purposes":[{"name":"a","types":["JWT"]}]}`)); err != nil || p[0].Kid != token.KidKeyID {
+	if p, err := token.ParseDeclaration(strings.NewReader(`{"purposes":[{"name":"a","class":"anchor","types":["JWT"]}]}`)); err != nil || p[0].Kid != token.KidKeyID || p[0].Class != token.ClassAnchor {
 		t.Fatalf("the default kid rule: %v %+v", err, p)
 	}
+	for i := range want {
+		if got[i].Class != want[i].Class {
+			t.Fatalf("purpose %d came back with the class %v", i, got[i].Class)
+		}
+	}
 	for name, doc := range map[string]string{
-		"an unknown member":         `{"purposes":[{"name":"a","types":["JWT"],"slot":"9c"}]}`,
-		"an unknown kid rule":       `{"purposes":[{"name":"a","types":["JWT"],"kid":"x5t"}]}`,
-		"a member twice":            `{"purposes":[{"name":"a","name":"b","types":["JWT"]}]}`,
+		"an unknown member":         `{"purposes":[{"name":"a","class":"anchor","types":["JWT"],"slot":"9c"}]}`,
+		"an unknown kid rule":       `{"purposes":[{"name":"a","class":"anchor","types":["JWT"],"kid":"x5t"}]}`,
+		"a member twice":            `{"purposes":[{"name":"a","name":"b","class":"anchor","types":["JWT"]}]}`,
 		"no purpose":                `{"purposes":[]}`,
-		"no type":                   `{"purposes":[{"name":"a"}]}`,
+		"no type":                   `{"purposes":[{"name":"a","class":"anchor"}]}`,
+		"no class":                  `{"purposes":[{"name":"a","types":["JWT"]}]}`,
+		"an empty class":            `{"purposes":[{"name":"a","class":"","types":["JWT"]}]}`,
+		"an unknown class":          `{"purposes":[{"name":"a","class":"default","types":["JWT"]}]}`,
 		"not an object":             `[]`,
-		"text after the object":     `{"purposes":[{"name":"a","types":["JWT"]}]} x`,
-		"an algorithm of no JWS":    `{"purposes":[{"name":"a","types":["JWT"],"algorithm":"ECDH-P384"}]}`,
+		"text after the object":     `{"purposes":[{"name":"a","class":"anchor","types":["JWT"]}]} x`,
+		"an algorithm of no JWS":    `{"purposes":[{"name":"a","class":"anchor","types":["JWT"],"algorithm":"ECDH-P384"}]}`,
 		"a declaration of too much": `{"purposes":[{"name":"` + strings.Repeat("a", token.MaxDeclaration) + `"}]}`,
 	} {
 		if _, err := token.ParseDeclaration(strings.NewReader(doc)); err == nil {
@@ -322,8 +330,8 @@ func TestTheDeclarationFile(t *testing.T) {
 func TestSessionsShape(t *testing.T) {
 	ctx := context.Background()
 	ps := []token.Purpose{
-		{Name: "client-assertion", Algorithm: purpose.ES256, Types: []string{"JWT"}},
-		{Name: "identity-header", Algorithm: purpose.ES256, Types: []string{"session-identity+jwt"}},
+		{Name: "client-assertion", Class: token.ClassWorking, Algorithm: purpose.ES256, Types: []string{"JWT"}}, // still a key of a driver, not yet a wrapped pair
+		{Name: "identity-header", Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"session-identity+jwt"}},
 	}
 	sps, _ := token.SealPurposes(ps)
 	decl := seal.KeyPurposes("", sps)
