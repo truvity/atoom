@@ -863,6 +863,82 @@ func TestAnAnchorThatIsAlreadyRunningRefusesAWrappedPairThatAnOlderInstanceWrote
 	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
 }
 
+func TestAPurposeMovedFromSlotsToAWrappedRingNeverKeepsASlotKeyActive(t *testing.T) {
+	ctx := context.Background()
+	clk := newClock()
+	items := tokentest.NewItems()
+	s := newStack(t, stackOptions{purposes: []token.Purpose{anchorOfTheWrappedName()}, items: items, clock: clk.now})
+	slot := mustSignAs(t, s.client)
+
+	// The host redeploys the purpose with a wrapped-pair ring over the same item: its ring holds the slot key, active, and neither a
+	// minter nor a server starts on it. The message names the key.
+	e := &wrappedEnv{t: t, clock: clk, items: items, purpose: wrappedPurpose()}
+	e.mintRoot = tokentest.NewRoot(tokentest.RootPurpose(wrappedRoot, purpose.Encrypt))
+	e.serveRoot = e.mintRoot.Sibling(tokentest.RootPurpose(wrappedRoot, purpose.Decrypt))
+	for role, root := range map[token.Role]*tokentest.Root{token.RoleMinter: e.mintRoot, token.RoleServer: e.serveRoot} {
+		_, err := e.block(role, root, nil)
+		if err == nil || !strings.Contains(err.Error(), "slot key") || !strings.Contains(err.Error(), slot.GetKid()) {
+			t.Errorf("the %s started over a ring that holds an active slot key, or its message does not name the key: %v", role, err)
+		}
+	}
+
+	// The old slot ring revokes the key; the wrapped ring then starts, and the slot key is in neither its key set nor its verification.
+	if _, err := s.client.Revoke(ctx, connect.NewRequest(&tokenv1alpha1.RevokeRequest{Purpose: wrappedName, Kid: slot.GetKid()})); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	if e.minter, err = e.block(token.RoleMinter, e.mintRoot, nil); err != nil {
+		t.Fatalf("a wrapped ring over a ring whose slot keys are revoked: %v", err)
+	}
+	if e.server, err = e.block(token.RoleServer, e.serveRoot, nil); err != nil {
+		t.Fatal(err)
+	}
+	tok := e.mustSign()
+	for _, k := range e.jwks() {
+		if k["kid"] == slot.GetKid() {
+			t.Fatal("the revoked slot key is in the wrapped ring's key set")
+		}
+	}
+	_, err = e.server.Verify(ctx, connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: slot.GetToken()}))
+	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonToken)
+	if _, err := e.server.Verify(ctx, connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok.GetToken()})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAWrappedRingThatIsAlreadyRunningRefusesASlotKeyThatAnOlderInstanceWrote(t *testing.T) {
+	ctx := context.Background()
+	e := newWrapped(t, nil)
+	e.mustSign()
+	items := tokentest.NewItems()
+	s := newStack(t, stackOptions{purposes: []token.Purpose{anchorOfTheWrappedName()}, items: items, clock: e.clock.now})
+	mustSignAs(t, s.client)
+	old := &tokenv1alpha1.RingState{}
+	if err := proto.Unmarshal(items.Value(ringItem), old); err != nil {
+		t.Fatal(err)
+	}
+	e.rewriteRing(func(st *tokenv1alpha1.RingState) { st.Keys = append(st.Keys, old.GetKeys()[0]) })
+
+	_, err := e.sign(e.server)
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	_, err = e.server.KeySet(ctx, connect.NewRequest(&tokenv1alpha1.KeySetRequest{}))
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	// A retiring slot key is no obstacle.
+	e.rewriteRing(func(st *tokenv1alpha1.RingState) {
+		st.Keys[len(st.Keys)-1].State = tokenv1alpha1.KeyState_KEY_STATE_RETIRING
+	})
+	e.mustSign()
+}
+
+func mustSignAs(t *testing.T, c tokenv1alpha1connect.TokenServiceClient) *tokenv1alpha1.SignResponse {
+	t.Helper()
+	res, err := c.Sign(context.Background(), connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{}`)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Msg
+}
+
 func TestAPairWhoseNotBeforeWasChangedInTheItemSignsNothing(t *testing.T) {
 	e := newWrapped(t, nil)
 	first := e.mustSign()

@@ -294,6 +294,16 @@ func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv
 		now := b.now()
 		var out []change
 		mismatch = nil
+		// A ring of wrapped pairs never keeps a key of a slot published or active: a purpose that moves from slots to a wrapped-pair
+		// ring finds its old slot keys in the item, and the block refuses to read it until they are out (the reverse of a ring of slots
+		// that holds a wrapped pair, ring.go). It does not retire them itself, so that a wrong declaration changes nothing in the item.
+		if i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool {
+			return !isWrapped(k) && (k.GetState() == statePre || k.GetState() == stateActive)
+		}); i >= 0 {
+			mismatch = fmt.Errorf("%w: the ring of %q holds the slot key %q, which is %s, and the purpose is declared with a wrapped-pair source; revoke the key (Revoke, by a block that still declares the slot ring) or give the purpose another RingPrefix",
+				errRingMismatch, p.Name, st.Keys[i].GetKid(), stateWord(st.Keys[i].GetState()))
+			return nil
+		}
 		// The interval numbers the generations, so a ring made with another one is not read as this one: the generation of a pair would
 		// fall in another interval, and a pair of the old numbering would be retired or kept past its time. The first pair writes it.
 		if have := st.GetWrappedIntervalSeconds(); have != 0 && have != want {
