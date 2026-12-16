@@ -264,10 +264,14 @@ func validWrappedScope(s string) bool {
 	return purpose.ValidateContext(&keyv1alpha1.EncryptionContext{Domain: "-", Installation: "-", Scope: s, Purpose: "-"}) == ""
 }
 
-// staleFlights marks the opens that are under way and match, so that none of them keeps its pair. A drop of the cache calls it first.
+// staleFlights marks the opens that are under way and match, so that none of them keeps its pair, and moves the wipe epoch on, so that an
+// open that has not started yet, of a call that began before this drop, is marked as it starts (openPair). A drop of the cache calls it
+// first. The epoch is global: a drop of one scope also makes the opens of other scopes that were already under way refuse once (reason
+// stale, which a caller may repeat), and never the other way.
 func (b *Block) staleFlights(match func(flightRef) bool) {
 	b.flightMu.Lock()
 	defer b.flightMu.Unlock()
+	b.wipeEpoch.Add(1)
 	for ref, f := range b.pairFlights {
 		if match(ref) {
 			f.stale.Store(true)
@@ -369,6 +373,9 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 		if now := b.opts.Now(); !ok || now.Before(start) || !now.Before(end) {
 			return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeFailedPrecondition, ReasonGeneration, "generation")
 		}
+		// The wipe epoch is read before the rules are asked, so that any Forget, Erase or Close that lands after this point, in the rules,
+		// between the cache lookup and the start of the open, or during it, makes the open stale: it is never kept (openPair).
+		epoch := b.wipeEpoch.Load()
 		if _, err := b.decide(ctx, Request{
 			Op: OpSignWrapped, Purpose: p.Name, Scope: m.GetScope(), PairGeneration: m.GetGeneration(), Domain: m.GetDomain(), KeyID: m.GetKid(),
 			Content: m.GetContent(), Authorization: m.GetAuthorization(),
@@ -378,7 +385,7 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 		e := b.pairs.get(ref)
 		if e == nil {
 			var err error
-			if e, err = b.openPair(ctx, ref, p, m.GetKid(), end, m.GetBlob()); err != nil {
+			if e, err = b.openPair(ctx, ref, p, m.GetKid(), end, epoch, m.GetBlob()); err != nil {
 				return nil, b.pairFailure(ctx, p.Name, err)
 			}
 		}
@@ -460,12 +467,19 @@ func (b *Block) pairFailure(ctx context.Context, p string, err error) error {
 // The open checks the pair against the kid and the curve of the purpose's algorithm before it keeps it, and keeps it only until notAfter,
 // the end of its generation's window: a pair that fails a check, or that a Forget, an Erase or a Close overtook, is wiped and never
 // cached. Callers that expect another kid have an open of their own.
-func (b *Block) openPair(ctx context.Context, ref pairRef, p Purpose, kid string, notAfter time.Time, blob []byte) (*pairEntry, error) {
+//
+// epoch is the wipe epoch that the call read before it asked the rules. An open that starts when the epoch has moved on is stale from
+// the start: a Forget, an Erase or a Close landed after the call began and before there was an open for it to mark, and the pair must not
+// be cached after that wipe. The epoch moves and the marks are made under flightMu, as the flight is made, so no wipe falls between.
+func (b *Block) openPair(ctx context.Context, ref pairRef, p Purpose, kid string, notAfter time.Time, epoch uint64, blob []byte) (*pairEntry, error) {
 	fr := flightRef{pairRef: ref, kid: kid}
 	b.flightMu.Lock()
 	f, ok := b.pairFlights[fr]
 	if !ok {
 		f = &pairFlight{done: make(chan struct{})}
+		if b.wipeEpoch.Load() != epoch {
+			f.stale.Store(true)
+		}
 		b.pairFlights[fr] = f
 		go b.runPairFlight(context.WithoutCancel(ctx), fr, p.Algorithm, notAfter, append([]byte(nil), blob...), f)
 	}

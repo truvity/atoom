@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -67,7 +68,9 @@ type Block struct {
 	flightMu    sync.Mutex
 	flights     map[keyRef]*flight
 	pairFlights map[flightRef]*pairFlight
-	makeMu      sync.Mutex
+	// wipeEpoch counts the Forgets, Erases of wrapped purposes and Closes (under flightMu): see openPair.
+	wipeEpoch atomic.Uint64
+	makeMu    sync.Mutex
 
 	// rootKeyID is the key_id that the root answered first, or the host's RootKeyID: another answer is refused.
 	rootMu    sync.Mutex

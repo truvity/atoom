@@ -362,6 +362,56 @@ func TestSignWrappedAsksTheRulesAgainOnEveryRetry(t *testing.T) {
 	})
 }
 
+// A Forget or an Erase that lands after a call began, and before its open starts, finds no open to mark and nothing in the cache to drop:
+// the call must still not keep the pair it opens after the wipe. The wipe here is made by the rules, which the call asks after it has
+// read the wipe epoch and before the cache lookup, so the pair is neither cached when the wipe runs nor in an open that could be marked.
+func TestSignWrappedDoesNotKeepAPairThatAWipeOvertookBeforeItsOpenStarted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wipe func(e *env) error
+	}{
+		{"a Forget", func(e *env) error { e.block.Forget(); return nil }},
+		{"an Erase of its scope and purpose", func(e *env) error { return e.eraseScope(t, "tenant-1", wsES256) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var e *env
+			var once sync.Once
+			var wipeErr error
+			rules := &countingRules{}
+			rules.deny = func(r seal.Request) error {
+				if r.Op == seal.OpSignWrapped {
+					once.Do(func() { wipeErr = tc.wipe(e) })
+				}
+				return nil
+			}
+			e = startW(t, setup{purposes: wrappedOnly(nil), rules: rules})
+			p := e.mint(t, wsES256, "tenant-1", wGen)
+
+			// The wipe lands in the first call, before its open starts: the call is refused as stale, and the pair is not kept.
+			_, err := e.signWrapped(p.request("x"))
+			if wipeErr != nil {
+				t.Fatal(wipeErr)
+			}
+			wantRefusal(t, tc.name+" before the open", err, connect.CodeUnavailable, seal.ReasonStale, "")
+			if n := e.keys.root.decryptN.Load(); n > 1 {
+				t.Fatalf("%d opens in the refused call, want at most 1", n)
+			}
+			// The next call opens the pair again (nothing was kept) and keeps it, so a third one opens nothing.
+			opened := e.keys.root.decryptN.Load()
+			for range 2 {
+				res, err := e.signWrapped(p.request("x"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				verify(t, p.pub, purpose.ES256, "x", res)
+			}
+			if n := e.keys.root.decryptN.Load() - opened; n != 1 {
+				t.Fatalf("%d opens in two calls after the wipe, want 1: the pair opened in the call that the wipe overtook was kept", n)
+			}
+		})
+	}
+}
+
 // The root answers with the key id of its key, and the block holds it to the one it was told (Options.RootKeyID) or, when it was told
 // none, the first it saw. Another key's answer is refused, and its pair is not kept.
 func TestSignWrappedRefusesAnotherRootKey(t *testing.T) {
