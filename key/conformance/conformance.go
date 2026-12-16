@@ -38,6 +38,7 @@ const (
 	ES256    = purpose.ES256    // ECDSA over P-256 with SHA-256 (RFC 7518, section 3.4)
 	RS256    = purpose.RS256    // RSASSA-PKCS1-v1_5 over SHA-256 with an RSA-2048 key
 	ECDHP384 = purpose.ECDHP384 // ECDH over P-384 (NIST SP 800-56A)
+	ROOT     = purpose.ROOT     // a symmetric root key of the root layer: Encrypt, Decrypt and the calls that make a data key
 )
 
 // The purposes of the kit. The kit declares its own and uses no other: a host starts the driver under test with Declaration (the command
@@ -53,9 +54,18 @@ const (
 	PurposeUndeclared = "conformance-undeclared" // the one name that the declaration leaves out
 )
 
+// The root purposes of the kit, which RootDeclaration declares and the cases of the root layer use. They are not in Declaration: a card
+// and a file hold no root, and refuse a declaration that has one.
+const (
+	PurposeRoot       = "conformance-root"        // ROOT, encrypt and decrypt
+	PurposeRootOther  = "conformance-root-other"  // ROOT, encrypt and decrypt: a second key, to show that a blob of another root is refused
+	PurposeRootMinter = "conformance-root-minter" // ROOT, encrypt only: the minter, which cannot decrypt
+	PurposeRootServer = "conformance-root-server" // ROOT, decrypt only: the server, which cannot encrypt
+)
+
 // Declaration is the declaration of the kit's purposes, for the host that starts the driver under test. The slots are those of a card
 // (the spare slots 90 to 94, which the reference map of key/slotplan gives to no purpose, and the PIN release key's own 87, which the card driver gives it);
-// the other drivers ignore them.
+// the other drivers ignore them. It holds no root purpose: a driver that serves the root layer is started with RootDeclaration as well.
 func Declaration() []purpose.Declaration {
 	return []purpose.Declaration{
 		{Name: PurposeES384, Algorithm: ES384, Operations: []purpose.Operation{purpose.Sign}, Slot: "90"},
@@ -64,6 +74,20 @@ func Declaration() []purpose.Declaration {
 		{Name: PurposeAgree, Algorithm: ECDHP384, Operations: []purpose.Operation{purpose.Agree}, Slot: "93"},
 		{Name: PurposeMadeOnly, Algorithm: ES384, Operations: []purpose.Operation{}, Slot: "94"},
 		{Name: PurposeRelease, Algorithm: ES384, Operations: []purpose.Operation{}},
+	}
+}
+
+// RootDeclaration is the declaration of the kit's root purposes, for the host that starts a driver that serves the root layer, in addition
+// to Declaration. The cases that use them run only when the store serves a ROOT purpose, and are skipped for a store that serves none
+// (a card, the files of the software driver). A driver that has KMS keys finds the key of each purpose and never makes it (a root is the
+// deployment's), so the keys of these purposes must exist before the run.
+func RootDeclaration() []purpose.Declaration {
+	both := []purpose.Operation{purpose.Encrypt, purpose.Decrypt}
+	return []purpose.Declaration{
+		{Name: PurposeRoot, Algorithm: ROOT, Operations: both},
+		{Name: PurposeRootOther, Algorithm: ROOT, Operations: both},
+		{Name: PurposeRootMinter, Algorithm: ROOT, Operations: []purpose.Operation{purpose.Encrypt}},
+		{Name: PurposeRootServer, Algorithm: ROOT, Operations: []purpose.Operation{purpose.Decrypt}},
 	}
 }
 
@@ -87,7 +111,10 @@ type Case struct {
 	Purposes []string
 	// Attests says that the case needs a store that attests where its keys live and takes part in the PIN release.
 	Attests bool
-	Run     func(ctx context.Context, c Client) error
+	// Root says that the case needs a store that serves the root layer: the case is skipped when Capabilities lists no purpose of the
+	// algorithm ROOT. A store that serves a ROOT purpose and not the kit's (RootDeclaration) fails the case, as for any purpose.
+	Root bool
+	Run  func(ctx context.Context, c Client) error
 }
 
 // Result is how one case ended.
@@ -153,6 +180,10 @@ func Results(ctx context.Context, c Client, cases []Case) []Result {
 			r.Skipped = "the store does not attest"
 			out = append(out, r)
 			continue
+		case tc.Root && !servesRoot(caps):
+			r.Skipped = "the store serves no ROOT purpose"
+			out = append(out, r)
+			continue
 		}
 		if err := servesTheKitsPurposes(caps, tc.Purposes); err != nil {
 			r.Err = err
@@ -165,7 +196,20 @@ func Results(ctx context.Context, c Client, cases []Case) []Result {
 	return out
 }
 
-// servesTheKitsPurposes is nil when the store declares each of the purposes as the kit's Declaration has it.
+// servesRoot says whether the store declares a purpose of the algorithm ROOT.
+func servesRoot(caps *connect.Response[keyv1alpha1.CapabilitiesResponse]) bool {
+	if caps == nil {
+		return false
+	}
+	for _, p := range caps.Msg.GetPurposes() {
+		if p.GetAlgorithm() == ROOT {
+			return true
+		}
+	}
+	return false
+}
+
+// servesTheKitsPurposes is nil when the store declares each of the purposes as the kit's Declaration (and RootDeclaration) has it.
 func servesTheKitsPurposes(caps *connect.Response[keyv1alpha1.CapabilitiesResponse], names []string) error {
 	if caps == nil || len(names) == 0 {
 		return nil
@@ -175,7 +219,7 @@ func servesTheKitsPurposes(caps *connect.Response[keyv1alpha1.CapabilitiesRespon
 		served[p.GetName()] = p
 	}
 	want := map[string]purpose.Declaration{}
-	for _, d := range Declaration() {
+	for _, d := range append(Declaration(), RootDeclaration()...) {
 		want[d.Name] = d
 	}
 	for _, n := range names {
@@ -185,9 +229,12 @@ func servesTheKitsPurposes(caps *connect.Response[keyv1alpha1.CapabilitiesRespon
 			ops = append(ops, string(op))
 		}
 		switch {
+		case got == nil && w.Algorithm == ROOT:
+			return fmt.Errorf("the store does not serve the purpose %s of the kit's declaration of root purposes: start the driver with it (key-conformance --print-declaration --root)", n)
 		case got == nil:
 			return fmt.Errorf("the store does not serve the purpose %s of the kit's declaration: start the driver with it (key-conformance --print-declaration)", n)
-		case got.GetAlgorithm() != w.Algorithm || !slices.Equal(got.GetOperations(), ops):
+		// The operations are a set: a driver may list them in any order (purpose.New sorts them).
+		case got.GetAlgorithm() != w.Algorithm || !slices.Equal(slices.Sorted(slices.Values(got.GetOperations())), slices.Sorted(slices.Values(ops))):
 			return fmt.Errorf("the store serves the purpose %s with another algorithm or operations than the kit's declaration", n)
 		}
 	}
@@ -214,6 +261,13 @@ func Suite() []Case {
 		{Name: "the key_id of a signature is the key_id of the public key", Algorithm: ES384, Purposes: []string{PurposeES384, PurposeMadeOnly}, Run: caseKeyID},
 		{Name: "the algorithm of another purpose is refused", Algorithm: ES256, Purposes: []string{PurposeES256}, Run: caseOtherAlgorithm},
 		{Name: "an operation the host did not allow is refused", Algorithm: ES384, Purposes: []string{PurposeES384, PurposeMadeOnly}, Run: caseOperations},
+		{Name: "a root encrypts and decrypts under a context", Root: true, Purposes: []string{PurposeRoot}, Run: caseRootRoundTrip},
+		{Name: "a root refuses a blob under another context, another root or a changed blob", Root: true, Purposes: []string{PurposeRoot, PurposeRootOther}, Run: caseRootWrongContext},
+		{Name: "a root takes key material of 1 to 4096 octets", Root: true, Purposes: []string{PurposeRoot}, Run: caseRootPlaintextLimit},
+		{Name: "a root's data key and its blob are the same key", Root: true, Purposes: []string{PurposeRoot}, Run: caseRootDataKey},
+		{Name: "a root's key pair has the private key in a blob that opens to PKCS#8 for its public key", Root: true, Purposes: []string{PurposeRoot}, Run: caseRootKeyPair},
+		{Name: "a root refuses a context with an empty field", Root: true, Purposes: []string{PurposeRoot}, Run: caseRootEmptyContext},
+		{Name: "a root refuses an operation the host did not allow, and a purpose that is not a root", Root: true, Purposes: []string{PurposeRoot, PurposeRootMinter, PurposeRootServer}, Run: caseRootOperations},
 	}
 }
 
@@ -230,7 +284,7 @@ func caseCapabilities(ctx context.Context, c Client) error {
 		return errors.New("the store lists no algorithm")
 	}
 	for _, a := range algs {
-		if !slices.Contains([]string{ES384, ES256, RS256, ECDHP384}, a) {
+		if !slices.Contains([]string{ES384, ES256, RS256, ECDHP384, ROOT}, a) {
 			return fmt.Errorf("the store lists %q, which is not an algorithm of the contract", a)
 		}
 	}

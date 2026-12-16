@@ -7,7 +7,8 @@
 //	    "wrapping": kms, "identity-header": kms, "client-assertion": software,
 //	})
 //
-// A call that names a purpose (Ensure, Sign, PublicKey, Ecdh, Attest) goes to the client of that purpose; a purpose with no client is
+// A call that names a purpose (Ensure, Sign, PublicKey, Ecdh, Encrypt, Decrypt, GenerateDataKey,
+// GenerateDataKeyPairWithoutPlaintext, Attest) goes to the client of that purpose; a purpose with no client is
 // invalid_argument, the error a driver gives for a purpose it does not serve. Capabilities asks every distinct client once and answers
 // with the purposes each serves of those routed to it, so a block that checks its declaration against Capabilities (seal.New) sees exactly
 // what it may call. The calls that name no purpose (VerifyAttestation and the PIN release) belong to one card driver and are not routed:
@@ -139,6 +140,42 @@ func (c *Client) Ecdh(ctx context.Context, req *connect.Request[keyv1alpha1.Ecdh
 		return nil, err
 	}
 	return k.Ecdh(ctx, req)
+}
+
+// Encrypt goes to the client of the purpose.
+func (c *Client) Encrypt(ctx context.Context, req *connect.Request[keyv1alpha1.EncryptRequest]) (*connect.Response[keyv1alpha1.EncryptResponse], error) {
+	k, err := c.to(req.Msg.GetPurpose())
+	if err != nil {
+		return nil, err
+	}
+	return k.Encrypt(ctx, req)
+}
+
+// Decrypt goes to the client of the purpose.
+func (c *Client) Decrypt(ctx context.Context, req *connect.Request[keyv1alpha1.DecryptRequest]) (*connect.Response[keyv1alpha1.DecryptResponse], error) {
+	k, err := c.to(req.Msg.GetPurpose())
+	if err != nil {
+		return nil, err
+	}
+	return k.Decrypt(ctx, req)
+}
+
+// GenerateDataKey goes to the client of the purpose.
+func (c *Client) GenerateDataKey(ctx context.Context, req *connect.Request[keyv1alpha1.GenerateDataKeyRequest]) (*connect.Response[keyv1alpha1.GenerateDataKeyResponse], error) {
+	k, err := c.to(req.Msg.GetPurpose())
+	if err != nil {
+		return nil, err
+	}
+	return k.GenerateDataKey(ctx, req)
+}
+
+// GenerateDataKeyPairWithoutPlaintext goes to the client of the purpose.
+func (c *Client) GenerateDataKeyPairWithoutPlaintext(ctx context.Context, req *connect.Request[keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[keyv1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error) {
+	k, err := c.to(req.Msg.GetPurpose())
+	if err != nil {
+		return nil, err
+	}
+	return k.GenerateDataKeyPairWithoutPlaintext(ctx, req)
 }
 
 // Attest goes to the client of the purpose.

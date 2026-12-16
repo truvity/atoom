@@ -505,7 +505,7 @@ func TestConformancePassesAgainstItself(t *testing.T) {
 	if err := conformance.Run(context.Background(), r.client, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if !strings.Contains(out.String(), "15 cases, 14 ok, 0 failed, 1 skipped") || !strings.Contains(out.String(), "skip the PIN release key") {
+	if !strings.Contains(out.String(), "22 cases, 14 ok, 0 failed, 8 skipped") || !strings.Contains(out.String(), "skip the PIN release key") || !strings.Contains(out.String(), "the store serves no ROOT purpose") {
 		t.Fatalf("report: %s", out.String())
 	}
 }
@@ -608,6 +608,41 @@ func TestThePINReleaseCallsAreRefusedByReason(t *testing.T) {
 	wantRefused(t, err, connect.CodeFailedPrecondition, "no_pin")
 	_, err = r.client.FinishPinRelease(ctx, connect.NewRequest(&keyv1alpha1.FinishPinReleaseRequest{}))
 	wantRefused(t, err, connect.CodeFailedPrecondition, "unlocked")
+}
+
+// A software store holds no root key: the four calls of the root layer are unimplemented, and a host that declares a ROOT purpose is told
+// at the start, before the state directory is made.
+func TestTheRootLayerIsNotServed(t *testing.T) {
+	r := start(t)
+	ctx := context.Background()
+	_, err := r.client.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: "token-signing"}))
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Errorf("Encrypt: %v", err)
+	}
+	_, err = r.client.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: "token-signing"}))
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Errorf("Decrypt: %v", err)
+	}
+	_, err = r.client.GenerateDataKey(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyRequest{Purpose: "token-signing"}))
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Errorf("GenerateDataKey: %v", err)
+	}
+	_, err = r.client.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{Purpose: "token-signing"}))
+	if connect.CodeOf(err) != connect.CodeUnimplemented {
+		t.Errorf("GenerateDataKeyPairWithoutPlaintext: %v", err)
+	}
+	decls := []purpose.Declaration{{Name: "root", Algorithm: purpose.ROOT, Operations: []purpose.Operation{purpose.Encrypt, purpose.Decrypt}}}
+	state := filepath.Join(shortDir(t), "state")
+	var pe *purpose.Error
+	if _, err := software.New(software.Options{StateDir: state, Purposes: decls}); !errors.As(err, &pe) || !strings.Contains(err.Error(), "purposes[0].algorithm: this driver holds no root key") {
+		t.Errorf("New with a ROOT purpose: %v", err)
+	}
+	if _, err := os.Lstat(state); err == nil {
+		t.Error("the state directory was made for a declaration that was refused")
+	}
+	if err := software.Check(state, decls); !errors.As(err, &pe) {
+		t.Errorf("Check with a ROOT purpose: %v", err)
+	}
 }
 
 // The key_id names the key that signed: the hex SHA-256 of its public key (the whole id for a key in a file), the same in Sign and in

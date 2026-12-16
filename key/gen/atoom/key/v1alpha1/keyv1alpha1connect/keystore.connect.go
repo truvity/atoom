@@ -1,4 +1,5 @@
-// The key port of atoom: the key-store service that every key driver (software, yubikeypiv, awskms) serves. A key never leaves the store.
+// The key port of atoom: the key-store service that every key driver (software, yubikeypiv, awskms) serves. A key never leaves the store;
+// for a root key (the root layer below) the rule reads: a root never leaves its store.
 //
 // A purpose is a name that the host of the driver declares, with its algorithm and the operations it allows; the port takes any purpose
 // the host declared and refuses every other one (reason "purpose"). The contract holds no list of purposes.
@@ -50,6 +51,16 @@ const (
 	KeyStoreServicePublicKeyProcedure = "/atoom.key.v1alpha1.KeyStoreService/PublicKey"
 	// KeyStoreServiceEcdhProcedure is the fully-qualified name of the KeyStoreService's Ecdh RPC.
 	KeyStoreServiceEcdhProcedure = "/atoom.key.v1alpha1.KeyStoreService/Ecdh"
+	// KeyStoreServiceEncryptProcedure is the fully-qualified name of the KeyStoreService's Encrypt RPC.
+	KeyStoreServiceEncryptProcedure = "/atoom.key.v1alpha1.KeyStoreService/Encrypt"
+	// KeyStoreServiceDecryptProcedure is the fully-qualified name of the KeyStoreService's Decrypt RPC.
+	KeyStoreServiceDecryptProcedure = "/atoom.key.v1alpha1.KeyStoreService/Decrypt"
+	// KeyStoreServiceGenerateDataKeyProcedure is the fully-qualified name of the KeyStoreService's
+	// GenerateDataKey RPC.
+	KeyStoreServiceGenerateDataKeyProcedure = "/atoom.key.v1alpha1.KeyStoreService/GenerateDataKey"
+	// KeyStoreServiceGenerateDataKeyPairWithoutPlaintextProcedure is the fully-qualified name of the
+	// KeyStoreService's GenerateDataKeyPairWithoutPlaintext RPC.
+	KeyStoreServiceGenerateDataKeyPairWithoutPlaintextProcedure = "/atoom.key.v1alpha1.KeyStoreService/GenerateDataKeyPairWithoutPlaintext"
 	// KeyStoreServiceAttestProcedure is the fully-qualified name of the KeyStoreService's Attest RPC.
 	KeyStoreServiceAttestProcedure = "/atoom.key.v1alpha1.KeyStoreService/Attest"
 	// KeyStoreServiceVerifyAttestationProcedure is the fully-qualified name of the KeyStoreService's
@@ -72,6 +83,17 @@ type KeyStoreServiceClient interface {
 	Sign(context.Context, *connect.Request[v1alpha1.SignRequest]) (*connect.Response[v1alpha1.SignResponse], error)
 	PublicKey(context.Context, *connect.Request[v1alpha1.PublicKeyRequest]) (*connect.Response[v1alpha1.PublicKeyResponse], error)
 	Ecdh(context.Context, *connect.Request[v1alpha1.EcdhRequest]) (*connect.Response[v1alpha1.EcdhResponse], error)
+	// The root layer: a purpose of the algorithm "ROOT" is a symmetric root key that encrypts and decrypts small values under an
+	// encryption context, as a key service does. A working key (a data key, an HMAC key, a signing pair) is made by a call below or in the
+	// caller's process, is stored only as a blob under the root, and is opened into the caller's memory; the root never leaves the store.
+	// A call whose operation the host did not allow for the purpose is refused as Sign and Ecdh are: reason "purpose" when the purpose is
+	// declared without the operation, reason "algorithm" (failed_precondition) when the purpose is not a ROOT purpose. A driver that has no
+	// root (a card, the files of the software driver) answers these four calls "unimplemented". A driver that serves a ROOT purpose serves
+	// all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it declares for a purpose.
+	Encrypt(context.Context, *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error)
+	Decrypt(context.Context, *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error)
+	GenerateDataKey(context.Context, *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error)
+	GenerateDataKeyPairWithoutPlaintext(context.Context, *connect.Request[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error)
 	// The PIN release between boards (sluis ADR 0006, "Touch and PIN"). The PIN never leaves the card driver: the driver seals the
 	// PIN it holds, and opens a released one with a one-time key of its own and gives it to its card. The caller makes the
 	// checks and the store writes; the card driver verifies the signed KeyPlan and the peer's signature itself before it
@@ -125,6 +147,30 @@ func NewKeyStoreServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(keyStoreServiceMethods.ByName("Ecdh")),
 			connect.WithClientOptions(opts...),
 		),
+		encrypt: connect.NewClient[v1alpha1.EncryptRequest, v1alpha1.EncryptResponse](
+			httpClient,
+			baseURL+KeyStoreServiceEncryptProcedure,
+			connect.WithSchema(keyStoreServiceMethods.ByName("Encrypt")),
+			connect.WithClientOptions(opts...),
+		),
+		decrypt: connect.NewClient[v1alpha1.DecryptRequest, v1alpha1.DecryptResponse](
+			httpClient,
+			baseURL+KeyStoreServiceDecryptProcedure,
+			connect.WithSchema(keyStoreServiceMethods.ByName("Decrypt")),
+			connect.WithClientOptions(opts...),
+		),
+		generateDataKey: connect.NewClient[v1alpha1.GenerateDataKeyRequest, v1alpha1.GenerateDataKeyResponse](
+			httpClient,
+			baseURL+KeyStoreServiceGenerateDataKeyProcedure,
+			connect.WithSchema(keyStoreServiceMethods.ByName("GenerateDataKey")),
+			connect.WithClientOptions(opts...),
+		),
+		generateDataKeyPairWithoutPlaintext: connect.NewClient[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest, v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse](
+			httpClient,
+			baseURL+KeyStoreServiceGenerateDataKeyPairWithoutPlaintextProcedure,
+			connect.WithSchema(keyStoreServiceMethods.ByName("GenerateDataKeyPairWithoutPlaintext")),
+			connect.WithClientOptions(opts...),
+		),
 		attest: connect.NewClient[v1alpha1.AttestRequest, v1alpha1.AttestResponse](
 			httpClient,
 			baseURL+KeyStoreServiceAttestProcedure,
@@ -160,16 +206,20 @@ func NewKeyStoreServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 
 // keyStoreServiceClient implements KeyStoreServiceClient.
 type keyStoreServiceClient struct {
-	capabilities      *connect.Client[v1alpha1.CapabilitiesRequest, v1alpha1.CapabilitiesResponse]
-	ensure            *connect.Client[v1alpha1.EnsureRequest, v1alpha1.EnsureResponse]
-	sign              *connect.Client[v1alpha1.SignRequest, v1alpha1.SignResponse]
-	publicKey         *connect.Client[v1alpha1.PublicKeyRequest, v1alpha1.PublicKeyResponse]
-	ecdh              *connect.Client[v1alpha1.EcdhRequest, v1alpha1.EcdhResponse]
-	attest            *connect.Client[v1alpha1.AttestRequest, v1alpha1.AttestResponse]
-	verifyAttestation *connect.Client[v1alpha1.VerifyAttestationRequest, v1alpha1.VerifyAttestationResponse]
-	beginPinRelease   *connect.Client[v1alpha1.BeginPinReleaseRequest, v1alpha1.BeginPinReleaseResponse]
-	sealPin           *connect.Client[v1alpha1.SealPinRequest, v1alpha1.SealPinResponse]
-	finishPinRelease  *connect.Client[v1alpha1.FinishPinReleaseRequest, v1alpha1.FinishPinReleaseResponse]
+	capabilities                        *connect.Client[v1alpha1.CapabilitiesRequest, v1alpha1.CapabilitiesResponse]
+	ensure                              *connect.Client[v1alpha1.EnsureRequest, v1alpha1.EnsureResponse]
+	sign                                *connect.Client[v1alpha1.SignRequest, v1alpha1.SignResponse]
+	publicKey                           *connect.Client[v1alpha1.PublicKeyRequest, v1alpha1.PublicKeyResponse]
+	ecdh                                *connect.Client[v1alpha1.EcdhRequest, v1alpha1.EcdhResponse]
+	encrypt                             *connect.Client[v1alpha1.EncryptRequest, v1alpha1.EncryptResponse]
+	decrypt                             *connect.Client[v1alpha1.DecryptRequest, v1alpha1.DecryptResponse]
+	generateDataKey                     *connect.Client[v1alpha1.GenerateDataKeyRequest, v1alpha1.GenerateDataKeyResponse]
+	generateDataKeyPairWithoutPlaintext *connect.Client[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest, v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse]
+	attest                              *connect.Client[v1alpha1.AttestRequest, v1alpha1.AttestResponse]
+	verifyAttestation                   *connect.Client[v1alpha1.VerifyAttestationRequest, v1alpha1.VerifyAttestationResponse]
+	beginPinRelease                     *connect.Client[v1alpha1.BeginPinReleaseRequest, v1alpha1.BeginPinReleaseResponse]
+	sealPin                             *connect.Client[v1alpha1.SealPinRequest, v1alpha1.SealPinResponse]
+	finishPinRelease                    *connect.Client[v1alpha1.FinishPinReleaseRequest, v1alpha1.FinishPinReleaseResponse]
 }
 
 // Capabilities calls atoom.key.v1alpha1.KeyStoreService.Capabilities.
@@ -195,6 +245,27 @@ func (c *keyStoreServiceClient) PublicKey(ctx context.Context, req *connect.Requ
 // Ecdh calls atoom.key.v1alpha1.KeyStoreService.Ecdh.
 func (c *keyStoreServiceClient) Ecdh(ctx context.Context, req *connect.Request[v1alpha1.EcdhRequest]) (*connect.Response[v1alpha1.EcdhResponse], error) {
 	return c.ecdh.CallUnary(ctx, req)
+}
+
+// Encrypt calls atoom.key.v1alpha1.KeyStoreService.Encrypt.
+func (c *keyStoreServiceClient) Encrypt(ctx context.Context, req *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error) {
+	return c.encrypt.CallUnary(ctx, req)
+}
+
+// Decrypt calls atoom.key.v1alpha1.KeyStoreService.Decrypt.
+func (c *keyStoreServiceClient) Decrypt(ctx context.Context, req *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error) {
+	return c.decrypt.CallUnary(ctx, req)
+}
+
+// GenerateDataKey calls atoom.key.v1alpha1.KeyStoreService.GenerateDataKey.
+func (c *keyStoreServiceClient) GenerateDataKey(ctx context.Context, req *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error) {
+	return c.generateDataKey.CallUnary(ctx, req)
+}
+
+// GenerateDataKeyPairWithoutPlaintext calls
+// atoom.key.v1alpha1.KeyStoreService.GenerateDataKeyPairWithoutPlaintext.
+func (c *keyStoreServiceClient) GenerateDataKeyPairWithoutPlaintext(ctx context.Context, req *connect.Request[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error) {
+	return c.generateDataKeyPairWithoutPlaintext.CallUnary(ctx, req)
 }
 
 // Attest calls atoom.key.v1alpha1.KeyStoreService.Attest.
@@ -229,6 +300,17 @@ type KeyStoreServiceHandler interface {
 	Sign(context.Context, *connect.Request[v1alpha1.SignRequest]) (*connect.Response[v1alpha1.SignResponse], error)
 	PublicKey(context.Context, *connect.Request[v1alpha1.PublicKeyRequest]) (*connect.Response[v1alpha1.PublicKeyResponse], error)
 	Ecdh(context.Context, *connect.Request[v1alpha1.EcdhRequest]) (*connect.Response[v1alpha1.EcdhResponse], error)
+	// The root layer: a purpose of the algorithm "ROOT" is a symmetric root key that encrypts and decrypts small values under an
+	// encryption context, as a key service does. A working key (a data key, an HMAC key, a signing pair) is made by a call below or in the
+	// caller's process, is stored only as a blob under the root, and is opened into the caller's memory; the root never leaves the store.
+	// A call whose operation the host did not allow for the purpose is refused as Sign and Ecdh are: reason "purpose" when the purpose is
+	// declared without the operation, reason "algorithm" (failed_precondition) when the purpose is not a ROOT purpose. A driver that has no
+	// root (a card, the files of the software driver) answers these four calls "unimplemented". A driver that serves a ROOT purpose serves
+	// all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it declares for a purpose.
+	Encrypt(context.Context, *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error)
+	Decrypt(context.Context, *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error)
+	GenerateDataKey(context.Context, *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error)
+	GenerateDataKeyPairWithoutPlaintext(context.Context, *connect.Request[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error)
 	// The PIN release between boards (sluis ADR 0006, "Touch and PIN"). The PIN never leaves the card driver: the driver seals the
 	// PIN it holds, and opens a released one with a one-time key of its own and gives it to its card. The caller makes the
 	// checks and the store writes; the card driver verifies the signed KeyPlan and the peer's signature itself before it
@@ -278,6 +360,30 @@ func NewKeyStoreServiceHandler(svc KeyStoreServiceHandler, opts ...connect.Handl
 		connect.WithSchema(keyStoreServiceMethods.ByName("Ecdh")),
 		connect.WithHandlerOptions(opts...),
 	)
+	keyStoreServiceEncryptHandler := connect.NewUnaryHandler(
+		KeyStoreServiceEncryptProcedure,
+		svc.Encrypt,
+		connect.WithSchema(keyStoreServiceMethods.ByName("Encrypt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	keyStoreServiceDecryptHandler := connect.NewUnaryHandler(
+		KeyStoreServiceDecryptProcedure,
+		svc.Decrypt,
+		connect.WithSchema(keyStoreServiceMethods.ByName("Decrypt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	keyStoreServiceGenerateDataKeyHandler := connect.NewUnaryHandler(
+		KeyStoreServiceGenerateDataKeyProcedure,
+		svc.GenerateDataKey,
+		connect.WithSchema(keyStoreServiceMethods.ByName("GenerateDataKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	keyStoreServiceGenerateDataKeyPairWithoutPlaintextHandler := connect.NewUnaryHandler(
+		KeyStoreServiceGenerateDataKeyPairWithoutPlaintextProcedure,
+		svc.GenerateDataKeyPairWithoutPlaintext,
+		connect.WithSchema(keyStoreServiceMethods.ByName("GenerateDataKeyPairWithoutPlaintext")),
+		connect.WithHandlerOptions(opts...),
+	)
 	keyStoreServiceAttestHandler := connect.NewUnaryHandler(
 		KeyStoreServiceAttestProcedure,
 		svc.Attest,
@@ -320,6 +426,14 @@ func NewKeyStoreServiceHandler(svc KeyStoreServiceHandler, opts ...connect.Handl
 			keyStoreServicePublicKeyHandler.ServeHTTP(w, r)
 		case KeyStoreServiceEcdhProcedure:
 			keyStoreServiceEcdhHandler.ServeHTTP(w, r)
+		case KeyStoreServiceEncryptProcedure:
+			keyStoreServiceEncryptHandler.ServeHTTP(w, r)
+		case KeyStoreServiceDecryptProcedure:
+			keyStoreServiceDecryptHandler.ServeHTTP(w, r)
+		case KeyStoreServiceGenerateDataKeyProcedure:
+			keyStoreServiceGenerateDataKeyHandler.ServeHTTP(w, r)
+		case KeyStoreServiceGenerateDataKeyPairWithoutPlaintextProcedure:
+			keyStoreServiceGenerateDataKeyPairWithoutPlaintextHandler.ServeHTTP(w, r)
 		case KeyStoreServiceAttestProcedure:
 			keyStoreServiceAttestHandler.ServeHTTP(w, r)
 		case KeyStoreServiceVerifyAttestationProcedure:
@@ -357,6 +471,22 @@ func (UnimplementedKeyStoreServiceHandler) PublicKey(context.Context, *connect.R
 
 func (UnimplementedKeyStoreServiceHandler) Ecdh(context.Context, *connect.Request[v1alpha1.EcdhRequest]) (*connect.Response[v1alpha1.EcdhResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.KeyStoreService.Ecdh is not implemented"))
+}
+
+func (UnimplementedKeyStoreServiceHandler) Encrypt(context.Context, *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.KeyStoreService.Encrypt is not implemented"))
+}
+
+func (UnimplementedKeyStoreServiceHandler) Decrypt(context.Context, *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.KeyStoreService.Decrypt is not implemented"))
+}
+
+func (UnimplementedKeyStoreServiceHandler) GenerateDataKey(context.Context, *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.KeyStoreService.GenerateDataKey is not implemented"))
+}
+
+func (UnimplementedKeyStoreServiceHandler) GenerateDataKeyPairWithoutPlaintext(context.Context, *connect.Request[v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.key.v1alpha1.KeyStoreService.GenerateDataKeyPairWithoutPlaintext is not implemented"))
 }
 
 func (UnimplementedKeyStoreServiceHandler) Attest(context.Context, *connect.Request[v1alpha1.AttestRequest]) (*connect.Response[v1alpha1.AttestResponse], error) {

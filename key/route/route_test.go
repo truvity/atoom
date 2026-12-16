@@ -89,6 +89,57 @@ func TestEachPurposeGoesToItsDriver(t *testing.T) {
 	}
 }
 
+// The calls of the root layer name a purpose, so each goes to the driver that holds it, and a purpose with no driver is invalid_argument.
+func (d *driver) Encrypt(_ context.Context, req *connect.Request[keyv1alpha1.EncryptRequest]) (*connect.Response[keyv1alpha1.EncryptResponse], error) {
+	return connect.NewResponse(&keyv1alpha1.EncryptResponse{KeyId: d.name + "/" + req.Msg.GetPurpose()}), nil
+}
+
+func (d *driver) Decrypt(_ context.Context, req *connect.Request[keyv1alpha1.DecryptRequest]) (*connect.Response[keyv1alpha1.DecryptResponse], error) {
+	return connect.NewResponse(&keyv1alpha1.DecryptResponse{KeyId: d.name + "/" + req.Msg.GetPurpose()}), nil
+}
+
+func (d *driver) GenerateDataKey(_ context.Context, req *connect.Request[keyv1alpha1.GenerateDataKeyRequest]) (*connect.Response[keyv1alpha1.GenerateDataKeyResponse], error) {
+	return connect.NewResponse(&keyv1alpha1.GenerateDataKeyResponse{KeyId: d.name + "/" + req.Msg.GetPurpose()}), nil
+}
+
+func (d *driver) GenerateDataKeyPairWithoutPlaintext(_ context.Context, req *connect.Request[keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest]) (*connect.Response[keyv1alpha1.GenerateDataKeyPairWithoutPlaintextResponse], error) {
+	return connect.NewResponse(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextResponse{KeyId: d.name + "/" + req.Msg.GetPurpose()}), nil
+}
+
+func TestTheRootCallsGoToTheDriverOfTheirPurpose(t *testing.T) {
+	ctx := context.Background()
+	file := &driver{name: "software"}
+	kms := &driver{name: "aws-kms"}
+	c, err := route.New(map[string]keyv1alpha1connect.KeyStoreServiceClient{"wrapping": file, "root": kms})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{"wrapping": "software", "root": "aws-kms"} {
+		e, err := c.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: p}))
+		if err != nil || e.Msg.GetKeyId() != want+"/"+p {
+			t.Fatalf("Encrypt %s: %v %v", p, e, err)
+		}
+		d, err := c.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: p}))
+		if err != nil || d.Msg.GetKeyId() != want+"/"+p {
+			t.Fatalf("Decrypt %s: %v %v", p, d, err)
+		}
+		g, err := c.GenerateDataKey(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyRequest{Purpose: p}))
+		if err != nil || g.Msg.GetKeyId() != want+"/"+p {
+			t.Fatalf("GenerateDataKey %s: %v %v", p, g, err)
+		}
+		k, err := c.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{Purpose: p}))
+		if err != nil || k.Msg.GetKeyId() != want+"/"+p {
+			t.Fatalf("GenerateDataKeyPairWithoutPlaintext %s: %v %v", p, k, err)
+		}
+	}
+	if _, err := c.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: "none"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("Encrypt of a purpose with no driver: %v", err)
+	}
+	if _, err := c.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: "none"})); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("Decrypt of a purpose with no driver: %v", err)
+	}
+}
+
 func TestOneDriverIsAskedOnceAndNamedAsItIs(t *testing.T) {
 	d := &driver{name: "software", purposes: []string{"a", "b"}, algorithms: []string{"ES256"}, attests: true}
 	c, err := route.New(map[string]keyv1alpha1connect.KeyStoreServiceClient{"a": d, "b": d})

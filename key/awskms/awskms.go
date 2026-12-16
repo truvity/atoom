@@ -1,5 +1,5 @@
-// Package awskms is the AWS KMS key driver of atoom: the key port, atoom.key.v1alpha1, served over asymmetric keys that live in AWS
-// KMS and never leave it. The Go module is github.com/truvity/atoom/key/awskms.
+// Package awskms is the AWS KMS key driver of atoom: the key port, atoom.key.v1alpha1, served over asymmetric keys, and symmetric root
+// keys, that live in AWS KMS and never leave it. The Go module is github.com/truvity/atoom/key/awskms.
 //
 // It is a library and a thin main, like every driver of this repository. The library is the Connect handler and the logic behind
 // it: New takes a KMS client and returns a Service that a program mounts in-process (a Lambda function links it in and calls it on an
@@ -12,10 +12,14 @@
 // key, or makes it when Options.CreateKeys allows, and returns its public key. Sign is Sign with a digest. PublicKey is GetPublicKey.
 // Ecdh is DeriveSharedSecret on a KEY_AGREEMENT key. A key is never replaced, never imported and never exported.
 //
+// The root layer. A purpose declared with the algorithm ROOT is a symmetric KMS key (SYMMETRIC_DEFAULT, ENCRYPT_DECRYPT): a root. Encrypt,
+// Decrypt, GenerateDataKey and GenerateDataKeyPairWithoutPlaintext are the KMS calls of the same names, with the encryption context of
+// the request as the KMS EncryptionContext. The driver never makes a root, whatever Options.CreateKeys says: a root is a custody key
+// that the deployment makes, and a root that is absent is refused as any absent key is.
+//
 // What it does not offer, and says so. KMS cannot attest where a key was born, so Attest and VerifyAttestation answer unimplemented and
 // Capabilities says attests false. There is no PIN, so the three calls of the PIN release answer unimplemented as well, and a purpose
-// named pin-release is only a name here. The contract has no call that makes a data key, so GenerateDataKey is not used (docs/layout.md,
-// "What is not here").
+// named pin-release is only a name here.
 package awskms
 
 import (
@@ -66,6 +70,10 @@ type API interface {
 	GetPublicKey(ctx context.Context, in *kms.GetPublicKeyInput, opts ...func(*kms.Options)) (*kms.GetPublicKeyOutput, error)
 	Sign(ctx context.Context, in *kms.SignInput, opts ...func(*kms.Options)) (*kms.SignOutput, error)
 	DeriveSharedSecret(ctx context.Context, in *kms.DeriveSharedSecretInput, opts ...func(*kms.Options)) (*kms.DeriveSharedSecretOutput, error)
+	Encrypt(ctx context.Context, in *kms.EncryptInput, opts ...func(*kms.Options)) (*kms.EncryptOutput, error)
+	Decrypt(ctx context.Context, in *kms.DecryptInput, opts ...func(*kms.Options)) (*kms.DecryptOutput, error)
+	GenerateDataKey(ctx context.Context, in *kms.GenerateDataKeyInput, opts ...func(*kms.Options)) (*kms.GenerateDataKeyOutput, error)
+	GenerateDataKeyPairWithoutPlaintext(ctx context.Context, in *kms.GenerateDataKeyPairWithoutPlaintextInput, opts ...func(*kms.Options)) (*kms.GenerateDataKeyPairWithoutPlaintextOutput, error)
 	ScheduleKeyDeletion(ctx context.Context, in *kms.ScheduleKeyDeletionInput, opts ...func(*kms.Options)) (*kms.ScheduleKeyDeletionOutput, error)
 }
 
@@ -80,7 +88,8 @@ type Options struct {
 	KMS API
 	// Purposes are the purposes the host declares: the only names the driver finds or makes a key for, each with its algorithm and its
 	// operations (key/purpose). Required. The field Slot of a declaration is read by the card driver only. Each purpose is a KMS key
-	// of the spec and usage of its algorithm; a key of another spec is refused, never replaced.
+	// of the spec and usage of its algorithm (a ROOT purpose: SYMMETRIC_DEFAULT and ENCRYPT_DECRYPT); a key of another spec is refused,
+	// never replaced.
 	Purposes []purpose.Declaration
 	// AliasPrefix is the prefix of the aliases of the purposes' keys: alias/<AliasPrefix>/<purpose>. Empty is DefaultAliasPrefix. One
 	// AWS account and region can hold several installations, each under a prefix of its own.
@@ -92,7 +101,7 @@ type Options struct {
 	KeyIDs map[string]string
 	// CreateKeys lets Ensure make the key of a purpose that has none: CreateKey, CreateAlias and the tags. The default is off, so that a
 	// role that holds only Sign and GetPublicKey is enough and the key policy stays the deployment's. With it off, Ensure of a purpose
-	// whose key is absent answers not_found (absent).
+	// whose key is absent answers not_found (absent). It never makes the key of a ROOT purpose: a root is the deployment's.
 	CreateKeys bool
 	// Caller names the caller of a call for the journal line of a refusal; none when nil. The host knows its callers.
 	Caller func(context.Context) string
@@ -120,6 +129,8 @@ type Service struct {
 	caller   func(context.Context) string
 	logger   *slog.Logger
 
+	// mu guards keys and nothing else. It is never held across a call to KMS (a lookup, a read of a public key, a Sign, a Decrypt): a
+	// slow call of one purpose must not stop a call of another that waits for the lock to read its own key.
 	mu   sync.Mutex
 	keys map[string]*key // by purpose; a key's identifier, public key and time never change
 }
@@ -127,9 +138,9 @@ type Service struct {
 // key is a KMS key that the driver has found or made, as it was read once.
 type key struct {
 	id        string // the ARN, so that no alias is looked up again
-	keyID     string // the key_id of the port: the ARN and the fingerprint of the public key (key/keyid)
+	keyID     string // the key_id of the port: the ARN and the fingerprint of the public key (key/keyid); the ARN alone for a root, which has none
 	algorithm string
-	spki      []byte
+	spki      []byte // none for a root
 	createdAt time.Time
 }
 

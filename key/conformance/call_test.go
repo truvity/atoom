@@ -39,6 +39,16 @@ func TestTheClientOfTheKitCarriesTheDeadlineAndTheCorrelationID(t *testing.T) {
 				return err
 			},
 			func() error { _, err := c.Ecdh(ctx, connect.NewRequest(&keyv1alpha1.EcdhRequest{})); return err },
+			func() error { _, err := c.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{})); return err },
+			func() error { _, err := c.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{})); return err },
+			func() error {
+				_, err := c.GenerateDataKey(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyRequest{}))
+				return err
+			},
+			func() error {
+				_, err := c.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{}))
+				return err
+			},
 		} {
 			_ = one()
 			rec.AssertCarried(t, "key-"+name, 5*time.Second)

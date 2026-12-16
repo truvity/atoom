@@ -16,6 +16,7 @@ package software
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -65,6 +66,9 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRoot(set); err != nil {
+		return nil, err
+	}
 	st, err := keystore.Open(opts.StateDir, set, opts.Logger)
 	if err != nil {
 		return nil, err
@@ -101,8 +105,27 @@ func Check(dir string, purposes []purpose.Declaration) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseRoot(set); err != nil {
+		return err
+	}
 	if _, problems := keystore.Check(dir, set, nil); len(problems) > 0 {
 		return &Problems{Problems: problems}
+	}
+	return nil
+}
+
+// refuseRoot refuses a ROOT purpose. The root layer of the key port (Encrypt, Decrypt and the calls that make a data key) is a key
+// service's, and the keys of this driver are files of signing and agreement keys. The four calls answer unimplemented, and a host that
+// declares a root purpose is told at the start and not at its first call.
+func refuseRoot(set *purpose.Set) error {
+	var problems []string
+	for i, d := range set.List() {
+		if d.Algorithm == purpose.ROOT {
+			problems = append(problems, fmt.Sprintf("purposes[%d].algorithm: this driver holds no root key", i))
+		}
+	}
+	if len(problems) > 0 {
+		return &purpose.Error{Problems: problems}
 	}
 	return nil
 }

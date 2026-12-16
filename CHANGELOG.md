@@ -5,6 +5,20 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **The root layer of the key port, and its KMS driver** ([record 0048](docs/decisions/0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md); additive, no Rust half). `atoom.key.v1alpha1.KeyStoreService` gains `Encrypt`, `Decrypt`, `GenerateDataKey` and `GenerateDataKeyPairWithoutPlaintext`, the message `EncryptionContext` (`domain`, `installation`, `scope`, `purpose`, `generation`: the five fields are the whole key set) and, for a purpose, the algorithm `ROOT` (a symmetric root key; the cipher is the store's) with the operations `encrypt` (the encrypting calls) and `decrypt`, so that a host splits the minter from the server by what it declares. A call whose operation the host did not allow is refused as `Sign` and `Ecdh` are. New refusal reasons: `context` (an empty domain, installation, scope or purpose), `plaintext` (none, or over 4096 octets), `blob` (a blob that does not open under this root and context) and `spec`. `purpose.Declaration` accepts `ROOT` with `encrypt` and `decrypt` and refuses `sign` and `agree` on it and `encrypt` and `decrypt` on the other algorithms. `key/awskms` serves a `ROOT` purpose over a symmetric KMS key (`SYMMETRIC_DEFAULT`, `ENCRYPT_DECRYPT`) found by its alias or identifier, with the context as the KMS `EncryptionContext`; it never makes a root, whatever `CreateKeys` says. `key/route` routes the four calls by purpose. `key/software`, `key/yubikeypiv` and `key/yubikey` serve no root: the four calls are `unimplemented` and a `ROOT` purpose in their declaration is refused at the start. `key/conformance` gains seven cases that run only for a store that serves a `ROOT` purpose (`Case.Root`), `RootDeclaration()` and `key-conformance --print-declaration --root`. See [the root layer](key/docs/key-port.md#the-root-layer).
+
+### Changed
+
+- **`key/awskms`: the driver's lock is no longer held across a call to KMS.** `Service.load` held its mutex through `DescribeKey`, `CreateKey`, `CreateAlias` and `GetPublicKey`, so one slow lookup of a key stopped a `Sign` of every other purpose that needed the lock. The lock now guards the table of read keys only; two calls that read one purpose at once both ask KMS and the one that stores first wins. The fake KMS (`internal/kmsfake`, not exported) gains symmetric keys, the four calls with the encryption context bound for real and key rotation. If two calls make the same purpose's key at once (`CreateKeys` on), each asks `CreateKey`: the alias decides the winner, and the loser schedules its own key for deletion, as two replicas already did.
+
+### Upgrade (breaking)
+
+- **`key/gen` (Go):** the generated `KeyStoreServiceHandler` interface gains `Encrypt`, `Decrypt`, `GenerateDataKey` and `GenerateDataKeyPairWithoutPlaintext`. A key port implemented outside this repository either embeds `keyv1alpha1connect.UnimplementedKeyStoreServiceHandler`, which answers the four calls `unimplemented`, or implements them. The wire is unchanged for the existing calls.
+
 ## v0.18.0 - 2026-12-15
 
 One version for the whole repository: every library is tagged 0.18.0, changed or not.

@@ -35,6 +35,9 @@ const (
 	ES256    = "ES256"     // ECDSA over P-256 with SHA-256 (RFC 7518, section 3.4)
 	RS256    = "RS256"     // RSASSA-PKCS1-v1_5 over SHA-256 with an RSA-2048 key (RFC 7518, section 3.3)
 	ECDHP384 = "ECDH-P384" // ECDH over P-384 (NIST SP 800-56A)
+	// ROOT is a root key of the root layer (record 0048): a symmetric key that encrypts and decrypts under an encryption context, and
+	// never leaves its store. The cipher is the store's. It has no public key.
+	ROOT = "ROOT"
 )
 
 // Operation is what a host allows the callers of a purpose to do with its key. Ensure and PublicKey are allowed for every declared
@@ -43,8 +46,10 @@ type Operation string
 
 // The operations.
 const (
-	Sign  Operation = "sign"  // Sign: an ECDSA or RSA signature over a digest (ES384, ES256, RS256)
-	Agree Operation = "agree" // Ecdh: key agreement with a peer's public key (ECDH-P384)
+	Sign    Operation = "sign"    // Sign: an ECDSA or RSA signature over a digest (ES384, ES256, RS256)
+	Agree   Operation = "agree"   // Ecdh: key agreement with a peer's public key (ECDH-P384)
+	Encrypt Operation = "encrypt" // Encrypt, GenerateDataKey and GenerateDataKeyPairWithoutPlaintext: what a minter may do with a root (ROOT)
+	Decrypt Operation = "decrypt" // Decrypt: what a server may do with a root (ROOT)
 )
 
 // Declaration is one purpose of a host.
@@ -52,9 +57,10 @@ type Declaration struct {
 	// Name is the purpose: 1 to 64 characters, lower-case letters, digits and '-', not beginning or ending with '-'. It becomes a file
 	// name (the software driver) and a part of a KMS alias (awskms), so nothing else is allowed.
 	Name string `json:"name"`
-	// Algorithm is the algorithm of the key: ES384, ES256, RS256 or ECDH-P384. A driver that cannot hold it refuses the declaration.
+	// Algorithm is the algorithm of the key: ES384, ES256, RS256, ECDH-P384 or ROOT. A driver that cannot hold it refuses the declaration.
 	Algorithm string `json:"algorithm"`
-	// Operations are the operations the host allows: sign for ES384, ES256 and RS256, agree for ECDH-P384, or none.
+	// Operations are the operations the host allows: sign for ES384, ES256 and RS256, agree for ECDH-P384, encrypt and decrypt for ROOT,
+	// or none.
 	Operations []Operation `json:"operations"`
 	// Slot is the PIV slot of the purpose on a card, two lower-case hex digits. The card driver requires it (record 0021: no slot is
 	// taken from a reference map), except for pin-release, whose slot is the PIN release's own, 87; the others ignore it.
@@ -154,21 +160,32 @@ func checkAlgorithm(where string, d Declaration) []string {
 		allowed = []Operation{Sign}
 	case ECDHP384:
 		allowed = []Operation{Agree}
+	case ROOT:
+		allowed = []Operation{Encrypt, Decrypt}
 	default:
-		return []string{where + ".algorithm: not ES384, ES256, RS256 or ECDH-P384"}
+		return []string{where + ".algorithm: not ES384, ES256, RS256, ECDH-P384 or ROOT"}
 	}
 	var problems []string
 	seen := map[Operation]bool{}
 	for j, op := range d.Operations {
 		switch {
 		case !slices.Contains(allowed, op):
-			problems = append(problems, fmt.Sprintf("%s.operations[%d]: the algorithm cannot do it (it allows %s)", where, j, allowed[0]))
+			problems = append(problems, fmt.Sprintf("%s.operations[%d]: the algorithm cannot do it (it allows %s)", where, j, joinOps(allowed)))
 		case seen[op]:
 			problems = append(problems, fmt.Sprintf("%s.operations[%d]: listed twice", where, j))
 		}
 		seen[op] = true
 	}
 	return problems
+}
+
+// joinOps writes the operations an algorithm allows, as "sign" or "encrypt and decrypt".
+func joinOps(ops []Operation) string {
+	words := make([]string, len(ops))
+	for i, op := range ops {
+		words[i] = string(op)
+	}
+	return strings.Join(words, " and ")
 }
 
 // checkPolicies holds the card policies to their words: a PIN policy of never, once or always, a touch policy of never or always, or

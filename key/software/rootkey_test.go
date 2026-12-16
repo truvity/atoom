@@ -62,6 +62,11 @@ func TestTheSoftwareDriverMakesNoRootKeyAndThePortHasNoWayOut(t *testing.T) {
 			t.Errorf("operation %s mentions %q", m.Name(), b)
 		}
 		for j := 0; j < m.Output().Fields().Len(); j++ {
+			// The one field of the port that mentions a private key is the blob of the root layer: a private key as ciphertext under a
+			// root, which only a Decrypt of the same root and context opens (record 0048). The root itself never leaves its store.
+			if m.Name() == "GenerateDataKeyPairWithoutPlaintext" && m.Output().Fields().Get(j).Name() == "private_blob" {
+				continue
+			}
 			if b := has(string(m.Output().Fields().Get(j).Name()), "private", "export", "pkcs8", "seed"); b != "" {
 				t.Errorf("%s answers with a field that mentions %q: %s", m.Name(), b, m.Output().Fields().Get(j).Name())
 			}

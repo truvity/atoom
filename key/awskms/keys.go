@@ -20,6 +20,7 @@ const (
 	ES256    = purpose.ES256    // ECDSA over P-256 with SHA-256; KMS ECC_NIST_P256 and ECDSA_SHA_256
 	RS256    = purpose.RS256    // RSASSA-PKCS1-v1_5 over SHA-256 with RSA-2048; KMS RSA_2048 and RSASSA_PKCS1_V1_5_SHA_256
 	ECDHP384 = purpose.ECDHP384 // ECDH over P-384; KMS ECC_NIST_P384 with the key usage KEY_AGREEMENT
+	ROOT     = purpose.ROOT     // a root key; KMS SYMMETRIC_DEFAULT with the key usage ENCRYPT_DECRYPT, which has no public key
 )
 
 // algorithmFor returns the algorithm the host declared for a purpose, and false when it declared none.
@@ -41,6 +42,7 @@ var shapes = map[string]kmsShape{
 	ES256:    {types.KeySpecEccNistP256, types.KeyUsageTypeSignVerify, types.SigningAlgorithmSpecEcdsaSha256, 32},
 	RS256:    {types.KeySpecRsa2048, types.KeyUsageTypeSignVerify, types.SigningAlgorithmSpecRsassaPkcs1V15Sha256, 32},
 	ECDHP384: {types.KeySpecEccNistP384, types.KeyUsageTypeKeyAgreement, "", 0},
+	ROOT:     {types.KeySpecSymmetricDefault, types.KeyUsageTypeEncryptDecrypt, "", 0},
 }
 
 // Sentinel errors of the key operations; the service maps them to refusals.
@@ -58,16 +60,42 @@ type stateError struct{ state types.KeyState }
 func (e *stateError) Error() string { return "awskms: the key is " + string(e.state) }
 func (e *stateError) Unwrap() error { return errState }
 
-// load returns the key of a purpose: from memory when it was read before, else from KMS by its identifier or alias, else (when make is
-// true and the host allows it) made. made reports that this call made the key.
-func (s *Service) load(ctx context.Context, name, algorithm string, create bool) (k *key, made bool, err error) {
+// cached returns the key of a purpose that was read before, or nil when it was not. A key of another algorithm than the one asked for
+// (when one is asked for) is errAlgorithm. The lock is held for the lookup only.
+func (s *Service) cached(name, algorithm string) (*key, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if k, ok := s.keys[name]; ok {
-		if algorithm != "" && k.algorithm != algorithm {
-			return nil, false, errAlgorithm
-		}
-		return k, false, nil
+	k, ok := s.keys[name]
+	switch {
+	case !ok:
+		return nil, nil
+	case algorithm != "" && k.algorithm != algorithm:
+		return nil, errAlgorithm
+	}
+	return k, nil
+}
+
+// keep stores the key that a call read, unless another call stored one first: that one stays, so that every caller serves the same key.
+func (s *Service) keep(name string, k *key) *key {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first, ok := s.keys[name]; ok {
+		return first
+	}
+	s.keys[name] = k
+	return k
+}
+
+// load returns the key of a purpose: from memory when it was read before, else from KMS by its identifier or alias, else (when make is
+// true and the host allows it) made. made reports that this call made the key.
+//
+// The lock is never held across a call to KMS (the lookup, the read of the public key, the making of a key): the memory is checked under
+// the lock, the lock is let go, KMS is asked, and the lock is taken again to store the key. Two calls that read the same purpose at once
+// both ask KMS, and the one that stores first wins: both return that key. If both make the key, the alias is the lock (makeKey): one
+// names its key and the other schedules its own for deletion and reads the winner's.
+func (s *Service) load(ctx context.Context, name, algorithm string, create bool) (k *key, made bool, err error) {
+	if k, err := s.cached(name, algorithm); k != nil || err != nil {
+		return k, false, err
 	}
 	want, _ := s.algorithmFor(name)
 	if algorithm != "" && algorithm != want {
@@ -76,8 +104,9 @@ func (s *Service) load(ctx context.Context, name, algorithm string, create bool)
 	meta, err := s.describe(ctx, s.reference(name))
 	fresh := false // this call went through makeKey: KMS may not show a new key everywhere yet
 	switch {
-	case errors.Is(err, errAbsent) && create && s.create && s.ids[name] == "":
+	case errors.Is(err, errAbsent) && create && s.create && s.ids[name] == "" && want != ROOT:
 		// A purpose that the host names a key for is the deployment's to make: an alias that the driver made would not be the one named.
+		// So is a root, whatever the host allowed: it is a custody key, made by the deployment and never by a driver.
 		meta, made, err = s.makeKey(ctx, name, want)
 		if err != nil {
 			return nil, false, err
@@ -89,26 +118,31 @@ func (s *Service) load(ctx context.Context, name, algorithm string, create bool)
 	if err := checkShape(meta, want); err != nil {
 		return nil, false, err
 	}
-	var pub *kms.GetPublicKeyOutput
-	read := func() (err error) {
-		pub, err = s.api.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: meta.Arn})
-		return err
-	}
-	if fresh {
-		err = retryNotFound(ctx, read)
+	k = &key{id: aws(meta.Arn), algorithm: want}
+	if want == ROOT {
+		// A symmetric key has no public key (GetPublicKey refuses it), so its key_id is its ARN.
+		k.keyID = k.id
 	} else {
-		err = read()
+		var pub *kms.GetPublicKeyOutput
+		read := func() (err error) {
+			pub, err = s.api.GetPublicKey(ctx, &kms.GetPublicKeyInput{KeyId: meta.Arn})
+			return err
+		}
+		if fresh {
+			err = retryNotFound(ctx, read)
+		} else {
+			err = read()
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		k.spki = bytes.Clone(pub.PublicKey)
+		k.keyID = keyid.KMS(k.id, k.spki)
 	}
-	if err != nil {
-		return nil, false, err
-	}
-	k = &key{id: aws(meta.Arn), algorithm: want, spki: bytes.Clone(pub.PublicKey)}
-	k.keyID = keyid.KMS(k.id, k.spki)
 	if meta.CreationDate != nil {
 		k.createdAt = *meta.CreationDate
 	}
-	s.keys[name] = k
-	return k, made, nil
+	return s.keep(name, k), made, nil
 }
 
 // describe reads a KMS key by identifier, ARN or alias. A key that is not there is errAbsent; one that is there and not enabled is a

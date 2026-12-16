@@ -130,7 +130,7 @@ func TestADeclarationThatACardCannotFollowIsRefused(t *testing.T) {
 		"the PIN release key as ES256":    {[]purpose.Declaration{{Name: "pin-release", Algorithm: purpose.ES256}}, "the PIN release key is ES384"},
 		"the PIN release key in a spare":  {[]purpose.Declaration{{Name: "pin-release", Algorithm: purpose.ES384, Slot: "90"}}, "lives in slot 87"},
 		"a name of the reference twice":   {[]purpose.Declaration{{Name: "wrapping", Algorithm: purpose.ECDHP384}, {Name: "wrapping", Algorithm: purpose.ECDHP384}}, "declared twice"},
-		"an algorithm that is not a port": {[]purpose.Declaration{{Name: "mine", Algorithm: "EdDSA", Slot: "90"}}, "not ES384, ES256, RS256 or ECDH-P384"},
+		"an algorithm that is not a port": {[]purpose.Declaration{{Name: "mine", Algorithm: "EdDSA", Slot: "90"}}, "not ES384, ES256, RS256, ECDH-P384 or ROOT"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := SlotPlan(tc.decls)

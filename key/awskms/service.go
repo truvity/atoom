@@ -24,6 +24,12 @@ const (
 	reasonPeer      = "peer_public"
 	reasonAbsent    = "absent"
 	reasonStore     = "store"
+	// The reasons of the root layer: the encryption context is not a context of the port, the plaintext is not one that the port takes,
+	// the blob is not one that opens under the root and the context, the spec of a data key is not one of the port's.
+	reasonContext   = "context"
+	reasonPlaintext = "plaintext"
+	reasonBlob      = "blob"
+	reasonSpec      = "spec"
 )
 
 // refuse logs a refusal, with the method and the reason and no value, and returns it.
@@ -32,15 +38,16 @@ func (s *Service) refuse(ctx context.Context, method string, code connect.Code, 
 	return refusal.New(code, reason, field)
 }
 
-// Capabilities says what the store can do: the four algorithms, the purposes the host declared, and no attestation (KMS cannot say where
-// a key was born).
+// Capabilities says what the store can do: the four algorithms and the root, the purposes the host declared, and no attestation (KMS
+// cannot say where a key was born).
 func (s *Service) Capabilities(context.Context, *connect.Request[keyv1alpha1.CapabilitiesRequest]) (*connect.Response[keyv1alpha1.CapabilitiesResponse], error) {
 	return connect.NewResponse(&keyv1alpha1.CapabilitiesResponse{
-		Store: "aws-kms", Attests: false, Algorithms: []string{ES384, ES256, RS256, ECDHP384}, Purposes: s.purposes.Infos(),
+		Store: "aws-kms", Attests: false, Algorithms: []string{ES384, ES256, RS256, ECDHP384, ROOT}, Purposes: s.purposes.Infos(),
 	}), nil
 }
 
-// Ensure finds the KMS key of a purpose, or makes it when the host allows, and returns its public key.
+// Ensure finds the KMS key of a purpose, or makes it when the host allows, and returns its public key. For a ROOT purpose it only finds
+// the key, whatever the host allowed, and returns no public key (a symmetric key has none): the root is made by the deployment.
 func (s *Service) Ensure(ctx context.Context, req *connect.Request[keyv1alpha1.EnsureRequest]) (*connect.Response[keyv1alpha1.EnsureResponse], error) {
 	name, algorithm := req.Msg.GetPurpose(), req.Msg.GetAlgorithm()
 	want, ok := s.algorithmFor(name)
@@ -75,12 +82,12 @@ func (s *Service) Sign(ctx context.Context, req *connect.Request[keyv1alpha1.Sig
 		return nil, s.refuse(ctx, "Sign", connect.CodeInvalidArgument, reasonPurpose, "purpose")
 	}
 	want := decl.Algorithm
-	// The algorithm must be the purpose's own: ES256 and RS256 sign SHA-256, ES384 SHA-384. The key-agreement purpose signs nothing,
-	// whatever the algorithm asked.
-	if a := req.Msg.GetAlgorithm(); (a != ES384 && a != ES256 && a != RS256) || (want != ECDHP384 && a != want) {
+	// The algorithm must be the purpose's own: ES256 and RS256 sign SHA-256, ES384 SHA-384. The key-agreement purpose and a root sign
+	// nothing, whatever the algorithm asked.
+	if a := req.Msg.GetAlgorithm(); (a != ES384 && a != ES256 && a != RS256) || (want != ECDHP384 && want != ROOT && a != want) {
 		return nil, s.refuse(ctx, "Sign", connect.CodeInvalidArgument, reasonAlgorithm, "algorithm")
 	}
-	if want == ECDHP384 {
+	if want == ECDHP384 || want == ROOT {
 		return nil, s.refuse(ctx, "Sign", connect.CodeFailedPrecondition, reasonAlgorithm, "purpose")
 	}
 	// A purpose declared without the operation is not one this host lets sign.
@@ -111,8 +118,13 @@ func (s *Service) Sign(ctx context.Context, req *connect.Request[keyv1alpha1.Sig
 // KMS key never changes.
 func (s *Service) PublicKey(ctx context.Context, req *connect.Request[keyv1alpha1.PublicKeyRequest]) (*connect.Response[keyv1alpha1.PublicKeyResponse], error) {
 	name := req.Msg.GetPurpose()
-	if _, ok := s.algorithmFor(name); !ok {
+	alg, ok := s.algorithmFor(name)
+	if !ok {
 		return nil, s.refuse(ctx, "PublicKey", connect.CodeInvalidArgument, reasonPurpose, "purpose")
+	}
+	if alg == ROOT {
+		// A root is a symmetric key: it has no public key to return.
+		return nil, s.refuse(ctx, "PublicKey", connect.CodeFailedPrecondition, reasonAlgorithm, "purpose")
 	}
 	k, _, err := s.load(ctx, name, "", false)
 	if err != nil {

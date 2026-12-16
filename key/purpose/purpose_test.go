@@ -44,6 +44,55 @@ func TestAGoodDeclarationIsKept(t *testing.T) {
 	}
 }
 
+// A ROOT purpose allows encrypt and decrypt, one of them or both, or none; the signing and agreement operations are refused on it, and
+// encrypt and decrypt on every other algorithm.
+func TestARootPurposeAllowsEncryptAndDecryptOnly(t *testing.T) {
+	s, err := New([]Declaration{
+		{Name: "minter", Algorithm: ROOT, Operations: []Operation{Encrypt}},
+		{Name: "server", Algorithm: ROOT, Operations: []Operation{Decrypt}},
+		{Name: "both", Algorithm: ROOT, Operations: []Operation{Decrypt, Encrypt}},
+		{Name: "found-only", Algorithm: ROOT},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][2]bool{"minter": {true, false}, "server": {false, true}, "both": {true, true}, "found-only": {false, false}} {
+		d, _ := s.Lookup(name)
+		if d.Allows(Encrypt) != want[0] || d.Allows(Decrypt) != want[1] || d.Allows(Sign) || d.Allows(Agree) {
+			t.Errorf("%s allows %v", name, d.Operations)
+		}
+	}
+	if infos := s.Infos(); infos[0].GetAlgorithm() != "ROOT" || infos[0].GetOperations()[0] != "encrypt" {
+		t.Fatalf("infos: %v", infos)
+	}
+	_, err = New([]Declaration{
+		{Name: "root-signs", Algorithm: ROOT, Operations: []Operation{Sign}},
+		{Name: "root-agrees", Algorithm: ROOT, Operations: []Operation{Agree}},
+		{Name: "root-twice", Algorithm: ROOT, Operations: []Operation{Encrypt, Encrypt}},
+		{Name: "es-encrypts", Algorithm: ES256, Operations: []Operation{Encrypt}},
+		{Name: "es-decrypts", Algorithm: ES384, Operations: []Operation{Decrypt}},
+		{Name: "rs-encrypts", Algorithm: RS256, Operations: []Operation{Encrypt}},
+		{Name: "agree-decrypts", Algorithm: ECDHP384, Operations: []Operation{Decrypt}},
+	})
+	var pe *Error
+	if !errors.As(err, &pe) || len(pe.Problems) != 7 {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{
+		"purposes[0].operations[0]: the algorithm cannot do it (it allows encrypt and decrypt)", "purposes[1].operations[0]: the algorithm cannot do it",
+		"purposes[2].operations[1]: listed twice", "purposes[3].operations[0]: the algorithm cannot do it (it allows sign)",
+		"purposes[4].operations[0]", "purposes[5].operations[0]", "purposes[6].operations[0]: the algorithm cannot do it (it allows agree)",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("no %q in: %s", want, err)
+		}
+	}
+	// The JSON form takes the words.
+	if _, err := Parse(strings.NewReader(`{"purposes":[{"name":"root","algorithm":"ROOT","operations":["encrypt","decrypt"]}]}`)); err != nil {
+		t.Fatalf("the JSON form of a root purpose: %v", err)
+	}
+}
+
 func TestEveryProblemIsCollectedWithoutAValue(t *testing.T) {
 	_, err := New([]Declaration{
 		{Name: "Bad_Name", Algorithm: ES384, Operations: []Operation{Sign}},

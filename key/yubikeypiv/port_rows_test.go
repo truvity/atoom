@@ -57,6 +57,15 @@ func TestNoAnswerOfTheCardDriverHoldsAPrivateKey(t *testing.T) {
 		"BeginPinReleaseResponse.request_signature_der": "a signature",
 		"SealPinResponse.answer_text":                   "the text of an answer, the PIN sealed to a one-time public key",
 		"SealPinResponse.answer_signature_der":          "a signature",
+
+		// The root layer: the card driver refuses a ROOT purpose and answers none of these calls (unimplemented), so no key of
+		// the card is in them. For the drivers that do answer, the blobs are ciphertext under a root that never leaves its store.
+		"EncryptResponse.blob":                                     "ciphertext under a root, never a key in the clear",
+		"DecryptResponse.plaintext":                                "what the caller put in; the root layer is not served by this driver",
+		"GenerateDataKeyResponse.plaintext":                        "a data key made for the caller, not a key of the card; not served by this driver",
+		"GenerateDataKeyResponse.blob":                             "the data key as ciphertext under a root",
+		"GenerateDataKeyPairWithoutPlaintextResponse.spki_der":     "a public key",
+		"GenerateDataKeyPairWithoutPlaintextResponse.private_blob": "the private key as ciphertext under a root, never in the clear",
 	}
 	var got []string
 	svc := keyv1alpha1.File_atoom_key_v1alpha1_keystore_proto.Services().ByName("KeyStoreService")

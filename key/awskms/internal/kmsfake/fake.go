@@ -1,21 +1,31 @@
 // Package kmsfake is a fake of AWS KMS for the tests of the driver: an HTTP handler that speaks the KMS JSON protocol (awsJson1_1,
 // X-Amz-Target TrentService.<Operation>), so that the driver is tested through the real AWS SDK client, its serialisation included, and
-// with real cryptography behind it. It makes keys of the specs the driver uses (ECC_NIST_P384, ECC_NIST_P256, RSA_2048), signs digests,
-// derives ECDH secrets, keeps aliases and tags, and can be told to fail a call.
+// with real cryptography behind it. It makes keys of the specs the driver uses (ECC_NIST_P384, ECC_NIST_P256, RSA_2048 and the symmetric
+// SYMMETRIC_DEFAULT), signs digests, derives ECDH secrets, encrypts and decrypts under an encryption context, makes data keys and data key
+// pairs, keeps aliases and tags, and can be told to fail a call.
 //
-// It is not a KMS emulator. It knows only the seven operations the driver calls, it checks only what the driver can get wrong, and
+// The symmetric calls bind the context for real. A blob is AES-256-GCM that names its key and its key version, with the encryption context
+// (its keys sorted, each key and value with its length) as the associated data, so Decrypt with another context, with a blob of another
+// key or with a changed blob is refused as KMS refuses it: InvalidCiphertextException for a context, a changed blob or a blob that names
+// no key, IncorrectKeyException for a KeyId that is another key than the blob's. Rotate adds a key version, as KMS's automatic rotation
+// does: a blob made under an older version still decrypts, and a new blob is made under the newest.
+//
+// It is not a KMS emulator. It knows only the operations the driver calls, it checks only what the driver can get wrong, and
 // where it is unsure how the real service answers (an error code, a quota) the driver's docs say so (key/awskms/docs/research).
 package kmsfake
 
 import (
 	"context"
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +33,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,7 +74,11 @@ type Key struct {
 	Created      time.Time
 	DeletionDays int // the pending window of a key that was scheduled for deletion
 	priv         crypto.Signer
+	sym          [][]byte // the AES-256 key of each version of a SYMMETRIC_DEFAULT key, the oldest first
 }
+
+// Versions is how many key versions a symmetric key has: 1 when it is made, one more for each Rotate.
+func (k *Key) Versions() int { return len(k.sym) }
 
 // ARN is the ARN of the key.
 func (k *Key) ARN() string { return fmt.Sprintf("arn:aws:kms:%s:%s:key/%s", region, account, k.ID) }
@@ -148,6 +163,23 @@ func (f *Fake) SetState(id, state string) {
 	f.keys[id].State = state
 }
 
+// Rotate adds a version to a symmetric key, as KMS's automatic rotation does: the blobs made before still decrypt, and the next one is made
+// under the new version. It returns the number of versions.
+func (f *Fake) Rotate(id string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k, ok := f.keys[id]
+	if !ok || len(k.sym) == 0 {
+		return 0, errors.New("kmsfake: no symmetric key with that ID")
+	}
+	v := make([]byte, 32)
+	if _, err := rand.Read(v); err != nil {
+		return 0, err
+	}
+	k.sym = append(k.sym, v)
+	return len(k.sym), nil
+}
+
 // AddKey makes a key of a spec and usage under an alias, as a deployment's code would, and returns it.
 func (f *Fake) AddKey(alias, spec, usage string) (*Key, error) {
 	f.mu.Lock()
@@ -228,6 +260,14 @@ func (f *Fake) dispatch(op string, body []byte) (any, error) {
 		return f.sign(body)
 	case "DeriveSharedSecret":
 		return f.deriveSharedSecret(body)
+	case "Encrypt":
+		return f.encrypt(body)
+	case "Decrypt":
+		return f.decrypt(body)
+	case "GenerateDataKey":
+		return f.generateDataKey(body)
+	case "GenerateDataKeyPairWithoutPlaintext":
+		return f.generateDataKeyPair(body)
 	case "ScheduleKeyDeletion":
 		return f.scheduleKeyDeletion(body)
 	}
@@ -255,8 +295,18 @@ func (k *Key) metadata() metadata {
 
 func (f *Fake) newKey(spec, usage string) (*Key, error) {
 	var priv crypto.Signer
+	var sym [][]byte
 	var err error
 	switch spec {
+	case "SYMMETRIC_DEFAULT":
+		if usage != "ENCRYPT_DECRYPT" {
+			return nil, errorf("ValidationException", "a symmetric key is for ENCRYPT_DECRYPT")
+		}
+		v := make([]byte, 32)
+		if _, err := rand.Read(v); err != nil {
+			return nil, err
+		}
+		sym = [][]byte{v}
 	case "ECC_NIST_P384":
 		priv, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	case "ECC_NIST_P256":
@@ -272,11 +322,14 @@ func (f *Fake) newKey(spec, usage string) (*Key, error) {
 	if usage == "KEY_AGREEMENT" && strings.HasPrefix(spec, "RSA") {
 		return nil, errorf("ValidationException", "an RSA key cannot be used for key agreement")
 	}
+	if spec != "SYMMETRIC_DEFAULT" && usage == "ENCRYPT_DECRYPT" {
+		return nil, errorf("ValidationException", "the fake makes ENCRYPT_DECRYPT keys of the spec SYMMETRIC_DEFAULT only")
+	}
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	h := hex.EncodeToString(id)
 	idStr := h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
-	k := &Key{ID: idStr, Spec: spec, Usage: usage, State: "Enabled", Tags: map[string]string{}, Created: f.now().Truncate(time.Millisecond), priv: priv}
+	k := &Key{ID: idStr, Spec: spec, Usage: usage, State: "Enabled", Tags: map[string]string{}, Created: f.now().Truncate(time.Millisecond), priv: priv, sym: sym}
 	f.keys[k.ID] = k
 	return k, nil
 }
@@ -380,6 +433,9 @@ func (f *Fake) getPublicKey(body []byte) (any, error) {
 	}
 	if err := f.usable(k); err != nil {
 		return nil, err
+	}
+	if k.priv == nil {
+		return nil, errorf("UnsupportedOperationException", "a symmetric key has no public key")
 	}
 	der, err := x509.MarshalPKIXPublicKey(k.priv.Public())
 	if err != nil {
@@ -512,4 +568,231 @@ func (f *Fake) scheduleKeyDeletion(body []byte) (any, error) {
 	}
 	k.State, k.DeletionDays = "PendingDeletion", days
 	return map[string]any{"KeyId": k.ARN(), "KeyState": "PendingDeletion", "PendingWindowInDays": days}, nil
+}
+
+// The symmetric calls. A blob is blobMagic, the ID of the key (36 octets), the version of the key (4 octets, big endian), a 12-octet nonce
+// and the AES-256-GCM ciphertext with its tag. The key and its version are in the clear, as the key ID is in a KMS ciphertext, and the
+// encryption context is the associated data, so a blob opens only under the context it was made with.
+const (
+	blobMagic    = "KF1"
+	keyIDLen     = 36
+	blobHeader   = len(blobMagic) + keyIDLen + 4
+	maxPlaintext = 4096 // what KMS Encrypt takes
+)
+
+// canonicalContext is the encryption context as one byte string: the keys sorted, each key and each value with its length in front. Two
+// maps that are equal give the same bytes and two that differ give different bytes.
+func canonicalContext(ctx map[string]string) []byte {
+	keys := make([]string, 0, len(ctx))
+	for k := range ctx {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out []byte
+	for _, k := range keys {
+		for _, s := range []string{k, ctx[k]} {
+			out = binary.BigEndian.AppendUint32(out, uint32(len(s))) //nolint:gosec // a context value of a test fake, far under 4 GiB
+			out = append(out, s...)
+		}
+	}
+	return out
+}
+
+func gcmOf(key []byte) cipher.AEAD {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		panic(err) // a key of 32 octets
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return aead
+}
+
+// seal makes the blob of a plaintext under the newest version of the key.
+func (k *Key) seal(plaintext []byte, ctx map[string]string) ([]byte, error) {
+	version := len(k.sym) - 1
+	aead := gcmOf(k.sym[version])
+	blob := append([]byte(blobMagic+k.ID), 0, 0, 0, 0)
+	binary.BigEndian.PutUint32(blob[len(blob)-4:], uint32(version)) //nolint:gosec // the count of versions of a test fake key
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	blob = append(blob, nonce...)
+	return aead.Seal(blob, nonce, plaintext, canonicalContext(ctx)), nil
+}
+
+// symmetricKey finds the key of a request and holds it to what the symmetric calls need: usable, and a symmetric key made for
+// ENCRYPT_DECRYPT.
+func (f *Fake) symmetricKey(ref string) (*Key, error) {
+	k, err := f.resolve(ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.usable(k); err != nil {
+		return nil, err
+	}
+	if k.Usage != "ENCRYPT_DECRYPT" || len(k.sym) == 0 {
+		return nil, errorf("InvalidKeyUsageException", "the key usage is %s", k.Usage)
+	}
+	return k, nil
+}
+
+func (f *Fake) encrypt(body []byte) (any, error) {
+	var in struct {
+		KeyID             string `json:"KeyId"`
+		Plaintext         []byte
+		EncryptionContext map[string]string
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return nil, errorf("ValidationException", "bad request: %v", err)
+	}
+	k, err := f.symmetricKey(in.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	if len(in.Plaintext) < 1 || len(in.Plaintext) > maxPlaintext {
+		return nil, errorf("ValidationException", "the plaintext is 1 to %d octets", maxPlaintext)
+	}
+	blob, err := k.seal(in.Plaintext, in.EncryptionContext)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"KeyId": k.ARN(), "CiphertextBlob": blob, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}, nil
+}
+
+// open reads a blob under a context. A blob that is not one, that names no key or a version the key lacks, or that does not open under the
+// context is InvalidCiphertextException. A KeyId in the request that is not the key the blob names is IncorrectKeyException, as KMS
+// documents it for Decrypt; a request with no KeyId opens the key that the blob names.
+func (f *Fake) open(blob []byte, keyID string, ctx map[string]string) (*Key, []byte, error) {
+	bad := func() (*Key, []byte, error) {
+		return nil, nil, errorf("InvalidCiphertextException", "the ciphertext is not valid for this key and context")
+	}
+	if len(blob) < blobHeader || string(blob[:len(blobMagic)]) != blobMagic {
+		return bad()
+	}
+	named, ok := f.keys[string(blob[len(blobMagic):len(blobMagic)+keyIDLen])]
+	if !ok || len(named.sym) == 0 {
+		return bad()
+	}
+	if keyID != "" {
+		asked, err := f.resolve(keyID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if asked.ID != named.ID {
+			return nil, nil, errorf("IncorrectKeyException", "the key cannot decrypt the ciphertext")
+		}
+	}
+	if err := f.usable(named); err != nil {
+		return nil, nil, err
+	}
+	version := binary.BigEndian.Uint32(blob[blobHeader-4 : blobHeader])
+	if int64(version) >= int64(len(named.sym)) {
+		return bad()
+	}
+	aead := gcmOf(named.sym[version])
+	rest := blob[blobHeader:]
+	if len(rest) < aead.NonceSize() {
+		return bad()
+	}
+	plaintext, err := aead.Open(nil, rest[:aead.NonceSize()], rest[aead.NonceSize():], canonicalContext(ctx))
+	if err != nil {
+		return bad()
+	}
+	return named, plaintext, nil
+}
+
+func (f *Fake) decrypt(body []byte) (any, error) {
+	var in struct {
+		KeyID             string `json:"KeyId"`
+		CiphertextBlob    []byte
+		EncryptionContext map[string]string
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return nil, errorf("ValidationException", "bad request: %v", err)
+	}
+	k, plaintext, err := f.open(in.CiphertextBlob, in.KeyID, in.EncryptionContext)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"KeyId": k.ARN(), "Plaintext": plaintext, "EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}, nil
+}
+
+func (f *Fake) generateDataKey(body []byte) (any, error) {
+	var in struct {
+		KeyID             string `json:"KeyId"`
+		KeySpec           string
+		NumberOfBytes     int
+		EncryptionContext map[string]string
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return nil, errorf("ValidationException", "bad request: %v", err)
+	}
+	k, err := f.symmetricKey(in.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	n := in.NumberOfBytes
+	switch {
+	case in.KeySpec == "AES_256" && n == 0:
+		n = 32
+	case in.KeySpec == "" && n >= 1 && n <= 1024:
+	default:
+		return nil, errorf("ValidationException", "the fake makes AES_256 data keys, or NumberOfBytes of 1 to 1024")
+	}
+	plaintext := make([]byte, n)
+	if _, err := rand.Read(plaintext); err != nil {
+		return nil, err
+	}
+	blob, err := k.seal(plaintext, in.EncryptionContext)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"KeyId": k.ARN(), "Plaintext": plaintext, "CiphertextBlob": blob}, nil
+}
+
+// generateDataKeyPair makes the key pair of the request and answers the public key (SubjectPublicKeyInfo in DER) and the private key as a
+// blob that Decrypt opens to PKCS#8 DER, as KMS does. The plaintext private key is never answered.
+func (f *Fake) generateDataKeyPair(body []byte) (any, error) {
+	var in struct {
+		KeyID             string `json:"KeyId"`
+		KeyPairSpec       string
+		EncryptionContext map[string]string
+	}
+	if err := json.Unmarshal(body, &in); err != nil {
+		return nil, errorf("ValidationException", "bad request: %v", err)
+	}
+	k, err := f.symmetricKey(in.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	var curve elliptic.Curve
+	switch in.KeyPairSpec {
+	case "ECC_NIST_P256":
+		curve = elliptic.P256()
+	case "ECC_NIST_P384":
+		curve = elliptic.P384()
+	default:
+		return nil, errorf("ValidationException", "the fake makes ECC_NIST_P256 and ECC_NIST_P384 key pairs")
+	}
+	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := x509.MarshalPKIXPublicKey(priv.Public())
+	if err != nil {
+		return nil, err
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, err
+	}
+	blob, err := k.seal(pkcs8, in.EncryptionContext)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"KeyId": k.ARN(), "KeyPairSpec": in.KeyPairSpec, "PublicKey": pub, "PrivateKeyCiphertextBlob": blob}, nil
 }

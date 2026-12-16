@@ -112,6 +112,7 @@ func TestTheCapabilitiesCase(t *testing.T) {
 		"no algorithm":       {&capsOnly{}, "lists no algorithm"},
 		"a foreign one":      {&capsOnly{algorithms: []string{"PS256"}}, "not an algorithm of the contract"},
 		"a good declaration": {&capsOnly{algorithms: []string{conformance.ES384}}, ""},
+		"a root":             {&capsOnly{algorithms: []string{conformance.ES384, conformance.ROOT}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rs := conformance.Results(context.Background(), client(t, tc.d), conformance.Suite()[:1])
@@ -126,8 +127,79 @@ func TestTheCapabilitiesCase(t *testing.T) {
 }
 
 func TestTheSuiteHasItsCases(t *testing.T) {
-	if n := len(conformance.Suite()); n != 15 {
+	if n := len(conformance.Suite()); n != 22 {
 		t.Fatalf("%d cases", n)
+	}
+}
+
+// The root purposes of the kit are a good declaration of their own, apart from the kit's: a card and a file hold no root, so the kit's
+// declaration for them has none, and the root cases name only root purposes.
+func TestTheKitsRootDeclarationIsItsOwn(t *testing.T) {
+	set, err := purpose.New(conformance.RootDeclaration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := purpose.New(append(conformance.Declaration(), conformance.RootDeclaration()...))
+	if err != nil {
+		t.Fatalf("the two declarations together: %v", err)
+	}
+	for _, d := range set.List() {
+		if d.Algorithm != conformance.ROOT {
+			t.Errorf("%s is not a root", d.Name)
+		}
+		if _, old := purpose.MustNew(purpose.Reference()).Lookup(d.Name); old {
+			t.Errorf("%s is a name of the reference list", d.Name)
+		}
+	}
+	for _, d := range conformance.Declaration() {
+		if d.Algorithm == conformance.ROOT {
+			t.Errorf("the kit's declaration for a card and a file holds the root purpose %s", d.Name)
+		}
+	}
+	for _, c := range conformance.Suite() {
+		for _, name := range c.Purposes {
+			if _, ok := both.Lookup(name); !ok {
+				t.Errorf("%s: the case names %s, which no declaration of the kit has", c.Name, name)
+			}
+			if _, ok := set.Lookup(name); c.Root && !ok {
+				t.Errorf("%s: a root case names %s, which is no root purpose of the kit", c.Name, name)
+			}
+		}
+	}
+}
+
+// A store that serves no ROOT purpose skips every case of the root layer and still passes the run; a store that serves a ROOT purpose and
+// not the kit's fails them, and says to start the driver with the root declaration.
+func TestTheRootCasesRunOnlyForAStoreThatServesARoot(t *testing.T) {
+	var roots []string
+	var cases []conformance.Case
+	for _, c := range conformance.Suite() {
+		if c.Root {
+			roots = append(roots, c.Name)
+			cases = append(cases, c)
+		}
+	}
+	if len(roots) != 7 {
+		t.Fatalf("%d root cases", len(roots))
+	}
+	cases = append(cases, conformance.Case{Name: "plain", Run: ran("")})
+	var out bytes.Buffer
+	card := &capsOnly{algorithms: []string{conformance.ES384, conformance.ES256}}
+	if err := conformance.RunCases(context.Background(), client(t, card), cases, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	for _, name := range roots {
+		if !strings.Contains(out.String(), "skip "+name+": the store serves no ROOT purpose") {
+			t.Errorf("%q was not skipped for a store with no root:\n%s", name, out.String())
+		}
+	}
+	out.Reset()
+	other := []*keyv1alpha1.PurposeInfo{{Name: "wrapping-root", Algorithm: conformance.ROOT, Operations: []string{"encrypt", "decrypt"}}}
+	if err := conformance.RunCases(context.Background(), client(t, &capsOnly{algorithms: []string{conformance.ROOT}, purposes: other}), cases, &out); err == nil {
+		t.Fatalf("a store that serves another root passed:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "FAIL "+roots[0]+": the store does not serve the purpose conformance-root of the kit's declaration of root purposes: start the driver with it (key-conformance --print-declaration --root)") {
+		t.Errorf("no advice to start the driver with the root declaration:\n%s", out.String())
 	}
 }
 
@@ -153,10 +225,10 @@ func TestTheKitsDeclarationIsItsOwn(t *testing.T) {
 	if _, ok := set.Lookup(conformance.PurposeUndeclared); ok {
 		t.Error("the undeclared purpose is declared")
 	}
-	// Every purpose that a case names is in the declaration.
+	// Every purpose that a case names is in the declaration (the cases of the root layer name the root declaration's).
 	for _, c := range conformance.Suite() {
 		for _, name := range c.Purposes {
-			if _, ok := set.Lookup(name); !ok {
+			if _, ok := set.Lookup(name); !ok && !c.Root {
 				t.Errorf("%s: the case names %s, which the declaration lacks", c.Name, name)
 			}
 		}
