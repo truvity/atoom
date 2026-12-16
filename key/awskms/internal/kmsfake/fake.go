@@ -743,6 +743,10 @@ func (f *Fake) generateDataKey(body []byte) (any, error) {
 	default:
 		return nil, errorf("ValidationException", "the fake makes AES_256 data keys, or NumberOfBytes of 1 to 1024")
 	}
+	// The switch bounds n already; the same bound stated where the slice is made, so that a reader (and a static check) sees it.
+	if n < 1 || n > 1024 {
+		return nil, errorf("ValidationException", "NumberOfBytes of 1 to 1024")
+	}
 	plaintext := make([]byte, n)
 	if _, err := rand.Read(plaintext); err != nil {
 		return nil, err
