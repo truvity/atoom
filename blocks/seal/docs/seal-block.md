@@ -8,7 +8,7 @@ It is the first block ([record 0008](../../../docs/decisions/0008-blocks.md)). I
 
 | Dependency | What the block asks of it |
 | --- | --- |
-| the [key port](../../../key/docs/key-port.md) | `Capabilities` and `Ensure` at the start; `Ecdh` with the wrapping key to open a wrap; `Sign` and `PublicKey` for the signing purposes |
+| the [key port](../../../key/docs/key-port.md) | `Capabilities` and `Ensure` at the start; `Ecdh` with the wrapping key to open a wrap; `Sign` and `PublicKey` for the signing purposes; `Decrypt` of the root layer, only for a host that declares a wrapped signing purpose ([Signing with a wrapped pair](#signing-with-a-wrapped-pair)) |
 | the [store port](../../../store/docs/store-port.md) | `Get`, `Query` and `Transact` of the wrap items, at linearizable reads; no expiry and no change log |
 | the host | the purposes, the rules, the installation's name, the list of recipients, and where the facts go |
 
@@ -23,6 +23,7 @@ The host passes the two clients in (`Options.Keys`, `Options.Items`); the block 
 | `Open` | opens 1 to 64 envelopes, all or none; the generation comes from each envelope |
 | `Mac` | HMAC-SHA384 under the data key of a purpose and scope, over a label and an input |
 | `Sign` | signs content (at most 1 MiB) by the key of a signing purpose: the block hashes it for the algorithm and the key port signs the digest |
+| `SignWrapped` | signs content (at most 1 MiB) with a signing pair that the caller keeps as a blob under the root: the block asks the rules, opens the blob through the root, checks the key against the kid, signs and verifies its own signature ([Signing with a wrapped pair](#signing-with-a-wrapped-pair)) |
 | `PublicKey` | the public key of a signing purpose and its `key_id` |
 | `Rotate` | makes the next generation of a data key; seals move to it and the older generations keep opening |
 | `Erase` | deletes every wrap of a scope, for the purposes named or every data-key purpose |
@@ -36,8 +37,10 @@ The host passes the two clients in (`Options.Keys`, `Options.Items`); the block 
 - **A purpose** is a name of the key port's form (1 to 64 of `a-z`, `0-9` and `-`) with a use:
   - `UseSeal`: `Seal` and `Open` under its data keys. It has a **code**, 1 to 255, the byte that names it in its envelopes. A code is part of the authenticated data, so it must not be given to another purpose while an envelope under it lives. sluis's codes are `data` 1, `evidence` 2, `cookie` 3, `grant` 4, `chain` 5, `credential` 6.
   - `UseMac`: `Mac` under its data keys. With `CallerGeneration`, the caller names the generation (sluis's `pseudonym` key, whose generation is an epoch, `YYYYMM`); without it, `Mac` uses the current one.
-  - `UseSign`: `Sign` and `PublicKey` by its key in the key store, with its algorithm (`ES384`, `ES256` or `RS256`) and, on a card, its slot.
-- **The block's declaration to the key driver** is `seal.KeyPurposes(wrapping, purposes)`: the wrapping purpose (`ECDH-P384`, `agree`; `wrapping` by default, sluis's name) and each signing purpose. The data-key purposes are not the key store's: a data key is made by the block and kept only wrapped. The host starts its driver with this declaration (the B13 API, [the key port](../../../key/docs/key-port.md#the-declaration-of-purposes)); `seal.New` reads the driver's `Capabilities` and refuses one that does not serve it.
+  - `UseSign`: `Sign` and `PublicKey` by its key in the key store, with its algorithm (`ES384`, `ES256` or `RS256`) and, on a card, its slot. It may declare its `Class` (below); this is the purpose of an anchor key, which is never extractable.
+  - `UseSignWrapped`: `SignWrapped` with a signing pair that the caller keeps as a blob under the root, with its algorithm (`ES384` or `ES256`; no `RS256`) and the class `working`, which it must declare. The key store holds no key of it. It has no `PublicKey`: the pair's public key is the minter's, who made the pair.
+- **The class of a signing purpose** is `anchor` or `working` ([record 0049](../../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)): `Purpose.Class`, `seal.ClassAnchor` and `seal.ClassWorking`, answered by `Capabilities`. A wrapped purpose has no default class, and an anchor purpose refuses a wrapped-key source: **`seal.New` fails** for a `UseSignWrapped` purpose declared with no class or as `anchor`, so a host that tried to turn an anchor into a wrapped key does not start, and no switch allows it. A `UseSign` purpose keeps working with no class, so a host that declared none before is not broken; it may declare `anchor` (which says what it is) or `working`. A purpose of the other uses declares none. What is an anchor purpose is the host's classing against the list of record 0049, which a security review settles before the host's first production installation.
+- **The block's declaration to the key driver** is `seal.KeyPurposes(wrapping, purposes)`: the wrapping purpose (`ECDH-P384`, `agree`; `wrapping` by default, sluis's name), each signing purpose, and, when a purpose is `UseSignWrapped`, the root: `root` by default (`Options.RootPurpose`, `seal.KeyPurposesRoot` to name it), algorithm `ROOT`, with the operation `decrypt` only, because the block is the server of record 0049 and never encrypts. The data-key purposes and the wrapped purposes are not the key store's: a data key is made by the block and kept only wrapped, and a wrapped pair is made by its minter and kept only as a blob. The host starts its driver with this declaration (the B13 API, [the key port](../../../key/docs/key-port.md#the-declaration-of-purposes)); `seal.New` reads the driver's `Capabilities` and refuses one that does not serve it.
 - A call names a purpose of the declaration, of the use the call is for; any other is `invalid_argument`, reason `purpose`.
 
 ## Scopes and addresses
@@ -48,7 +51,7 @@ The host passes the two clients in (`Options.Keys`, `Options.Items`); the block 
 
 ## The rules
 
-The host supplies the rules ([record 0008](../../../docs/decisions/0008-blocks.md)): `Options.Rules`, asked before every call and for every item of an `Open`, with the operation, the purpose, the scope, the address, the label, the generation, the content of a signature and the authorization, and the caller in the context, which the host's interceptor or socket put there.
+The host supplies the rules ([record 0008](../../../docs/decisions/0008-blocks.md)): `Options.Rules`, asked before every call and for every item of an `Open`, with the operation, the purpose, the scope, the address, the label, the generation, the domain and the kid of a wrapped pair, the content of a signature and the authorization, and the caller in the context, which the host's interceptor or socket put there.
 
 - An error refuses the call. A Connect error goes to the caller as it is (sluis answers its own grant refusals); any other is `permission_denied`, reason `rule`.
 - The decision says whether the call may **make a missing key** (`MayCreate`). `Seal` and `Mac` of a key that does not exist make it only then; otherwise they are `permission_denied`, reason `create`, so that a caller cannot plant a key for a scope the host never made (sluis's first key of a tenant needs a grant that names the tenant). `Open` never makes a key.
@@ -138,6 +141,36 @@ When sluis key@ becomes the host of the block, its existing `DataKeyWrap` items 
 
 `Sign` asks the rules first (sluis checks what it signs: a TBSCertificate, an SSH certificate body, a JWS signing input), hashes the content for the algorithm (SHA-384 for `ES384`, SHA-256 for `ES256` and `RS256`) and has the key port sign the digest ([record 0016](../../../docs/decisions/0016-the-key-port-signs-digests.md)). The answer carries the DER signature, the raw `r||s` of a JWS for ECDSA (the same octets as the DER field for RS256), the `key_id` of the key port and the algorithm. Envelopes of a signature (a JWS, a certificate) are the host's, or the [`token` block's](../../token/docs/token-block.md), which signs its JWS through this call. A host whose signing purposes sit on different key drivers gives the block one client of them all, [`key/route`](../../../key/route/route.go).
 
+## Signing with a wrapped pair
+
+`SignWrapped` is the block's side of record 0050 ([working keys are wrapped](../../../docs/decisions/0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md)): a signing pair of a scope, made by its minter with `GenerateDataKeyPairWithoutPlaintext` of the key port's root layer and kept by the caller as a blob, is opened in the block's memory and signs there. The key port's `Sign` is not called, and a signature costs no key-service call once the pair is open. The [token block](../../token/docs/token-block.md) signs through the seal block, as record 0020 says, and is the caller that this is for.
+
+**The request** names the purpose, the five fields of the context the blob was made with (`scope`, `domain`, `installation`, `generation`, and the `purpose`, which is the request's), the blob, the **kid** the caller expects, the algorithm and the content. The block holds no record of pairs: the caller keeps the blobs, the public keys and the ring.
+
+- **The kid** is the RFC 7638 thumbprint of the pair's public key, the base64url of its SHA-256 (43 octets), the `thumbprint` rule of record 0020. The block computes it from the key it opened and refuses a pair that is not the one named: the caller learns which key it is signing with, and a blob swapped for another pair's does not sign.
+- **The algorithm** is `ES256` or `ES384`, the algorithm the host declared for the purpose, and the curve of the opened key must be its curve (P-256 and P-384). The block hashes the content (SHA-256 or SHA-384), signs the digest, **verifies its own signature under the opened key** and only then answers, with the DER and the raw `r||s` of a JWS, the kid and the algorithm. A signature that does not verify is `internal`, reason `key`, and none leaves.
+- **The installation** of the context is the block's own (`Options.Installation`); a request that names another is refused before the root is asked. The block asks the root for `Decrypt` only, under the purpose `Options.RootPurpose` and the context `domain`, `installation`, `scope`, `purpose` and `generation` exactly as the request gave them. The scope may not be empty (the context has no empty scope).
+
+### Who decides, and in what order
+
+1. **The form of the call**, with no key and no root: the purpose must be a `UseSignWrapped` purpose of the declaration, so a purpose that signs through the key store (an anchor purpose) and every other purpose is `invalid_argument`, reason `purpose`; then the scope, the context, the blob, the kid, the algorithm and the size.
+2. **The host's rules**, on **every call**, with `Op` `sign_wrapped`, the purpose, the scope, the generation, the domain, the kid, the content, the authorization and, in the context, the caller. This is the same hook as `Sign` and `Erase`, and it is asked whether or not the pair is cached, so a rule that refuses a scope, a caller or a revoked kid stops the call at once, whatever the cache holds. A refusal is the end: **the root is never asked, and nothing is opened or signed.**
+3. **The pair**, from the cache or opened through the root (`Decrypt`).
+4. **The kid and the curve**, against the opened key, on a cache hit as on a miss.
+5. **The signature**, and its check.
+
+The rules are where a host says who may sign for a scope. The root's key policy is the second line (record 0049: the block's role may `Decrypt` and never `Encrypt`, so it cannot make a key), and the context's conditions in that policy limit which installation a role opens.
+
+### The opened pair in memory
+
+- **The cache** keeps an opened pair for `Options.WrappedKeyTTL`: 15 minutes by default, at most an hour. **The host sets it below the interval of its generations**, because a pair must not stay in memory past its generation and the block does not know that interval (record 0050 says daily; an hour is the most the block keeps in any case). A cached pair signs with no call to the root, so the root sees one `Decrypt` per pair and time to live, never one per signature.
+- **The key of an entry is the whole context and the blob**: the domain, the installation, the scope, the purpose and the generation, and the SHA-256 of the blob. A call that differs in any of them never meets another call's pair: it goes to the root, which refuses it (`invalid_argument`, reason `blob`), and a refusal puts nothing in the cache. The kid is checked against the opened key on every call, so a cached pair does not sign for a kid that is not its own.
+- **Opens are shared:** callers that need one cold pair at once wait for one `Decrypt`, which runs on the first caller's context without its cancellation and under a bound of 20 seconds.
+- **The DER is zeroed after it is parsed.** The PKCS#8 DER that `Decrypt` answers is cleared as soon as the key is parsed. What stays is the parsed key, whose private scalar the block zeroes when the entry ends: at its time to live, at `Forget`, at `Close`, when `Erase` of its scope runs on this instance, and when the cache is full (the entry that expires first goes). Go gives no guarantee that no copy of the bytes lives elsewhere, so the wipe is best effort, as for the data keys. After `Close` a pair is not kept: each call opens it.
+- **`Erase` of a scope** drops the opened pairs of the scope from this instance, whatever the purposes named. The blobs are the caller's, so the caller deletes them (record 0050); another instance drops its entries at its time to live or at `Forget`.
+- **Revocation** is the host's: its rules refuse the kid (the rules see it), and `Forget` on each instance wipes every opened pair at once. The time to live is the longest an instance that was not told signs with a revoked pair.
+- **A process that holds opened keys follows record 0049's rules** (no core file, locked key pages, no debug endpoint). That is the host's main, and it is not done by this block.
+
 ## Refusals
 
 Every refusal is a Connect error with the `Refusal` detail of [common](../../../common/docs/refusal.md): a reason from this closed list and the path of the field at fault, never a value.
@@ -151,6 +184,12 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../../
 | `invalid_argument` | `label` | a `Mac` label that is empty or longer than 1024 octets |
 | `invalid_argument` | `generation` | a generation for a purpose that takes none, or none for one that needs it, or a mark of a generation never made |
 | `invalid_argument` | `size` | a plaintext, an input or a content above 1 MiB |
+| `invalid_argument` | `context` | `SignWrapped`: a scope, a domain or an installation that is empty (the context has no empty field), or a domain or installation over 1024 octets |
+| `invalid_argument` | `blob` | `SignWrapped`: no blob or one over 8192 octets, an installation that is not the block's, a blob that does not open under the root and the context (another context, another root or a changed blob: the root cannot tell them apart), or one that opens to something that is not a P-256 or P-384 private key |
+| `invalid_argument` | `algorithm` | `SignWrapped`: not `ES256` or `ES384`, or not the algorithm the host declared for the purpose |
+| `failed_precondition` | `key` | `SignWrapped`: the kid is not a thumbprint, or the opened key is not the key of the kid |
+| `failed_precondition` | `algorithm` | `SignWrapped`: the opened key's curve is not the algorithm's |
+| `internal` | `key` | `SignWrapped`: the signature the block made does not verify under the opened key, or it does not convert; nothing is answered |
 | `permission_denied` | `open` | an envelope that does not open, for any reason |
 | `permission_denied` | `rule` | the host's rules refused (or the rules' own refusal, as they gave it) |
 | `permission_denied` | `create` | the key does not exist and the rules did not allow the call to make it |
@@ -158,10 +197,13 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../../
 | `failed_precondition` | `recipients` | a `Rewrap` that removes wraps, and the host gave the block no list of recipients |
 | `unavailable` | `wrap` | the key is not wrapped for this instance yet, or this instance is not among the recipients |
 | `unavailable` | `store`, `key` | the store port or the key port did not answer |
+| `unavailable` | `root` | `SignWrapped`: the root layer of the key port did not answer (down, or the key policy refused the block's role, or the host declared no root for decrypt) |
+
+`SignWrapped` is also `invalid_argument`, reason `purpose` for a purpose that is not a `UseSignWrapped` purpose of the declaration, the purposes that sign through the key store (the anchor purposes) among them; `invalid_argument`, reason `scope` for a scope that is not one; `invalid_argument`, reason `size` for a content above 1 MiB; and `permission_denied`, reason `rule` when the host's rules refuse it. Every refusal that comes after the rules has asked the root at most once, and every refusal before them asked it never.
 
 ## The facts
 
-`Options.Observe` receives the block's facts, with no value and no key in them: a data key made (with the number of its wraps), a wrap written for a recipient, a wrap removed because its recipient is no longer listed, the wraps of a scope erased, a rotation (with the reason `limit` or `compromised` when the block rotated on its own), a generation marked compromised, and every refusal with its reason. A host that keeps audit facts emits them; sluis's are audit facts of key@.
+`Options.Observe` receives the block's facts, with no value and no key in them: a data key made (with the number of its wraps), a wrap written for a recipient, a wrap removed because its recipient is no longer listed, the wraps of a scope erased, a rotation (with the reason `limit` or `compromised` when the block rotated on its own), a generation marked compromised, a wrapped signing pair opened through the root (`wrapped_pair.open`, with the purpose, scope and generation, never the blob or the key), and every refusal with its reason. A host that keeps audit facts emits them; sluis's are audit facts of key@.
 
 ## The kit
 
@@ -183,9 +225,12 @@ The kit (package `conformance`, command `seal-conformance`) speaks the contract 
 | `the_hosts_rules_decide` | a refused scope is `permission_denied/rule`, a scope with no right to make a key is `permission_denied/create`, an open makes no key |
 | `sign_verifies_under_the_public_key` | each algorithm verifies in DER and raw form under the public key, with the same `key_id`, and not over other content |
 | `what_is_not_a_call_is_refused` | the refusals of the table above, with their reasons |
+| `sign_wrapped_refuses_what_is_not_a_wrapped_purpose` | `SignWrapped` is served, and a purpose that is undeclared, a seal or mac purpose or one of the kit's signing (anchor) purposes is `invalid_argument/purpose` |
 | `seals_rotate_before_the_limit` | 193 seals in one scope use at least four generations, never go back a generation, never make more than the limit under one, and all open |
 | `a_compromised_generation_seals_no_more` | after the mark the next generation seals and the marked one does not, and what it sealed opens; a mark of a generation never made, of a mac purpose or in a refused scope is refused |
 | `rewrap` | a pass succeeds |
+
+The kit declares no wrapped purpose: a wrapped purpose needs a root in the key driver's declaration, and the memory driver `key/software` has none. What `SignWrapped` does over a root is in the block's own tests, over a stand-in of the root (an AES-256-GCM key with the context as associated data): the signature under each algorithm and its kid, every refusal of the table above, the rules asked on every call and before the root, no root call on a refusal, the cache per context and blob, its time to live, `Forget`, `Erase` and `Close`, one open for many callers, the declaration (class, algorithm, root) checked at the start, and the zeroing of a wiped pair.
 
 What the kit cannot test is in the block's own tests: the counter reserved N at a time, two instances sharing one limit, a mark reaching another instance at its `Rewrap`, a mark with no newer generation, the erasure of counters and marks, several instances and their recipients, a rewrap for a recipient added later, the removal of the wraps of a recipient that left the list (its idempotence, the guard of the own wrap, the refusals, the batches), an erasure seen by another instance, one ECDH per key and time to live, a port that does not answer, the facts, the rules' own refusals, the options.
 
@@ -193,4 +238,4 @@ What the kit cannot test is in the block's own tests: the counter reserved N at 
 
 ## Hosting the block
 
-A host builds `seal.Options` (with its seal limit, or the defaults), starts its key driver with `seal.KeyPurposes`, calls `seal.New` and serves `Block.Handler()`: in its process through `socket.InProcess`, or on a socket through `socket.Serve`. It runs `Rewrap` on a timer, after a change of its recipients (with `remove_unlisted` when it keeps the wraps matched to its list) and after a `MarkCompromised`, and `Close` at its end. A consumer in another language reaches the block over a socket ([record 0008](../../../docs/decisions/0008-blocks.md): one implementation, in the language of its main host). No thin main is released yet; a host serves the block itself.
+A host builds `seal.Options` (with its seal limit, or the defaults, and for a wrapped purpose its `RootPurpose` and a `WrappedKeyTTL` below its generation interval), starts its key driver with `seal.KeyPurposes` (which holds the root for `decrypt` only: the minter is another process with its own declaration), calls `seal.New` and serves `Block.Handler()`: in its process through `socket.InProcess`, or on a socket through `socket.Serve`. It runs `Rewrap` on a timer, after a change of its recipients (with `remove_unlisted` when it keeps the wraps matched to its list) and after a `MarkCompromised`, and `Close` at its end. A consumer in another language reaches the block over a socket ([record 0008](../../../docs/decisions/0008-blocks.md): one implementation, in the language of its main host). No thin main is released yet; a host serves the block itself.

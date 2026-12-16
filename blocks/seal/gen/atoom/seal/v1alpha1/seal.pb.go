@@ -30,10 +30,11 @@ const (
 type Use int32
 
 const (
-	Use_USE_UNSPECIFIED Use = 0 // not set
-	Use_USE_SEAL        Use = 1 // Seal and Open, under a data key
-	Use_USE_MAC         Use = 2 // Mac, under a data key
-	Use_USE_SIGN        Use = 3 // Sign and PublicKey, by a key of the key store
+	Use_USE_UNSPECIFIED  Use = 0 // not set
+	Use_USE_SEAL         Use = 1 // Seal and Open, under a data key
+	Use_USE_MAC          Use = 2 // Mac, under a data key
+	Use_USE_SIGN         Use = 3 // Sign and PublicKey, by a key of the key store
+	Use_USE_SIGN_WRAPPED Use = 4 // SignWrapped, by a signing pair that the caller keeps as a blob under the root; a working purpose only (record 0049)
 )
 
 // Enum value maps for Use.
@@ -43,12 +44,14 @@ var (
 		1: "USE_SEAL",
 		2: "USE_MAC",
 		3: "USE_SIGN",
+		4: "USE_SIGN_WRAPPED",
 	}
 	Use_value = map[string]int32{
-		"USE_UNSPECIFIED": 0,
-		"USE_SEAL":        1,
-		"USE_MAC":         2,
-		"USE_SIGN":        3,
+		"USE_UNSPECIFIED":  0,
+		"USE_SEAL":         1,
+		"USE_MAC":          2,
+		"USE_SIGN":         3,
+		"USE_SIGN_WRAPPED": 4,
 	}
 )
 
@@ -191,8 +194,9 @@ type PurposeInfo struct {
 	Name             string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`                                                  // the purpose
 	Use              Use                    `protobuf:"varint,2,opt,name=use,proto3,enum=atoom.seal.v1alpha1.Use" json:"use,omitempty"`                      // what it is for
 	Code             uint32                 `protobuf:"varint,3,opt,name=code,proto3" json:"code,omitempty"`                                                 // USE_SEAL: the byte that names the purpose in an envelope, 1 to 255
-	Algorithm        string                 `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`                                        // USE_SIGN: "ES384", "ES256" or "RS256"
+	Algorithm        string                 `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`                                        // USE_SIGN: "ES384", "ES256" or "RS256"; USE_SIGN_WRAPPED: "ES384" or "ES256"
 	CallerGeneration bool                   `protobuf:"varint,5,opt,name=caller_generation,json=callerGeneration,proto3" json:"caller_generation,omitempty"` // USE_MAC: the caller names the generation (an epoch); otherwise the block uses the current one
+	Class            string                 `protobuf:"bytes,6,opt,name=class,proto3" json:"class,omitempty"`                                                // a signing purpose's class (record 0049): "anchor" or "working"; USE_SIGN_WRAPPED is always "working"; empty when the host declared none
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -260,6 +264,13 @@ func (x *PurposeInfo) GetCallerGeneration() bool {
 		return x.CallerGeneration
 	}
 	return false
+}
+
+func (x *PurposeInfo) GetClass() string {
+	if x != nil {
+		return x.Class
+	}
+	return ""
 }
 
 // SealRequest seals a value under the current data key of a purpose and scope, bound to an address.
@@ -917,6 +928,194 @@ func (x *PublicKeyResponse) GetAlgorithm() string {
 	return ""
 }
 
+// SignWrappedRequest signs content with a signing pair that is stored as a blob under the root (record 0050). The caller holds the blob, as
+// GenerateDataKeyPairWithoutPlaintext of the key port made it, and names the five fields of the context it was made with. The block asks
+// the host's rules first and opens the blob only after they allow the call.
+type SignWrappedRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Purpose       string                 `protobuf:"bytes,1,opt,name=purpose,proto3" json:"purpose,omitempty"`              // a USE_SIGN_WRAPPED purpose of the host's declaration; it is also the purpose field of the blob's context
+	Scope         string                 `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`                  // the scope of the pair: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-', never '-', and never empty (the context has no empty scope)
+	Domain        string                 `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`                // the domain field of the blob's context: the host's name for its data, 1 to 1024 octets
+	Installation  string                 `protobuf:"bytes,4,opt,name=installation,proto3" json:"installation,omitempty"`    // the installation field of the blob's context; it must be the installation the block was started with
+	Generation    uint32                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`       // the generation field of the blob's context
+	Blob          []byte                 `protobuf:"bytes,6,opt,name=blob,proto3" json:"blob,omitempty"`                    // the pair's private key under the root, 1 to 8192 octets
+	Kid           string                 `protobuf:"bytes,7,opt,name=kid,proto3" json:"kid,omitempty"`                      // the key the caller expects: the RFC 7638 thumbprint of the pair's public key, base64url of its SHA-256, 43 octets
+	Algorithm     string                 `protobuf:"bytes,8,opt,name=algorithm,proto3" json:"algorithm,omitempty"`          // "ES256" or "ES384"; it must be the algorithm of the purpose's declaration
+	Content       []byte                 `protobuf:"bytes,9,opt,name=content,proto3" json:"content,omitempty"`              // what is signed; the host's rules may check it first, the block hashes it for the algorithm, at most 1 MiB
+	Authorization []byte                 `protobuf:"bytes,10,opt,name=authorization,proto3" json:"authorization,omitempty"` // opaque to the block: handed to the host's rules
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignWrappedRequest) Reset() {
+	*x = SignWrappedRequest{}
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignWrappedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignWrappedRequest) ProtoMessage() {}
+
+func (x *SignWrappedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignWrappedRequest.ProtoReflect.Descriptor instead.
+func (*SignWrappedRequest) Descriptor() ([]byte, []int) {
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *SignWrappedRequest) GetPurpose() string {
+	if x != nil {
+		return x.Purpose
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetScope() string {
+	if x != nil {
+		return x.Scope
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetInstallation() string {
+	if x != nil {
+		return x.Installation
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetGeneration() uint32 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *SignWrappedRequest) GetBlob() []byte {
+	if x != nil {
+		return x.Blob
+	}
+	return nil
+}
+
+func (x *SignWrappedRequest) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *SignWrappedRequest) GetContent() []byte {
+	if x != nil {
+		return x.Content
+	}
+	return nil
+}
+
+func (x *SignWrappedRequest) GetAuthorization() []byte {
+	if x != nil {
+		return x.Authorization
+	}
+	return nil
+}
+
+// SignWrappedResponse carries the signature.
+type SignWrappedResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SignatureDer  []byte                 `protobuf:"bytes,1,opt,name=signature_der,json=signatureDer,proto3" json:"signature_der,omitempty"` // ASN.1 DER
+	SignatureRaw  []byte                 `protobuf:"bytes,2,opt,name=signature_raw,json=signatureRaw,proto3" json:"signature_raw,omitempty"` // the raw r||s of a JWS (RFC 7518, section 3.4)
+	Kid           string                 `protobuf:"bytes,3,opt,name=kid,proto3" json:"kid,omitempty"`                                       // the kid of the key that signed: the RFC 7638 thumbprint of its public key, the same as the request's
+	Algorithm     string                 `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`                           // the purpose's algorithm
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SignWrappedResponse) Reset() {
+	*x = SignWrappedResponse{}
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SignWrappedResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SignWrappedResponse) ProtoMessage() {}
+
+func (x *SignWrappedResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SignWrappedResponse.ProtoReflect.Descriptor instead.
+func (*SignWrappedResponse) Descriptor() ([]byte, []int) {
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *SignWrappedResponse) GetSignatureDer() []byte {
+	if x != nil {
+		return x.SignatureDer
+	}
+	return nil
+}
+
+func (x *SignWrappedResponse) GetSignatureRaw() []byte {
+	if x != nil {
+		return x.SignatureRaw
+	}
+	return nil
+}
+
+func (x *SignWrappedResponse) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
+func (x *SignWrappedResponse) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
 // RotateRequest makes a new generation of the data key of a purpose and scope.
 type RotateRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -929,7 +1128,7 @@ type RotateRequest struct {
 
 func (x *RotateRequest) Reset() {
 	*x = RotateRequest{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[14]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -941,7 +1140,7 @@ func (x *RotateRequest) String() string {
 func (*RotateRequest) ProtoMessage() {}
 
 func (x *RotateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[14]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -954,7 +1153,7 @@ func (x *RotateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateRequest.ProtoReflect.Descriptor instead.
 func (*RotateRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{14}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RotateRequest) GetPurpose() string {
@@ -988,7 +1187,7 @@ type RotateResponse struct {
 
 func (x *RotateResponse) Reset() {
 	*x = RotateResponse{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[15]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1000,7 +1199,7 @@ func (x *RotateResponse) String() string {
 func (*RotateResponse) ProtoMessage() {}
 
 func (x *RotateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[15]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1013,7 +1212,7 @@ func (x *RotateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateResponse.ProtoReflect.Descriptor instead.
 func (*RotateResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{15}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RotateResponse) GetGeneration() uint32 {
@@ -1035,7 +1234,7 @@ type EraseRequest struct {
 
 func (x *EraseRequest) Reset() {
 	*x = EraseRequest{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[16]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1047,7 +1246,7 @@ func (x *EraseRequest) String() string {
 func (*EraseRequest) ProtoMessage() {}
 
 func (x *EraseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[16]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1060,7 +1259,7 @@ func (x *EraseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EraseRequest.ProtoReflect.Descriptor instead.
 func (*EraseRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{16}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *EraseRequest) GetScope() string {
@@ -1094,7 +1293,7 @@ type EraseResponse struct {
 
 func (x *EraseResponse) Reset() {
 	*x = EraseResponse{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[17]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1106,7 +1305,7 @@ func (x *EraseResponse) String() string {
 func (*EraseResponse) ProtoMessage() {}
 
 func (x *EraseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[17]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1119,7 +1318,7 @@ func (x *EraseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EraseResponse.ProtoReflect.Descriptor instead.
 func (*EraseResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{17}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *EraseResponse) GetWraps() uint32 {
@@ -1142,7 +1341,7 @@ type RewrapRequest struct {
 
 func (x *RewrapRequest) Reset() {
 	*x = RewrapRequest{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[18]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1154,7 +1353,7 @@ func (x *RewrapRequest) String() string {
 func (*RewrapRequest) ProtoMessage() {}
 
 func (x *RewrapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[18]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1167,7 +1366,7 @@ func (x *RewrapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RewrapRequest.ProtoReflect.Descriptor instead.
 func (*RewrapRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{18}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RewrapRequest) GetRemoveUnlisted() bool {
@@ -1188,7 +1387,7 @@ type RewrapResponse struct {
 
 func (x *RewrapResponse) Reset() {
 	*x = RewrapResponse{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[19]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1200,7 +1399,7 @@ func (x *RewrapResponse) String() string {
 func (*RewrapResponse) ProtoMessage() {}
 
 func (x *RewrapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[19]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1213,7 +1412,7 @@ func (x *RewrapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RewrapResponse.ProtoReflect.Descriptor instead.
 func (*RewrapResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{19}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RewrapResponse) GetWritten() uint32 {
@@ -1243,7 +1442,7 @@ type MarkCompromisedRequest struct {
 
 func (x *MarkCompromisedRequest) Reset() {
 	*x = MarkCompromisedRequest{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[20]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1255,7 +1454,7 @@ func (x *MarkCompromisedRequest) String() string {
 func (*MarkCompromisedRequest) ProtoMessage() {}
 
 func (x *MarkCompromisedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[20]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1268,7 +1467,7 @@ func (x *MarkCompromisedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarkCompromisedRequest.ProtoReflect.Descriptor instead.
 func (*MarkCompromisedRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{20}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *MarkCompromisedRequest) GetPurpose() string {
@@ -1309,7 +1508,7 @@ type MarkCompromisedResponse struct {
 
 func (x *MarkCompromisedResponse) Reset() {
 	*x = MarkCompromisedResponse{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[21]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1321,7 +1520,7 @@ func (x *MarkCompromisedResponse) String() string {
 func (*MarkCompromisedResponse) ProtoMessage() {}
 
 func (x *MarkCompromisedResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[21]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1334,7 +1533,7 @@ func (x *MarkCompromisedResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MarkCompromisedResponse.ProtoReflect.Descriptor instead.
 func (*MarkCompromisedResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{21}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *MarkCompromisedResponse) GetGeneration() uint32 {
@@ -1354,7 +1553,7 @@ type SealCounter struct {
 
 func (x *SealCounter) Reset() {
 	*x = SealCounter{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[22]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1366,7 +1565,7 @@ func (x *SealCounter) String() string {
 func (*SealCounter) ProtoMessage() {}
 
 func (x *SealCounter) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[22]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1379,7 +1578,7 @@ func (x *SealCounter) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealCounter.ProtoReflect.Descriptor instead.
 func (*SealCounter) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{22}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *SealCounter) GetReserved() uint64 {
@@ -1399,7 +1598,7 @@ type GenerationMark struct {
 
 func (x *GenerationMark) Reset() {
 	*x = GenerationMark{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[23]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1411,7 +1610,7 @@ func (x *GenerationMark) String() string {
 func (*GenerationMark) ProtoMessage() {}
 
 func (x *GenerationMark) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[23]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1424,7 +1623,7 @@ func (x *GenerationMark) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerationMark.ProtoReflect.Descriptor instead.
 func (*GenerationMark) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{23}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *GenerationMark) GetCompromised() bool {
@@ -1449,7 +1648,7 @@ type DataKeyWrap struct {
 
 func (x *DataKeyWrap) Reset() {
 	*x = DataKeyWrap{}
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[24]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1461,7 +1660,7 @@ func (x *DataKeyWrap) String() string {
 func (*DataKeyWrap) ProtoMessage() {}
 
 func (x *DataKeyWrap) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[24]
+	mi := &file_atoom_seal_v1alpha1_seal_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1474,7 +1673,7 @@ func (x *DataKeyWrap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DataKeyWrap.ProtoReflect.Descriptor instead.
 func (*DataKeyWrap) Descriptor() ([]byte, []int) {
-	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{24}
+	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *DataKeyWrap) GetPurpose() string {
@@ -1522,13 +1721,14 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\bpurposes\x18\x01 \x03(\v2 .atoom.seal.v1alpha1.PurposeInfoR\bpurposes\x12\x1c\n" +
 	"\trecipient\x18\x02 \x01(\tR\trecipient\x120\n" +
 	"\x14seals_per_generation\x18\x03 \x01(\x04R\x12sealsPerGeneration\x12)\n" +
-	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\"\xac\x01\n" +
+	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\"\xc2\x01\n" +
 	"\vPurposeInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12*\n" +
 	"\x03use\x18\x02 \x01(\x0e2\x18.atoom.seal.v1alpha1.UseR\x03use\x12\x12\n" +
 	"\x04code\x18\x03 \x01(\rR\x04code\x12\x1c\n" +
 	"\talgorithm\x18\x04 \x01(\tR\talgorithm\x12+\n" +
-	"\x11caller_generation\x18\x05 \x01(\bR\x10callerGeneration\"\x9b\x01\n" +
+	"\x11caller_generation\x18\x05 \x01(\bR\x10callerGeneration\x12\x14\n" +
+	"\x05class\x18\x06 \x01(\tR\x05class\"\x9b\x01\n" +
 	"\vSealRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x18\n" +
@@ -1575,7 +1775,26 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\x11PublicKeyResponse\x12\x19\n" +
 	"\bspki_der\x18\x01 \x01(\fR\aspkiDer\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12\x1c\n" +
-	"\talgorithm\x18\x03 \x01(\tR\talgorithm\"e\n" +
+	"\talgorithm\x18\x03 \x01(\tR\talgorithm\"\xa4\x02\n" +
+	"\x12SignWrappedRequest\x12\x18\n" +
+	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
+	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x16\n" +
+	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\"\n" +
+	"\finstallation\x18\x04 \x01(\tR\finstallation\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\rR\n" +
+	"generation\x12\x12\n" +
+	"\x04blob\x18\x06 \x01(\fR\x04blob\x12\x10\n" +
+	"\x03kid\x18\a \x01(\tR\x03kid\x12\x1c\n" +
+	"\talgorithm\x18\b \x01(\tR\talgorithm\x12\x18\n" +
+	"\acontent\x18\t \x01(\fR\acontent\x12$\n" +
+	"\rauthorization\x18\n" +
+	" \x01(\fR\rauthorization\"\x8f\x01\n" +
+	"\x13SignWrappedResponse\x12#\n" +
+	"\rsignature_der\x18\x01 \x01(\fR\fsignatureDer\x12#\n" +
+	"\rsignature_raw\x18\x02 \x01(\fR\fsignatureRaw\x12\x10\n" +
+	"\x03kid\x18\x03 \x01(\tR\x03kid\x12\x1c\n" +
+	"\talgorithm\x18\x04 \x01(\tR\talgorithm\"e\n" +
 	"\rRotateRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12$\n" +
@@ -1618,19 +1837,21 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\trecipient\x18\x03 \x01(\tR\trecipient\x12)\n" +
 	"\x10ephemeral_public\x18\x04 \x01(\fR\x0fephemeralPublic\x12\x1f\n" +
 	"\vwrapped_key\x18\x05 \x01(\fR\n" +
-	"wrappedKey*C\n" +
+	"wrappedKey*Y\n" +
 	"\x03Use\x12\x13\n" +
 	"\x0fUSE_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bUSE_SEAL\x10\x01\x12\v\n" +
 	"\aUSE_MAC\x10\x02\x12\f\n" +
-	"\bUSE_SIGN\x10\x032\xe3\x06\n" +
+	"\bUSE_SIGN\x10\x03\x12\x14\n" +
+	"\x10USE_SIGN_WRAPPED\x10\x042\xc5\a\n" +
 	"\vSealService\x12c\n" +
 	"\fCapabilities\x12(.atoom.seal.v1alpha1.CapabilitiesRequest\x1a).atoom.seal.v1alpha1.CapabilitiesResponse\x12K\n" +
 	"\x04Seal\x12 .atoom.seal.v1alpha1.SealRequest\x1a!.atoom.seal.v1alpha1.SealResponse\x12K\n" +
 	"\x04Open\x12 .atoom.seal.v1alpha1.OpenRequest\x1a!.atoom.seal.v1alpha1.OpenResponse\x12H\n" +
 	"\x03Mac\x12\x1f.atoom.seal.v1alpha1.MacRequest\x1a .atoom.seal.v1alpha1.MacResponse\x12K\n" +
 	"\x04Sign\x12 .atoom.seal.v1alpha1.SignRequest\x1a!.atoom.seal.v1alpha1.SignResponse\x12Z\n" +
-	"\tPublicKey\x12%.atoom.seal.v1alpha1.PublicKeyRequest\x1a&.atoom.seal.v1alpha1.PublicKeyResponse\x12Q\n" +
+	"\tPublicKey\x12%.atoom.seal.v1alpha1.PublicKeyRequest\x1a&.atoom.seal.v1alpha1.PublicKeyResponse\x12`\n" +
+	"\vSignWrapped\x12'.atoom.seal.v1alpha1.SignWrappedRequest\x1a(.atoom.seal.v1alpha1.SignWrappedResponse\x12Q\n" +
 	"\x06Rotate\x12\".atoom.seal.v1alpha1.RotateRequest\x1a#.atoom.seal.v1alpha1.RotateResponse\x12N\n" +
 	"\x05Erase\x12!.atoom.seal.v1alpha1.EraseRequest\x1a\".atoom.seal.v1alpha1.EraseResponse\x12Q\n" +
 	"\x06Rewrap\x12\".atoom.seal.v1alpha1.RewrapRequest\x1a#.atoom.seal.v1alpha1.RewrapResponse\x12l\n" +
@@ -1650,7 +1871,7 @@ func file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP() []byte {
 }
 
 var file_atoom_seal_v1alpha1_seal_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_atoom_seal_v1alpha1_seal_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_atoom_seal_v1alpha1_seal_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_atoom_seal_v1alpha1_seal_proto_goTypes = []any{
 	(Use)(0),                        // 0: atoom.seal.v1alpha1.Use
 	(*CapabilitiesRequest)(nil),     // 1: atoom.seal.v1alpha1.CapabilitiesRequest
@@ -1667,17 +1888,19 @@ var file_atoom_seal_v1alpha1_seal_proto_goTypes = []any{
 	(*SignResponse)(nil),            // 12: atoom.seal.v1alpha1.SignResponse
 	(*PublicKeyRequest)(nil),        // 13: atoom.seal.v1alpha1.PublicKeyRequest
 	(*PublicKeyResponse)(nil),       // 14: atoom.seal.v1alpha1.PublicKeyResponse
-	(*RotateRequest)(nil),           // 15: atoom.seal.v1alpha1.RotateRequest
-	(*RotateResponse)(nil),          // 16: atoom.seal.v1alpha1.RotateResponse
-	(*EraseRequest)(nil),            // 17: atoom.seal.v1alpha1.EraseRequest
-	(*EraseResponse)(nil),           // 18: atoom.seal.v1alpha1.EraseResponse
-	(*RewrapRequest)(nil),           // 19: atoom.seal.v1alpha1.RewrapRequest
-	(*RewrapResponse)(nil),          // 20: atoom.seal.v1alpha1.RewrapResponse
-	(*MarkCompromisedRequest)(nil),  // 21: atoom.seal.v1alpha1.MarkCompromisedRequest
-	(*MarkCompromisedResponse)(nil), // 22: atoom.seal.v1alpha1.MarkCompromisedResponse
-	(*SealCounter)(nil),             // 23: atoom.seal.v1alpha1.SealCounter
-	(*GenerationMark)(nil),          // 24: atoom.seal.v1alpha1.GenerationMark
-	(*DataKeyWrap)(nil),             // 25: atoom.seal.v1alpha1.DataKeyWrap
+	(*SignWrappedRequest)(nil),      // 15: atoom.seal.v1alpha1.SignWrappedRequest
+	(*SignWrappedResponse)(nil),     // 16: atoom.seal.v1alpha1.SignWrappedResponse
+	(*RotateRequest)(nil),           // 17: atoom.seal.v1alpha1.RotateRequest
+	(*RotateResponse)(nil),          // 18: atoom.seal.v1alpha1.RotateResponse
+	(*EraseRequest)(nil),            // 19: atoom.seal.v1alpha1.EraseRequest
+	(*EraseResponse)(nil),           // 20: atoom.seal.v1alpha1.EraseResponse
+	(*RewrapRequest)(nil),           // 21: atoom.seal.v1alpha1.RewrapRequest
+	(*RewrapResponse)(nil),          // 22: atoom.seal.v1alpha1.RewrapResponse
+	(*MarkCompromisedRequest)(nil),  // 23: atoom.seal.v1alpha1.MarkCompromisedRequest
+	(*MarkCompromisedResponse)(nil), // 24: atoom.seal.v1alpha1.MarkCompromisedResponse
+	(*SealCounter)(nil),             // 25: atoom.seal.v1alpha1.SealCounter
+	(*GenerationMark)(nil),          // 26: atoom.seal.v1alpha1.GenerationMark
+	(*DataKeyWrap)(nil),             // 27: atoom.seal.v1alpha1.DataKeyWrap
 }
 var file_atoom_seal_v1alpha1_seal_proto_depIdxs = []int32{
 	3,  // 0: atoom.seal.v1alpha1.CapabilitiesResponse.purposes:type_name -> atoom.seal.v1alpha1.PurposeInfo
@@ -1689,22 +1912,24 @@ var file_atoom_seal_v1alpha1_seal_proto_depIdxs = []int32{
 	9,  // 6: atoom.seal.v1alpha1.SealService.Mac:input_type -> atoom.seal.v1alpha1.MacRequest
 	11, // 7: atoom.seal.v1alpha1.SealService.Sign:input_type -> atoom.seal.v1alpha1.SignRequest
 	13, // 8: atoom.seal.v1alpha1.SealService.PublicKey:input_type -> atoom.seal.v1alpha1.PublicKeyRequest
-	15, // 9: atoom.seal.v1alpha1.SealService.Rotate:input_type -> atoom.seal.v1alpha1.RotateRequest
-	17, // 10: atoom.seal.v1alpha1.SealService.Erase:input_type -> atoom.seal.v1alpha1.EraseRequest
-	19, // 11: atoom.seal.v1alpha1.SealService.Rewrap:input_type -> atoom.seal.v1alpha1.RewrapRequest
-	21, // 12: atoom.seal.v1alpha1.SealService.MarkCompromised:input_type -> atoom.seal.v1alpha1.MarkCompromisedRequest
-	2,  // 13: atoom.seal.v1alpha1.SealService.Capabilities:output_type -> atoom.seal.v1alpha1.CapabilitiesResponse
-	5,  // 14: atoom.seal.v1alpha1.SealService.Seal:output_type -> atoom.seal.v1alpha1.SealResponse
-	8,  // 15: atoom.seal.v1alpha1.SealService.Open:output_type -> atoom.seal.v1alpha1.OpenResponse
-	10, // 16: atoom.seal.v1alpha1.SealService.Mac:output_type -> atoom.seal.v1alpha1.MacResponse
-	12, // 17: atoom.seal.v1alpha1.SealService.Sign:output_type -> atoom.seal.v1alpha1.SignResponse
-	14, // 18: atoom.seal.v1alpha1.SealService.PublicKey:output_type -> atoom.seal.v1alpha1.PublicKeyResponse
-	16, // 19: atoom.seal.v1alpha1.SealService.Rotate:output_type -> atoom.seal.v1alpha1.RotateResponse
-	18, // 20: atoom.seal.v1alpha1.SealService.Erase:output_type -> atoom.seal.v1alpha1.EraseResponse
-	20, // 21: atoom.seal.v1alpha1.SealService.Rewrap:output_type -> atoom.seal.v1alpha1.RewrapResponse
-	22, // 22: atoom.seal.v1alpha1.SealService.MarkCompromised:output_type -> atoom.seal.v1alpha1.MarkCompromisedResponse
-	13, // [13:23] is the sub-list for method output_type
-	3,  // [3:13] is the sub-list for method input_type
+	15, // 9: atoom.seal.v1alpha1.SealService.SignWrapped:input_type -> atoom.seal.v1alpha1.SignWrappedRequest
+	17, // 10: atoom.seal.v1alpha1.SealService.Rotate:input_type -> atoom.seal.v1alpha1.RotateRequest
+	19, // 11: atoom.seal.v1alpha1.SealService.Erase:input_type -> atoom.seal.v1alpha1.EraseRequest
+	21, // 12: atoom.seal.v1alpha1.SealService.Rewrap:input_type -> atoom.seal.v1alpha1.RewrapRequest
+	23, // 13: atoom.seal.v1alpha1.SealService.MarkCompromised:input_type -> atoom.seal.v1alpha1.MarkCompromisedRequest
+	2,  // 14: atoom.seal.v1alpha1.SealService.Capabilities:output_type -> atoom.seal.v1alpha1.CapabilitiesResponse
+	5,  // 15: atoom.seal.v1alpha1.SealService.Seal:output_type -> atoom.seal.v1alpha1.SealResponse
+	8,  // 16: atoom.seal.v1alpha1.SealService.Open:output_type -> atoom.seal.v1alpha1.OpenResponse
+	10, // 17: atoom.seal.v1alpha1.SealService.Mac:output_type -> atoom.seal.v1alpha1.MacResponse
+	12, // 18: atoom.seal.v1alpha1.SealService.Sign:output_type -> atoom.seal.v1alpha1.SignResponse
+	14, // 19: atoom.seal.v1alpha1.SealService.PublicKey:output_type -> atoom.seal.v1alpha1.PublicKeyResponse
+	16, // 20: atoom.seal.v1alpha1.SealService.SignWrapped:output_type -> atoom.seal.v1alpha1.SignWrappedResponse
+	18, // 21: atoom.seal.v1alpha1.SealService.Rotate:output_type -> atoom.seal.v1alpha1.RotateResponse
+	20, // 22: atoom.seal.v1alpha1.SealService.Erase:output_type -> atoom.seal.v1alpha1.EraseResponse
+	22, // 23: atoom.seal.v1alpha1.SealService.Rewrap:output_type -> atoom.seal.v1alpha1.RewrapResponse
+	24, // 24: atoom.seal.v1alpha1.SealService.MarkCompromised:output_type -> atoom.seal.v1alpha1.MarkCompromisedResponse
+	14, // [14:25] is the sub-list for method output_type
+	3,  // [3:14] is the sub-list for method input_type
 	3,  // [3:3] is the sub-list for extension type_name
 	3,  // [3:3] is the sub-list for extension extendee
 	0,  // [0:3] is the sub-list for field type_name
@@ -1721,7 +1946,7 @@ func file_atoom_seal_v1alpha1_seal_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_seal_v1alpha1_seal_proto_rawDesc), len(file_atoom_seal_v1alpha1_seal_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   25,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

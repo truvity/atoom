@@ -61,10 +61,12 @@ type Block struct {
 	wrapping  *ecdh.PublicKey
 	recipient string
 	cache     *cache
+	pairs     *pairCache
 
-	flightMu sync.Mutex
-	flights  map[keyRef]*flight
-	makeMu   sync.Mutex
+	flightMu    sync.Mutex
+	flights     map[keyRef]*flight
+	pairFlights map[pairRef]*pairFlight
+	makeMu      sync.Mutex
 
 	budgetMu sync.Mutex
 	budgets  map[keyRef]*budget
@@ -86,7 +88,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 	for _, p := range caps.Msg.GetPurposes() {
 		served[p.GetName()] = p
 	}
-	for _, d := range KeyPurposes(opts.WrappingPurpose, opts.Purposes) {
+	for _, d := range KeyPurposesRoot(opts.WrappingPurpose, opts.RootPurpose, opts.Purposes) {
 		p := served[d.Name]
 		if p == nil || p.GetAlgorithm() != d.Algorithm || !slices.Contains(p.GetOperations(), string(d.Operations[0])) {
 			return nil, fmt.Errorf("seal: the key store does not serve the purpose %q as %s with %s: start it with seal.KeyPurposes", d.Name, d.Algorithm, d.Operations[0])
@@ -111,6 +113,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 	return &Block{
 		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping),
 		cache: newCache(opts.CacheTTL, opts.Now), flights: map[keyRef]*flight{}, budgets: map[keyRef]*budget{},
+		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[pairRef]*pairFlight{},
 	}, nil
 }
 
@@ -127,11 +130,19 @@ func (b *Block) WrappingKey() *ecdh.PublicKey { return b.wrapping }
 
 // Forget drops every cached data key and wipes it, and forgets the current generations: the next call opens its key again from its wrap.
 // A host calls it when it learns that keys were erased elsewhere and will not wait for its next Rewrap.
-func (b *Block) Forget() { b.cache.forget() }
+// It also wipes every opened signing pair of SignWrapped: a host that revokes a pair calls it, so that no instance signs with the pair
+// after it.
+func (b *Block) Forget() {
+	b.cache.forget()
+	b.pairs.forget()
+}
 
 // Close wipes every cached data key and keeps none after it: the end of the host. A call after Close still works, opening its key from
-// its wrap each time.
-func (b *Block) Close() { b.cache.close() }
+// its wrap each time (and a SignWrapped, opening its pair through the root each time).
+func (b *Block) Close() {
+	b.cache.close()
+	b.pairs.close()
+}
 
 func (b *Block) observe(ctx context.Context, e Event) {
 	if b.opts.Observe != nil {
@@ -216,6 +227,10 @@ func (b *Block) Capabilities(context.Context, *connect.Request[sealv1alpha1.Capa
 			info.Use = sealv1alpha1.Use_USE_MAC
 		case UseSign:
 			info.Use = sealv1alpha1.Use_USE_SIGN
+			info.Class = p.Class
+		case UseSignWrapped:
+			info.Use = sealv1alpha1.Use_USE_SIGN_WRAPPED
+			info.Class = p.Class
 		}
 		out.Purposes = append(out.Purposes, info)
 	}
@@ -486,6 +501,7 @@ func (b *Block) Rotate(ctx context.Context, req *connect.Request[sealv1alpha1.Ro
 // Erase deletes every wrap of a scope, for the purposes named or for every data-key purpose: every generation and every recipient. What
 // was sealed under them no longer opens, because the wrap was the only route to the key. A later Seal that may make a key makes a new
 // one, which opens nothing sealed under the erased one. Another instance stops opening at its next Rewrap, or when its cache entry ends.
+// The opened signing pairs of the scope (SignWrapped) are dropped from this instance's memory too; their blobs are the host's to delete.
 func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.EraseRequest]) (*connect.Response[sealv1alpha1.EraseResponse], error) {
 	m := req.Msg
 	if !validScope(m.GetScope()) {
@@ -509,6 +525,9 @@ func (b *Block) Erase(ctx context.Context, req *connect.Request[sealv1alpha1.Era
 			return nil, err
 		}
 	}
+	// The scope's wrapped signing pairs are blobs that the host keeps, not wraps of the block: the block forgets the pairs it holds open
+	// for the scope, and the host deletes the blobs.
+	b.pairs.dropScope(m.GetScope())
 	total := 0
 	for _, n := range names {
 		c, err := b.erase(ctx, line{m.GetScope(), n})

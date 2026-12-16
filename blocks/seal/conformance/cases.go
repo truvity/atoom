@@ -41,6 +41,7 @@ func Cases() []Case {
 		{"the_hosts_rules_decide", rules},
 		{"sign_verifies_under_the_public_key", sign},
 		{"what_is_not_a_call_is_refused", refusals},
+		{"sign_wrapped_refuses_what_is_not_a_wrapped_purpose", signWrappedRefusals},
 		{"seals_rotate_before_the_limit", sealLimit},
 		{"a_compromised_generation_seals_no_more", compromised},
 		{"rewrap", rewrapCase},
@@ -109,13 +110,16 @@ func capabilities(ctx context.Context, k *Kit) error {
 	for _, p := range res.Msg.GetPurposes() {
 		served[p.GetName()] = p
 	}
-	uses := map[seal.Use]sealv1alpha1.Use{seal.UseSeal: sealv1alpha1.Use_USE_SEAL, seal.UseMac: sealv1alpha1.Use_USE_MAC, seal.UseSign: sealv1alpha1.Use_USE_SIGN}
+	uses := map[seal.Use]sealv1alpha1.Use{
+		seal.UseSeal: sealv1alpha1.Use_USE_SEAL, seal.UseMac: sealv1alpha1.Use_USE_MAC, seal.UseSign: sealv1alpha1.Use_USE_SIGN,
+		seal.UseSignWrapped: sealv1alpha1.Use_USE_SIGN_WRAPPED,
+	}
 	for _, want := range Purposes() {
 		got := served[want.Name]
 		if got == nil {
 			return fmt.Errorf("the purpose %s of the kit is not served: start the block with conformance.Purposes", want.Name)
 		}
-		if got.GetUse() != uses[want.Use] || got.GetCode() != uint32(want.Code) || got.GetAlgorithm() != want.Algorithm || got.GetCallerGeneration() != want.CallerGeneration {
+		if got.GetUse() != uses[want.Use] || got.GetCode() != uint32(want.Code) || got.GetAlgorithm() != want.Algorithm || got.GetCallerGeneration() != want.CallerGeneration || got.GetClass() != want.Class {
 			return fmt.Errorf("the purpose %s is served as another one", want.Name)
 		}
 	}
@@ -592,6 +596,23 @@ func refusals(ctx context.Context, k *Kit) error {
 	for _, c := range checks {
 		if e := refused(c.err, connect.CodeInvalidArgument, c.reason); e != nil {
 			return fmt.Errorf("%s: %w", c.name, e)
+		}
+	}
+	return nil
+}
+
+// signWrappedRefusals holds the block to SignWrapped's first rule without a root: a purpose that is not a wrapped signing purpose of the
+// declaration is refused by the form of the call (invalid_argument, reason purpose), before the rules and before any blob is opened. That
+// includes the kit's signing purposes, which are anchor purposes: they sign through the key store and never with a wrapped pair. The
+// kit declares no wrapped purpose, because a driver with no root (key/software) could not serve its declaration; what a wrapped pair
+// signs is tested by the block's own tests, over a root.
+func signWrappedRefusals(ctx context.Context, k *Kit) error {
+	for _, p := range []string{"kit-undeclared", PurposeSeal, PurposeMac, PurposeES384, PurposeES256, PurposeRS256} {
+		_, err := k.Client.SignWrapped(ctx, connect.NewRequest(&sealv1alpha1.SignWrappedRequest{
+			Purpose: p, Scope: k.Scope("wrapped"), Domain: "kit", Installation: "kit", Blob: []byte{1}, Kid: strings.Repeat("A", 43), Algorithm: purpose.ES256, Content: []byte("x"),
+		}))
+		if e := refused(err, connect.CodeInvalidArgument, seal.ReasonPurpose); e != nil {
+			return fmt.Errorf("sign_wrapped of %s: %w", p, e)
 		}
 	}
 	return nil

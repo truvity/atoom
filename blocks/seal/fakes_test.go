@@ -39,6 +39,9 @@ type fakeKeys struct {
 	agree map[string]*ecdh.PrivateKey
 	ecdhN atomic.Int64
 	fail  atomic.Bool
+
+	// The root layer (wrapped_fakes_test.go).
+	root root
 }
 
 func newFakeKeys(decl []purpose.Declaration) *fakeKeys {
@@ -55,7 +58,7 @@ func (f *fakeKeys) declared(name string) (purpose.Declaration, bool) {
 }
 
 func (f *fakeKeys) Capabilities(context.Context, *connect.Request[keyv1alpha1.CapabilitiesRequest]) (*connect.Response[keyv1alpha1.CapabilitiesResponse], error) {
-	out := &keyv1alpha1.CapabilitiesResponse{Store: "fake", Algorithms: []string{purpose.ES384, purpose.ES256, purpose.RS256, purpose.ECDHP384}}
+	out := &keyv1alpha1.CapabilitiesResponse{Store: "fake", Algorithms: []string{purpose.ES384, purpose.ES256, purpose.RS256, purpose.ECDHP384, purpose.ROOT}}
 	for _, d := range f.decl {
 		out.Purposes = append(out.Purposes, d.Info())
 	}

@@ -21,10 +21,14 @@ func recipientLabel(pub *ecdh.PublicKey) string {
 // thumbprint is the JWK thumbprint of RFC 7638, section 3.2, of a P-384 key: SHA-256 of the JSON object with the members crv, kty, x and
 // y in that order and no white space, the coordinates at the full length of the curve (RFC 7518, section 6.2.1.2).
 func thumbprint(pub *ecdh.PublicKey) [32]byte {
-	point := pub.Bytes() // 0x04 | X | Y
+	return jwkThumbprint("P-384", pub.Bytes())
+}
+
+// jwkThumbprint is the RFC 7638 thumbprint of an EC key on the named curve, from its uncompressed point (0x04 | X | Y).
+func jwkThumbprint(crv string, point []byte) [32]byte {
 	n := (len(point) - 1) / 2
 	enc := base64.RawURLEncoding
-	j := `{"crv":"P-384","kty":"EC","x":"` + enc.EncodeToString(point[1:1+n]) + `","y":"` + enc.EncodeToString(point[1+n:]) + `"}`
+	j := `{"crv":"` + crv + `","kty":"EC","x":"` + enc.EncodeToString(point[1:1+n]) + `","y":"` + enc.EncodeToString(point[1+n:]) + `"}`
 	return sha256.Sum256([]byte(j))
 }
 

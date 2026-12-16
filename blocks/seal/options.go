@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
@@ -21,6 +22,9 @@ const (
 	UseSeal Use = iota + 1 // Seal and Open, under a data key of the purpose
 	UseMac                 // Mac, under a data key of the purpose
 	UseSign                // Sign and PublicKey, by the purpose's key in the key store
+	// UseSignWrapped is SignWrapped: a signing pair that the caller keeps as a blob under the root, opened in the block's memory (record
+	// 0050). It is a working purpose (ClassWorking) and never an anchor purpose (record 0049).
+	UseSignWrapped
 )
 
 func (u Use) String() string {
@@ -31,6 +35,8 @@ func (u Use) String() string {
 		return "mac"
 	case UseSign:
 		return "sign"
+	case UseSignWrapped:
+		return "sign_wrapped"
 	}
 	return fmt.Sprintf("Use(%d)", int(u))
 }
@@ -45,14 +51,29 @@ type Purpose struct {
 	// code must never be given to another purpose while an envelope sealed under it lives. sluis's codes are data 1, evidence 2,
 	// cookie 3, grant 4, chain 5 and credential 6.
 	Code byte
-	// Algorithm is the algorithm of a UseSign purpose's key: purpose.ES384, purpose.ES256 or purpose.RS256.
+	// Algorithm is the algorithm of a UseSign purpose's key: purpose.ES384, purpose.ES256 or purpose.RS256. A UseSignWrapped purpose
+	// takes purpose.ES384 or purpose.ES256 only.
 	Algorithm string
+	// Class is the class of a signing purpose (record 0049): ClassAnchor or ClassWorking. A UseSignWrapped purpose must declare
+	// ClassWorking: a purpose declared as an anchor purpose refuses a wrapped-key source, so seal.New fails and the host does not start,
+	// and a declaration with no class is refused. A UseSign purpose may declare either, or none (the block holds no key of it: its key
+	// is the key store's); the other uses declare none.
+	Class string
 	// Slot is the PIV slot of a UseSign purpose on a card (purpose.Declaration.Slot); a card driver requires it (record 0021).
 	Slot string
 	// CallerGeneration says that the caller of Mac names the generation of a UseMac purpose's key, at least 1 (sluis's pseudonym key,
 	// whose generation is an epoch). Without it Mac uses the current generation, as Seal does.
 	CallerGeneration bool
 }
+
+// The classes of a signing purpose (record 0049).
+const (
+	// ClassAnchor is a purpose that others rely on as a trust anchor: it signs only through the key port's Sign, with a key that is not
+	// extractable. It is never signed with a wrapped pair.
+	ClassAnchor = "anchor"
+	// ClassWorking is a purpose of per-scope working signing pairs, which may be stored as blobs under the root (record 0050).
+	ClassWorking = "working"
+)
 
 // dataKey says whether the purpose has data keys: UseSeal and UseMac.
 func (p Purpose) dataKey() bool { return p.Use == UseSeal || p.Use == UseMac }
@@ -67,9 +88,11 @@ const (
 	OpMac       Op = "mac"
 	OpSign      Op = "sign"
 	OpPublicKey Op = "public_key"
-	OpRotate    Op = "rotate"
-	OpErase     Op = "erase"
-	OpRewrap    Op = "rewrap"
+	// OpSignWrapped is asked before the block opens a wrapped pair, on every call, whether or not the pair is cached.
+	OpSignWrapped Op = "sign_wrapped"
+	OpRotate      Op = "rotate"
+	OpErase       Op = "erase"
+	OpRewrap      Op = "rewrap"
 	// OpRewrapRemove is asked, after OpRewrap, when a Rewrap also removes the wraps of recipients that are no longer listed.
 	OpRewrapRemove Op = "rewrap_remove"
 	OpMark         Op = "mark_compromised"
@@ -85,9 +108,14 @@ type Request struct {
 	Address []string
 	// Label is the label of OpMac.
 	Label string
-	// Generation is the generation the caller named (OpMac with a caller generation), or 0.
+	// Generation is the generation the caller named (OpMac with a caller generation, OpSignWrapped), or 0.
 	Generation uint32
-	// Content is what OpSign signs, for a host whose rules check what is signed (sluis signs only what parses for the purpose).
+	// Domain is the domain field of the context the caller named (OpSignWrapped).
+	Domain string
+	// KeyID is the kid the caller expects (OpSignWrapped), so that a host's rules can refuse a revoked key before the block opens it.
+	KeyID string
+	// Content is what OpSign and OpSignWrapped sign, for a host whose rules check what is signed (sluis signs only what parses for the
+	// purpose).
 	Content []byte
 	// Authorization is the caller's opaque proof (a sealed grant, say); the block never reads it.
 	Authorization []byte
@@ -146,7 +174,10 @@ const (
 	EventErase  = "wrap.erase"      // the wraps of a scope and purpose were deleted
 	EventRotate = "data_key.rotate" // Reason "limit" when the seal limit made it
 	EventMark   = "generation.compromised"
-	EventRefuse = "refusal"
+	// EventOpenPair is a wrapped signing pair opened through the root (one Decrypt): a cache miss of SignWrapped. It names the purpose,
+	// the scope and the generation, never the blob or the key.
+	EventOpenPair = "wrapped_pair.open"
+	EventRefuse   = "refusal"
 )
 
 // Options is what a host gives the block.
@@ -177,6 +208,14 @@ type Options struct {
 	// CacheTTL is how long an opened data key, and the current generation of a key, stay in memory: DefaultCacheTTL when zero, at most
 	// MaxCacheTTL. It is also the delay until an Erase on another instance takes effect here, when no Rewrap runs in between.
 	CacheTTL time.Duration
+	// RootPurpose is the key port's purpose of the root (algorithm ROOT) that SignWrapped opens its blobs under: the block declares it
+	// to its key driver with the operation decrypt (KeyPurposes), as the server of record 0049, which never encrypts. Default
+	// DefaultRootPurpose. It matters only when the host declares a UseSignWrapped purpose.
+	RootPurpose string
+	// WrappedKeyTTL is how long an opened signing pair of SignWrapped stays in memory: DefaultCacheTTL when zero, at most MaxCacheTTL. The
+	// host sets it below the interval of its generations, because a pair never stays in memory past its generation (docs/seal-block.md,
+	// "Signing with a wrapped pair"); the block does not know that interval.
+	WrappedKeyTTL time.Duration
 	// Observe receives the block's facts; none when nil. It is called on the path of the call, so it must be quick.
 	Observe func(context.Context, Event)
 	// SealsPerGeneration is the most seals one generation of a seal key makes before the block rotates to the next:
@@ -192,6 +231,7 @@ type Options struct {
 // The defaults and limits of Options.
 const (
 	DefaultWrappingPurpose = "wrapping"
+	DefaultRootPurpose     = "root"
 	DefaultSealDomain      = "atoom-seal-v1"
 	DefaultWrapDomain      = "atoom-wrap-v1"
 	DefaultKeyPrefix       = "seal/"
@@ -235,6 +275,12 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 	if o.CacheTTL == 0 {
 		o.CacheTTL = DefaultCacheTTL
 	}
+	if o.WrappedKeyTTL == 0 {
+		o.WrappedKeyTTL = DefaultCacheTTL
+	}
+	if o.RootPurpose == "" {
+		o.RootPurpose = DefaultRootPurpose
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -273,8 +319,14 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 	if o.CacheTTL < 0 || o.CacheTTL > MaxCacheTTL {
 		add("CacheTTL: 0 to %s", MaxCacheTTL)
 	}
+	if o.WrappedKeyTTL < 0 || o.WrappedKeyTTL > MaxCacheTTL {
+		add("WrappedKeyTTL: 0 to %s", MaxCacheTTL)
+	}
 	if !namePattern.MatchString(o.WrappingPurpose) || len(o.WrappingPurpose) > purpose.MaxName {
 		add("WrappingPurpose: not a purpose name")
+	}
+	if !namePattern.MatchString(o.RootPurpose) || len(o.RootPurpose) > purpose.MaxName || o.RootPurpose == o.WrappingPurpose {
+		add("RootPurpose: not a purpose name, or the name of the wrapping purpose")
 	}
 	byName := map[string]Purpose{}
 	codes := map[byte]string{}
@@ -288,6 +340,8 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 			add("%s.Name: not a purpose name (1 to 64 of a-z, 0-9 and '-', no '-' at either end)", where)
 		case p.Name == o.WrappingPurpose:
 			add("%s.Name: the name of the wrapping purpose", where)
+		case p.Name == o.RootPurpose && hasWrapped(o.Purposes):
+			add("%s.Name: the name of the root purpose", where)
 		default:
 			if _, dup := byName[p.Name]; dup {
 				add("%s.Name: declared twice", where)
@@ -301,12 +355,12 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 				add("%s.Code: the code of another purpose", where)
 			}
 			codes[p.Code] = p.Name
-			if p.Algorithm != "" || p.CallerGeneration || p.Slot != "" {
+			if p.Algorithm != "" || p.CallerGeneration || p.Slot != "" || p.Class != "" {
 				add("%s: a seal purpose has a code and nothing else", where)
 			}
 		case UseMac:
-			if p.Code != 0 || p.Algorithm != "" || p.Slot != "" {
-				add("%s: a mac purpose has no code, algorithm or slot", where)
+			if p.Code != 0 || p.Algorithm != "" || p.Slot != "" || p.Class != "" {
+				add("%s: a mac purpose has no code, algorithm, slot or class", where)
 			}
 		case UseSign:
 			if purpose.DigestLen(p.Algorithm) == 0 {
@@ -315,8 +369,27 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 			if p.Code != 0 || p.CallerGeneration {
 				add("%s: a sign purpose has an algorithm, and a slot or none", where)
 			}
+			if p.Class != "" && p.Class != ClassAnchor && p.Class != ClassWorking {
+				add("%s.Class: anchor or working", where)
+			}
+		case UseSignWrapped:
+			if p.Algorithm != purpose.ES384 && p.Algorithm != purpose.ES256 {
+				add("%s.Algorithm: ES384 or ES256", where)
+			}
+			if p.Code != 0 || p.CallerGeneration || p.Slot != "" {
+				add("%s: a wrapped sign purpose has an algorithm and a class, and nothing else", where)
+			}
+			switch p.Class {
+			case ClassWorking:
+			case ClassAnchor:
+				add("%s.Class: an anchor purpose signs with a key that is not extractable and refuses a wrapped-key source (record 0049)", where)
+			case "":
+				add("%s.Class: a signing purpose declares its class, and there is no default (record 0049): working", where)
+			default:
+				add("%s.Class: anchor or working", where)
+			}
 		default:
-			add("%s.Use: UseSeal, UseMac or UseSign", where)
+			add("%s.Use: UseSeal, UseMac, UseSign or UseSignWrapped", where)
 		}
 		byName[p.Name] = p
 	}
@@ -331,9 +404,22 @@ func (o Options) withDefaults() (Options, map[string]Purpose, error) {
 // made by the block and kept only wrapped. The host passes the result, with any purposes of its own, to the driver it starts
 // (Options.Purposes of key/software, key/awskms and key/yubikeypiv, or the --purposes file of a thin main). The wrapping declaration
 // names no slot: a host that gives it to a card driver sets its Slot (out[0]) first, as the card driver takes no slot from a reference map.
+//
+// When the host declares a UseSignWrapped purpose, the declaration also holds the root, DefaultRootPurpose (algorithm ROOT), allowed
+// "decrypt" only: the block is the server of record 0049 and never encrypts. KeyPurposesRoot names the root.
 func KeyPurposes(wrappingPurpose string, purposes []Purpose) []purpose.Declaration {
+	return KeyPurposesRoot(wrappingPurpose, DefaultRootPurpose, purposes)
+}
+
+// KeyPurposesRoot is KeyPurposes for a host that names its root (Options.RootPurpose). The root is declared only when a purpose is
+// UseSignWrapped, and then it is the last declaration. A host whose minter runs on the same driver adds "encrypt" to it for the minter,
+// or declares the root twice on two drivers; the block asks for "decrypt" only.
+func KeyPurposesRoot(wrappingPurpose, rootPurpose string, purposes []Purpose) []purpose.Declaration {
 	if wrappingPurpose == "" {
 		wrappingPurpose = DefaultWrappingPurpose
+	}
+	if rootPurpose == "" {
+		rootPurpose = DefaultRootPurpose
 	}
 	out := []purpose.Declaration{{Name: wrappingPurpose, Algorithm: purpose.ECDHP384, Operations: []purpose.Operation{purpose.Agree}}}
 	for _, p := range purposes {
@@ -341,5 +427,13 @@ func KeyPurposes(wrappingPurpose string, purposes []Purpose) []purpose.Declarati
 			out = append(out, purpose.Declaration{Name: p.Name, Algorithm: p.Algorithm, Operations: []purpose.Operation{purpose.Sign}, Slot: p.Slot})
 		}
 	}
+	if hasWrapped(purposes) {
+		out = append(out, purpose.Declaration{Name: rootPurpose, Algorithm: purpose.ROOT, Operations: []purpose.Operation{purpose.Decrypt}})
+	}
 	return out
+}
+
+// hasWrapped says whether the host declared a UseSignWrapped purpose.
+func hasWrapped(purposes []Purpose) bool {
+	return slices.ContainsFunc(purposes, func(p Purpose) bool { return p.Use == UseSignWrapped })
 }

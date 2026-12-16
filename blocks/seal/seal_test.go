@@ -42,6 +42,7 @@ type setup struct {
 	observe    func(context.Context, seal.Event)
 	limit      uint64
 	reserve    uint32
+	wrappedTTL time.Duration
 }
 
 func start(t *testing.T, s setup) *env {
@@ -71,6 +72,7 @@ func start(t *testing.T, s setup) *env {
 		Installation:       "test",
 		Recipients:         s.recipients,
 		CacheTTL:           s.ttl,
+		WrappedKeyTTL:      s.wrappedTTL,
 		Now:                s.now,
 		Observe:            s.observe,
 		SealsPerGeneration: s.limit,

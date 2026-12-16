@@ -15,6 +15,7 @@ service SealService {
   rpc Mac(MacRequest) returns (MacResponse);                             // HMAC-SHA384 under the data key of a purpose and scope
   rpc Sign(SignRequest) returns (SignResponse);                          // a signature in place, by the key of a signing purpose
   rpc PublicKey(PublicKeyRequest) returns (PublicKeyResponse);           // the public key of a signing purpose
+  rpc SignWrapped(SignWrappedRequest) returns (SignWrappedResponse);     // a signature in place by a signing pair that is stored as a blob under the root (record 0050): the block opens the pair and signs
   rpc Rotate(RotateRequest) returns (RotateResponse);                    // a new generation of a data key; seals move to it, opens of the old go on
   rpc Erase(EraseRequest) returns (EraseResponse);                       // deletes every wrap of a scope, so nothing sealed under it opens again
   rpc Rewrap(RewrapRequest) returns (RewrapResponse);                    // wraps every data key this instance opens for the recipients that lack one, and on request removes the wraps of those no longer listed
@@ -27,6 +28,7 @@ enum Use {
   USE_SEAL = 1;         // Seal and Open, under a data key
   USE_MAC = 2;          // Mac, under a data key
   USE_SIGN = 3;         // Sign and PublicKey, by a key of the key store
+  USE_SIGN_WRAPPED = 4; // SignWrapped, by a signing pair that the caller keeps as a blob under the root; a working purpose only (record 0049)
 }
 
 // CapabilitiesRequest asks what the block serves.
@@ -45,8 +47,9 @@ message PurposeInfo {
   string name = 1;               // the purpose
   Use use = 2;                   // what it is for
   uint32 code = 3;               // USE_SEAL: the byte that names the purpose in an envelope, 1 to 255
-  string algorithm = 4;          // USE_SIGN: "ES384", "ES256" or "RS256"
+  string algorithm = 4;          // USE_SIGN: "ES384", "ES256" or "RS256"; USE_SIGN_WRAPPED: "ES384" or "ES256"
   bool caller_generation = 5;    // USE_MAC: the caller names the generation (an epoch); otherwise the block uses the current one
+  string class = 6;              // a signing purpose's class (record 0049): "anchor" or "working"; USE_SIGN_WRAPPED is always "working"; empty when the host declared none
 }
 
 // SealRequest seals a value under the current data key of a purpose and scope, bound to an address.
@@ -122,6 +125,30 @@ message PublicKeyResponse {
   bytes spki_der = 1;   // SubjectPublicKeyInfo, DER
   string key_id = 2;    // the key port's key_id
   string algorithm = 3; // the purpose's algorithm
+}
+
+// SignWrappedRequest signs content with a signing pair that is stored as a blob under the root (record 0050). The caller holds the blob, as
+// GenerateDataKeyPairWithoutPlaintext of the key port made it, and names the five fields of the context it was made with. The block asks
+// the host's rules first and opens the blob only after they allow the call.
+message SignWrappedRequest {
+  string purpose = 1;            // a USE_SIGN_WRAPPED purpose of the host's declaration; it is also the purpose field of the blob's context
+  string scope = 2;              // the scope of the pair: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-', never '-', and never empty (the context has no empty scope)
+  string domain = 3;             // the domain field of the blob's context: the host's name for its data, 1 to 1024 octets
+  string installation = 4;       // the installation field of the blob's context; it must be the installation the block was started with
+  uint32 generation = 5;         // the generation field of the blob's context
+  bytes blob = 6;                // the pair's private key under the root, 1 to 8192 octets
+  string kid = 7;                // the key the caller expects: the RFC 7638 thumbprint of the pair's public key, base64url of its SHA-256, 43 octets
+  string algorithm = 8;          // "ES256" or "ES384"; it must be the algorithm of the purpose's declaration
+  bytes content = 9;             // what is signed; the host's rules may check it first, the block hashes it for the algorithm, at most 1 MiB
+  bytes authorization = 10;      // opaque to the block: handed to the host's rules
+}
+
+// SignWrappedResponse carries the signature.
+message SignWrappedResponse {
+  bytes signature_der = 1;       // ASN.1 DER
+  bytes signature_raw = 2;       // the raw r||s of a JWS (RFC 7518, section 3.4)
+  string kid = 3;                // the kid of the key that signed: the RFC 7638 thumbprint of its public key, the same as the request's
+  string algorithm = 4;          // the purpose's algorithm
 }
 
 // RotateRequest makes a new generation of the data key of a purpose and scope.
