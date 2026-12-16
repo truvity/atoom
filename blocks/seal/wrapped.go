@@ -432,6 +432,9 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 		// makes the open stale: it is never kept (openPair). RevokeWrapped puts the pair in the set before it moves the epoch, so a call
 		// that read the epoch after the move sees the set.
 		epoch := b.wipeEpoch.Load()
+		if b.afterEpoch != nil {
+			b.afterEpoch()
+		}
 		// Every attempt asks for the window, the set and the rules again: a retry is a new decision, and time has passed.
 		start, end, ok := window(p, ref.generation)
 		if now := b.opts.Now(); !ok || now.Before(start) || !now.Before(end) {
@@ -519,6 +522,9 @@ func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1al
 	}
 	r := revokedRef{purpose: p.Name, scope: m.GetScope(), generation: m.GetGeneration(), kid: m.GetKid()}
 	b.refusePair(r, end)
+	if b.betweenRevoke != nil {
+		b.betweenRevoke()
+	}
 	b.staleFlights(func(f flightRef) bool {
 		return f.purpose == r.purpose && f.scope == r.scope && f.generation == r.generation && f.kid == r.kid
 	})

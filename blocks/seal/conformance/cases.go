@@ -42,6 +42,7 @@ func Cases() []Case {
 		{"sign_verifies_under_the_public_key", sign},
 		{"what_is_not_a_call_is_refused", refusals},
 		{"sign_wrapped_refuses_what_is_not_a_wrapped_purpose", signWrappedRefusals},
+		{"revoke_wrapped_refuses_what_is_not_a_wrapped_purpose", revokeWrappedRefusals},
 		{"seals_rotate_before_the_limit", sealLimit},
 		{"a_compromised_generation_seals_no_more", compromised},
 		{"rewrap", rewrapCase},
@@ -613,6 +614,23 @@ func signWrappedRefusals(ctx context.Context, k *Kit) error {
 		}))
 		if e := refused(err, connect.CodeInvalidArgument, seal.ReasonPurpose); e != nil {
 			return fmt.Errorf("sign_wrapped of %s: %w", p, e)
+		}
+	}
+	return nil
+}
+
+// revokeWrappedRefusals holds the block to RevokeWrapped's first rule without a root, as signWrappedRefusals does for SignWrapped: a
+// purpose that is not a wrapped signing purpose of the declaration is refused by the form of the call (invalid_argument, reason
+// purpose), before the rules, and nothing is stored. The kit cannot go further: it declares no wrapped purpose, so it cannot make a
+// wrapped pair (that needs a root, which the memory drivers do not serve), and it cannot show that a revoked pair is refused by
+// SignWrapped. That is tested by the block's own tests, over a root.
+func revokeWrappedRefusals(ctx context.Context, k *Kit) error {
+	for _, p := range []string{"kit-undeclared", PurposeSeal, PurposeMac, PurposeES384, PurposeES256, PurposeRS256} {
+		_, err := k.Client.RevokeWrapped(ctx, connect.NewRequest(&sealv1alpha1.RevokeWrappedRequest{
+			Purpose: p, Scope: k.Scope("wrapped"), Generation: 1, Kid: strings.Repeat("A", 43),
+		}))
+		if e := refused(err, connect.CodeInvalidArgument, seal.ReasonPurpose); e != nil {
+			return fmt.Errorf("revoke_wrapped of %s: %w", p, e)
 		}
 	}
 	return nil

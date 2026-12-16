@@ -82,6 +82,12 @@ type Block struct {
 	rootKeyID string
 	// afterGet is a seam of the tests, called between the cache lookup of SignWrapped and the use of the entry.
 	afterGet func()
+	// afterEpoch is a seam of the tests, called in SignWrapped between the read of the wipe epoch and the check of the set of the revoked:
+	// the two reads whose order RevokeWrapped relies on.
+	afterEpoch func()
+	// betweenRevoke is a seam of the tests, called in RevokeWrapped between the two steps whose order SignWrapped relies on: the put in
+	// the set of the revoked and the move of the wipe epoch.
+	betweenRevoke func()
 
 	budgetMu sync.Mutex
 	budgets  map[keyRef]*budget

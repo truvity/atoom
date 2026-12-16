@@ -227,3 +227,105 @@ func TestASealRefusalOfRevokeWrappedFailsTheRevoke(t *testing.T) {
 	err = signAround(host, pair)
 	wantRefusal(t, err, connect.CodeFailedPrecondition, seal.ReasonRevoked)
 }
+
+// sealRevokeReasons are the reasons of the facts of the calls to the seal block's RevokeWrapped for a kid, in order: "" is a call that the
+// seal block took.
+func (e *wrappedEnv) sealRevokeReasons(kid string) []string {
+	var out []string
+	for _, ev := range e.events {
+		if ev.Action == token.EventSealRevoke && ev.Kid == kid {
+			out = append(out, ev.Reason)
+		}
+	}
+	return out
+}
+
+// A retirement that the seal host's rules keep refusing is asked again with a wait that doubles from a second to a minute, by the block's
+// clock, and not at every read of the ring; the fact is made at the first failure and when the wait reaches the minute, once, and not for
+// a read that the wait skips. When the rules let it through the call is made, the pair is refused, and nothing is asked again.
+func TestAPersistentDenialOfARetirementIsAskedAgainWithABackoff(t *testing.T) {
+	var asked atomic.Int64
+	var deny atomic.Bool
+	deny.Store(true)
+	rules := seal.RulesFunc(func(_ context.Context, r seal.Request) (seal.Decision, error) {
+		if r.Op == seal.OpRevokeWrapped {
+			asked.Add(1)
+			if deny.Load() {
+				return seal.Decision{}, errors.New("not you")
+			}
+		}
+		return seal.Decision{}, nil
+	})
+	e := newWrappedRules(t, nil, rules)
+	pair := e.ring().GetKeys()[0]
+	srv, host := e.serverOn()
+	if _, err := e.sign(srv); err != nil {
+		t.Fatal(err)
+	}
+	// The minter revokes the pair: it has no seal block, so the call to the seal block is the server's, at its next read of the ring.
+	if err := e.revoke(e.minter, pair.GetKid()); err != nil {
+		t.Fatal(err)
+	}
+	wantCalls := func(what string, want int64) {
+		t.Helper()
+		if got := asked.Load(); got != want {
+			t.Fatalf("%s: the seal host's rules were asked %d times for a RevokeWrapped, want %d", what, got, want)
+		}
+	}
+
+	// The first read after the revocation makes the call, and the reads of the same moment make none.
+	e.reconcile(srv)
+	wantCalls("the first read", 1)
+	for range 5 {
+		e.reconcile(srv)
+		_, _ = e.sign(srv) // a Sign reads the ring as well
+	}
+	wantCalls("five more reads at the same moment", 1)
+
+	// The wait doubles: 1, 2, 4, 8, 16, 32 seconds and then 60 for as long as the rules refuse. A read a millisecond short of it makes no
+	// call, and one at it makes the next.
+	calls := int64(1)
+	for _, wait := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60, 60} {
+		wait *= time.Second
+		e.clock.add(wait - time.Millisecond)
+		e.reconcile(srv)
+		wantCalls("a read a millisecond before the wait ends", calls)
+		e.clock.add(time.Millisecond)
+		e.reconcile(srv)
+		calls++
+		wantCalls("a read when the wait ends", calls)
+	}
+	// One fact for the first failure and one for the failure that brought the wait to the cap, with the seal host's reason: none for the
+	// failures between, and none for a read that the wait skipped.
+	if got := e.sealRevokeReasons(pair.GetKid()); len(got) != 2 || got[0] != seal.ReasonRule || got[1] != seal.ReasonRule {
+		t.Fatalf("the facts of the calls to the seal block are %q, want two refusals by the rules", got)
+	}
+	// The pair is not refused in the seal block, which was never told.
+	if err := signAround(host, pair); err != nil {
+		t.Fatalf("a seal block that was never told: %v", err)
+	}
+
+	// The rules let the call through: the next call after the wait takes, the fact has no reason, and the pair is refused.
+	deny.Store(false)
+	e.clock.add(time.Minute - time.Millisecond)
+	e.reconcile(srv)
+	wantCalls("a read before the wait ends", calls)
+	e.clock.add(time.Millisecond)
+	e.reconcile(srv)
+	calls++
+	wantCalls("the read that takes", calls)
+	if got := e.sealRevokeReasons(pair.GetKid()); len(got) != 3 || got[2] != "" {
+		t.Fatalf("the facts of the calls to the seal block are %q, want a third with no reason", got)
+	}
+	wantRefusal(t, signAround(host, pair), connect.CodeFailedPrecondition, seal.ReasonRevoked)
+
+	// Nothing is asked again, however long the pair stays in the ring.
+	for range 3 {
+		e.clock.add(time.Minute)
+		e.reconcile(srv)
+	}
+	wantCalls("reads after the call took", calls)
+	if got := len(e.sealRevokeReasons(pair.GetKid())); got != 3 {
+		t.Fatalf("%d facts, want 3", got)
+	}
+}

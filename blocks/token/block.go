@@ -66,10 +66,27 @@ type Block struct {
 	// refused is the wrapped pairs that this process has told the seal block to refuse, by retirement (refuseRetired): each once.
 	refusedMu sync.Mutex
 	refused   map[refusedPair]struct{}
+	// sealBackoff is, for a pair whose retirement the seal block did not take, when this process may try again (refuseRetired). It is
+	// guarded by refusedMu, like refused, and an entry goes when the call succeeds or the pair leaves the ring.
+	sealBackoff map[refusedPair]*backoff
 }
 
 // refusedPair names a wrapped pair of a ring purpose that the seal block was told to refuse.
 type refusedPair struct{ purpose, kid string }
+
+// backoff is the wait before the next RevokeWrapped for a pair that the seal block did not take: it starts at sealBackoffStart, doubles
+// at each failure up to sealBackoffCap, and is dropped on success.
+type backoff struct {
+	next   time.Time     // the time before which no call is made
+	delay  time.Duration // the wait that was set at the last failure
+	capped bool          // the fact of reaching the cap has been observed
+}
+
+// The backoff of the retirement path (refuseRetired): the wait after the first failed RevokeWrapped for a pair, and the longest wait.
+const (
+	sealBackoffStart = time.Second
+	sealBackoffCap   = time.Minute
+)
 
 // currentKey is the current key of a purpose as the block last read it.
 type currentKey struct {
@@ -98,6 +115,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 	b := &Block{
 		opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{},
 		sealOverlap: map[string]time.Duration{}, refused: map[refusedPair]struct{}{},
+		sealBackoff: map[refusedPair]*backoff{},
 	}
 	if err := b.checkRoots(ctx); err != nil {
 		return nil, err

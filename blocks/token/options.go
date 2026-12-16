@@ -326,8 +326,9 @@ const (
 	EventSign = "token.sign"
 	EventRing = "token.ring"
 	// EventSealRevoke is a server's call to the seal block's RevokeWrapped for a wrapped pair that the ring revoked or retired: with no
-	// Reason when the seal block took it, and with the reason when it did not (a retirement is then tried again at the next call that
-	// reads the ring).
+	// Reason when the seal block took it, and with the reason when it did not. A retirement that failed is tried again after a wait that
+	// doubles from a second to a minute, and only the first failure of a pair and the one that brings the wait to the minute are
+	// reported; a Revoke that failed is reported every time and is not waited on.
 	EventSealRevoke = "token.seal_revoke"
 	EventRefuse     = "refusal"
 )

@@ -302,6 +302,72 @@ func TestRevokeWrappedBetweenTheLookupAndTheUse(t *testing.T) {
 	}
 }
 
+// The order the two calls rely on is pinned from both sides. SignWrapped reads the wipe epoch before it checks the set of the revoked, and
+// RevokeWrapped puts the pair in the set before it moves the epoch: a sign that read the epoch after the move then sees the set, and one
+// that read it before is made stale by the move. Either order reversed leaves a sign that no check catches. The tests land the other call
+// exactly between the two steps, which no ordinary run does.
+
+// A RevokeWrapped that lands between the read of the epoch and the check of the set is seen by the check. With the check first, the sign
+// would pass it, read the epoch after the revocation moved it, and sign with a pair that the revocation had already refused.
+func TestRevokeWrappedBetweenTheEpochAndTheSetCheckIsSeen(t *testing.T) {
+	e := startW(t, setup{purposes: wrappedOnly(nil)})
+	p := e.mint(t, wsES256, "tenant-1", wGen)
+	var once sync.Once
+	e.block.SetAfterEpoch(func() {
+		once.Do(func() {
+			if err := e.revokeWrapped(p.revokeRequest()); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	res, err := e.signWrapped(p.request("x"))
+	wantRefusal(t, "a revocation between the epoch and the set check", err, connect.CodeFailedPrecondition, seal.ReasonRevoked, "kid")
+	if res != nil {
+		t.Fatal("a refusal that carries a signature")
+	}
+	if n := e.keys.root.decryptN.Load(); n != 0 {
+		t.Fatalf("%d opens, want 0: the pair was refused before the root was asked", n)
+	}
+	if n := e.block.CachedPairs(); n != 0 {
+		t.Fatalf("%d pairs cached, want 0", n)
+	}
+}
+
+// A SignWrapped that runs between the put in the set and the move of the epoch is refused by the set. With the epoch moved first, the sign
+// would read the new epoch, find the set empty, open the pair and keep it, and no later step of the revocation would make it stale.
+func TestSignWrappedBetweenTheSetAndTheEpochMoveIsRefused(t *testing.T) {
+	e := startW(t, setup{purposes: wrappedOnly(nil)})
+	p := e.mint(t, wsES256, "tenant-1", wGen)
+	type outcome struct {
+		res *sealv1alpha1.SignWrappedResponse
+		err error
+	}
+	got := make(chan outcome, 1) // the seam runs on the server's goroutine: the channel carries the result back
+	var once sync.Once
+	e.block.SetBetweenRevoke(func() {
+		once.Do(func() {
+			res, err := e.signWrapped(p.request("x"))
+			got <- outcome{res, err}
+		})
+	})
+	if err := e.revokeWrapped(p.revokeRequest()); err != nil {
+		t.Fatal(err)
+	}
+	var o outcome
+	select {
+	case o = <-got:
+	default:
+		t.Fatal("the seam between the two steps of the revocation was not reached")
+	}
+	wantRefusal(t, "a sign between the set and the epoch move", o.err, connect.CodeFailedPrecondition, seal.ReasonRevoked, "kid")
+	if o.res != nil {
+		t.Fatal("a refusal that carries a signature")
+	}
+	if n := e.block.CachedPairs(); n != 0 {
+		t.Fatalf("%d pairs cached, want 0", n)
+	}
+}
+
 // The call is on the wire: Capabilities of a host with no wrapped purpose still serves it, and it refuses every purpose that is not a
 // wrapped one.
 func TestRevokeWrappedIsRefusedOnAHostWithNoWrappedPurpose(t *testing.T) {

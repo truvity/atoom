@@ -559,6 +559,7 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 		}
 		b.refusedMu.Lock()
 		b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = struct{}{}
+		delete(b.sealBackoff, refusedPair{purpose: p.Name, kid: m.GetKid()})
 		b.refusedMu.Unlock()
 	}
 	return connect.NewResponse(&tokenv1alpha1.RevokeResponse{Changed: len(changes) > 0}), nil
