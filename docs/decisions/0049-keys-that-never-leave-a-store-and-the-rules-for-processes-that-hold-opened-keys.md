@@ -14,9 +14,9 @@ Today only the card driver hardens its process. [`pinmem_linux.go`](../../key/yu
 
 ### A hard rule for anchor purposes
 
-These purposes sign only through the key port's `Sign`, with a key that is not extractable (a KMS asymmetric key, or a card). They are the **anchor purposes**:
+These purposes sign only through the key port's `Sign`, with a key that is not extractable (a KMS asymmetric key, or a card). On a development or test host, a key that the software driver made and keeps behind its own `Sign` also qualifies: it is a key of the store, not a wrapped-key source. A production host binds a KMS key or a card for every anchor purpose. They are the **anchor purposes**:
 
-- the publisher keys of signed documents;
+- the publisher keys of signed documents, and release-signing keys (an OpenPGP release key, for example);
 - the signers of an audit catalogue and of a log checkpoint;
 - certificate authorities;
 - custody keys (break-glass, unseal);
@@ -84,7 +84,7 @@ The deployment has these alerts live before its first production installation:
 - **A leaked `Decrypt` permission opens working keys and never an anchor key.** The anchor keys stay in a KMS or a card, and a leaked permission gives only signatures while it lasts.
 - **The server cannot make a key.** It has no `Encrypt`. A scope's first key, and each next generation, is made ahead by the minter. The seal block's "makes a missing key on first need" and its own rotation at the seal limit change for the root drivers. This is in the open list below.
 - **The pages change with the code.** The key port page, the pages of the drivers and the plan are written when the code is built. This record names the rules.
-- **The hardening package is new shared code.** Every thin main and every host that holds opened keys calls it. The card driver's PIN memory moves onto it.
+- **The hardening package is new shared code.** Every thin main and every host that holds opened keys calls it. It is a call that the host makes, never a step inside a driver's constructor, so a driver that a host links in process still builds on a platform that lacks a step. The card driver's PIN memory moves onto it.
 - **What stays with the deployment:** the key policy, the alerts, the published minting time and the hosts that run each driver. atoom documents them and checks what a driver can see.
 
 ## Roads not taken
