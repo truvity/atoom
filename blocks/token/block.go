@@ -34,8 +34,10 @@ const (
 	ReasonRing      = "ring"       // the ring cannot be read or written
 	ReasonTime      = "time"       // a confirmation of a time after now
 	// The reasons of a wrapped-pair ring (record 0050).
-	ReasonRole = "role" // a Sign on an instance that is a minter: it holds no opened pair
-	ReasonRoot = "root" // the root layer of the key port did not answer, or refused for a reason of its own
+	ReasonRole        = "role"         // a Sign on an instance that is a minter: it signs nothing
+	ReasonRoot        = "root"         // the root layer of the key port (a minter's) or of the seal block's host (a server's Sign) did not answer, or refused for a reason of its own
+	ReasonContext     = "context"      // the encryption context of a pair is one that the key port's rule (purpose.ValidateContext) refuses
+	ReasonSealPurpose = "seal_purpose" // token.New of a server: the seal block's declaration of a wrapped-pair purpose does not fit the ring (failed_precondition)
 )
 
 // The limits of a call.
@@ -56,9 +58,6 @@ type Block struct {
 
 	mu      sync.Mutex
 	current map[string]*currentKey
-	// opened holds the opened private keys of wrapped pairs, by purpose and kid: memory only, used only while the ring says the key is
-	// active, and dropped when it is not (wrapped.go).
-	opened map[string]*openedPair
 }
 
 // currentKey is the current key of a purpose as the block last read it.
@@ -85,9 +84,15 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 			served[p.GetName()] = p
 		}
 	}
-	b := &Block{opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{}, opened: map[string]*openedPair{}}
+	b := &Block{opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{}}
 	if err := b.checkRoots(ctx); err != nil {
 		return nil, err
+	}
+	if opts.Role == RoleServer {
+		// A server signs a wrapped pair through the seal block, which holds the root and the window: its declaration must fit the ring.
+		if err := checkSealPurposes(opts.Purposes, served); err != nil {
+			return nil, err
+		}
 	}
 	b.opts.Purposes = make([]Purpose, 0, len(opts.Purposes))
 	for _, p := range opts.Purposes {

@@ -2,10 +2,10 @@
 // A host in another language reaches the block through it (record 0008: one implementation, in Go; sluis's Rust signer is such a host).
 //
 //	token serve --socket PATH --purposes FILE --seal-socket PATH [--store-socket PATH] [--node NAME] [--ring-prefix PREFIX]
-//	            [--allow-uid UID]... [--allow-any-uid] [--socket-gid GID] [--socket-mode MODE]
-//	token serve --socket PATH --purposes FILE --key-socket PATH --store-socket PATH --installation NAME [--node NAME] [--ring-prefix PREFIX]
-//	            [the guard flags]
-//	token serve --socket PATH --purposes FILE --store-socket PATH --role minter|server --installation NAME --root-socket PATH
+//	            [--role server --installation NAME] [--allow-uid UID]... [--allow-any-uid] [--socket-gid GID] [--socket-mode MODE]
+//	token serve --socket PATH --purposes FILE --key-socket PATH --store-socket PATH --installation NAME [--role server] [--node NAME]
+//	            [--ring-prefix PREFIX] [the guard flags]
+//	token serve --socket PATH --purposes FILE --store-socket PATH --role minter --installation NAME --root-socket PATH
 //	            [--node NAME] [--ring-prefix PREFIX] [the guard flags]      (every purpose a wrapped-pair ring: no seal block)
 //	token key-purposes --purposes FILE
 //	token check --purposes FILE
@@ -22,11 +22,14 @@
 // which a declaration with a ring requires also with --seal-socket; --node names the node of this instance (the holder of the keys of its
 // slots).
 //
-// A purpose with a wrapped-pair ring (record 0050) holds no slot and needs no seal purpose: the block mints the pairs and keeps them as
-// blobs under a ROOT purpose of the key driver on --root-socket (--key-socket when it hosts seal on the same driver). --role says what
-// this process may do on that root, and there is no default: a minter makes the next generation ahead and signs nothing, a server opens
-// the active pair and signs in memory. The key driver's own declaration of the root purpose must agree (encrypt only for a minter,
-// decrypt only for a server), or the process does not start. --installation is the installation of the encryption context.
+// A purpose with a wrapped-pair ring (record 0050) holds no slot. --role says what this process does with its pairs, and there is no
+// default. A minter makes the next generation ahead through a ROOT purpose of the key driver on --root-socket (--key-socket when it is
+// the same driver), keeps the pairs as blobs in the ring, and signs nothing: its root is declared encrypt only, and it needs no seal block
+// for those purposes. A server signs through the seal block's SignWrapped, which opens the blob under its own root and signs in its own
+// memory: it needs the seal block (--seal-socket, or a block hosted here over --key-socket whose root purpose is declared decrypt only,
+// token key-purposes prints it), holds no root of its own and takes no --root-socket. The seal block declares each wrapped purpose with
+// the ring's interval and an overlap at least as long as the ring's, or the server does not start. --installation is the installation of
+// the encryption context, and the seal block's own.
 //
 // The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers. The guard is the access rule of this main: every caller it admits may sign by every purpose, so a host
@@ -113,7 +116,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	node := fs.String("node", "", "the node of this instance, for the rings")
 	ringPrefix := fs.String("ring-prefix", "", "the prefix of the rings' items in the store (token-ring/ when empty)")
 	role := fs.String("role", "", "minter or server: this instance's role on the root of the wrapped pairs (required with a wrapped-pair ring)")
-	rootSocket := fs.String("root-socket", "", "the key driver on this socket serves the root of the wrapped pairs (--key-socket when empty)")
+	rootSocket := fs.String("root-socket", "", "a minter's: the key driver on this socket serves the root that makes the wrapped pairs (--key-socket when empty)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -127,21 +130,28 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		return 2
 	}
 	wrapped := slices.ContainsFunc(decls, func(p token.Purpose) bool { return p.Ring != nil && p.Ring.Wrapped != nil })
-	// A host whose purposes are all wrapped pairs has no seal block to call: the pairs are the block's own.
-	needSeal := slices.ContainsFunc(decls, func(p token.Purpose) bool { return p.Ring == nil || p.Ring.Wrapped == nil })
-	hosted := *keySocket != "" || (needSeal && (*installation != "" || (*storeSocket != "" && *sealSocket == "")))
+	minter, server := wrapped && *role == string(token.RoleMinter), wrapped && *role == string(token.RoleServer)
+	// The seal block is called for every purpose of a key of the key port, and by a server for the wrapped pairs (record 0050): it opens
+	// them under its own root and signs. A minter of wrapped pairs only has no seal block to call, it makes the pairs on --root-socket.
+	needSeal := server || slices.ContainsFunc(decls, func(p token.Purpose) bool { return p.Ring == nil || p.Ring.Wrapped == nil })
 	switch {
-	case needSeal && hosted == (*sealSocket != ""):
+	case needSeal && (*sealSocket != "") == (*keySocket != ""):
 		_, _ = fmt.Fprintln(stderr, "token serve: --seal-socket, or --key-socket, --store-socket and --installation")
 		return 2
-	case needSeal && hosted && (*keySocket == "" || *storeSocket == "" || *installation == ""):
+	case needSeal && *sealSocket == "" && (*storeSocket == "" || *installation == ""):
 		_, _ = fmt.Fprintln(stderr, "token serve: --key-socket, --store-socket and --installation go together")
 		return 2
-	case wrapped && (*role != string(token.RoleMinter) && *role != string(token.RoleServer)):
+	case wrapped && !minter && !server:
 		_, _ = fmt.Fprintln(stderr, "token serve: a purpose has a wrapped-pair ring: --role is minter or server (there is no default)")
 		return 2
-	case wrapped && (*installation == "" || (*rootSocket == "" && *keySocket == "")):
-		_, _ = fmt.Fprintln(stderr, "token serve: a purpose has a wrapped-pair ring: --installation and --root-socket (or --key-socket) are required")
+	case wrapped && *installation == "":
+		_, _ = fmt.Fprintln(stderr, "token serve: a purpose has a wrapped-pair ring: --installation is required (the installation of its encryption context)")
+		return 2
+	case minter && *rootSocket == "" && *keySocket == "":
+		_, _ = fmt.Fprintln(stderr, "token serve: a minter makes the pairs through the root layer of the key port: --root-socket (or --key-socket) is required")
+		return 2
+	case server && *rootSocket != "":
+		_, _ = fmt.Fprintln(stderr, "token serve: --root-socket is the minter's; a server holds no root, its seal block opens the pairs (--seal-socket, or --key-socket whose root declares decrypt only)")
 		return 2
 	case !wrapped && (*role != "" || *rootSocket != ""):
 		_, _ = fmt.Fprintln(stderr, "token serve: --role and --root-socket are for a wrapped-pair ring, and no purpose has one")
@@ -158,7 +168,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	opts := token.Options{Purposes: decls, Rules: token.AllowAll(), Node: *node, RingPrefix: *ringPrefix}
 	if needSeal {
-		sealClient, closeSeal, err := sealFor(ctx, decls, *sealSocket, *keySocket, *storeSocket, *installation)
+		sealClient, closeSeal, err := sealFor(ctx, decls, minter, *sealSocket, *keySocket, *storeSocket, *installation)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "token serve:", err)
 			if errors.Is(err, errUsage) {
@@ -170,12 +180,14 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		opts.Seal = sealClient
 	}
 	if wrapped {
+		opts.Role, opts.Installation = token.Role(*role), *installation
+	}
+	if minter {
 		root := *rootSocket
 		if root == "" {
 			root = *keySocket
 		}
 		opts.Keys = keyv1alpha1connect.NewKeyStoreServiceClient(atoomsocket.Client(root), "http://key", call.ClientOptions()...)
-		opts.Role, opts.Installation = token.Role(*role), *installation
 	}
 	if *storeSocket != "" {
 		opts.Items = storev1alpha1connect.NewItemServiceClient(atoomsocket.Client(*storeSocket), "http://store", call.ClientOptions()...)
@@ -193,12 +205,21 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	return 0
 }
 
-// sealFor is the client of the seal block: on a socket, or a block hosted here over a key driver and a store driver.
-func sealFor(ctx context.Context, decls []token.Purpose, sealSocket, keySocket, storeSocket, installation string) (sealv1alpha1connect.SealServiceClient, func(), error) {
+// sealFor is the client of the seal block: on a socket, or a block hosted here over a key driver and a store driver. A block hosted here
+// declares the wrapped-pair purposes (seal.UseSignWrapped, with the root that token.SealRoot names, declared with decrypt only) for a
+// server, which signs through it; a minter makes the pairs and opens none, so its hosted block declares the other purposes only.
+func sealFor(ctx context.Context, decls []token.Purpose, minter bool, sealSocket, keySocket, storeSocket, installation string) (sealv1alpha1connect.SealServiceClient, func(), error) {
 	if sealSocket != "" {
 		return sealv1alpha1connect.NewSealServiceClient(atoomsocket.Client(sealSocket), "http://seal", call.ClientOptions()...), func() {}, nil
 	}
+	if minter {
+		decls = slices.DeleteFunc(slices.Clone(decls), func(p token.Purpose) bool { return p.Ring != nil && p.Ring.Wrapped != nil })
+	}
 	ps, err := token.SealPurposes(decls)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: --purposes: %w", errUsage, err)
+	}
+	root, err := token.SealRoot(decls)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: --purposes: %w", errUsage, err)
 	}
@@ -208,6 +229,7 @@ func sealFor(ctx context.Context, decls []token.Purpose, sealSocket, keySocket, 
 		Purposes:     ps,
 		Rules:        seal.AllowAll(), // the token block in this process is its one caller
 		Installation: installation,
+		RootPurpose:  root,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -226,7 +248,12 @@ func keyPurposes(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "token key-purposes:", err)
 		return 2
 	}
-	set, err := purpose.New(seal.KeyPurposes("", ps))
+	root, err := token.SealRoot(decls)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "token key-purposes:", err)
+		return 2
+	}
+	set, err := purpose.New(seal.KeyPurposesRoot("", root, ps))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "token key-purposes:", err)
 		return 1

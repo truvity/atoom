@@ -38,9 +38,22 @@ type Keys struct {
 	agree map[string]*ecdh.PrivateKey
 	liar  map[string]crypto.Signer // signs in place of the purpose's key
 
+	// Root, when set, is the root layer behind this key store: its Decrypt is the Decrypt of the store, as a key driver that serves a ROOT
+	// purpose beside its signing purposes does (the seal host of a wrapped pair). The declaration of the purposes, the root's among them,
+	// is Decl.
+	Root *Root
+
 	PublicKeys atomic.Int64
 	Signs      atomic.Int64
 	Fail       atomic.Bool
+}
+
+// Decrypt is the root's, when there is one.
+func (f *Keys) Decrypt(ctx context.Context, req *connect.Request[keyv1alpha1.DecryptRequest]) (*connect.Response[keyv1alpha1.DecryptResponse], error) {
+	if f.Root == nil {
+		return f.UnimplementedKeyStoreServiceHandler.Decrypt(ctx, req)
+	}
+	return f.Root.Decrypt(ctx, req)
 }
 
 // NewKeys is a stand-in that serves the declared purposes, with no key until Ensure.

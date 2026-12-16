@@ -94,10 +94,13 @@ func TestAWrappedPairRingNeedsItsRoleAndItsRoot(t *testing.T) {
 	decl := wrappedDeclaration(t, dir)
 	base := []string{"serve", "--socket", dir + "/t", "--purposes", decl, "--store-socket", dir + "/s"}
 	for name, extra := range map[string][]string{
-		"no role":             {"--installation", "i", "--root-socket", "r"},
-		"a role that is none": {"--role", "both", "--installation", "i", "--root-socket", "r"},
-		"no installation":     {"--role", "server", "--root-socket", "r"},
-		"no root":             {"--role", "server", "--installation", "i"},
+		"no role":                         {"--installation", "i", "--root-socket", "r"},
+		"a role that is none":             {"--role", "both", "--installation", "i", "--root-socket", "r"},
+		"no installation":                 {"--role", "server", "--seal-socket", "q"},
+		"a server with no seal block":     {"--role", "server", "--installation", "i"},
+		"a server with a root of its own": {"--role", "server", "--installation", "i", "--seal-socket", "q", "--root-socket", "r"},
+		"a minter with no root":           {"--role", "minter", "--installation", "i"},
+		"a minter with no installation":   {"--role", "minter", "--root-socket", "r"},
 	} {
 		var out, errb bytes.Buffer
 		if code := run(append(append([]string{}, base...), extra...), &out, &errb); code != 2 {
@@ -109,7 +112,8 @@ func TestAWrappedPairRingNeedsItsRoleAndItsRoot(t *testing.T) {
 	if code := run([]string{"serve", "--socket", dir + "/t", "--purposes", declarationFile(t, dir), "--seal-socket", "s", "--role", "server"}, &out, &errb); code != 2 {
 		t.Errorf("a role with no wrapped pair: exit %d, want 2 (%s)", code, errb.String())
 	}
-	// The declaration checks, and a block that has no slot asks the key driver for no seal purpose.
+	// The declaration checks, and a block that has no slot asks the key driver for no signing purpose of its own: the seal host that signs
+	// the pairs declares the ring's root, for decrypt only (a server holds no right to encrypt).
 	if code := run([]string{"check", "--purposes", decl}, &out, &errb); code != 0 {
 		t.Fatalf("check: exit %d: %s", code, errb.String())
 	}
@@ -119,6 +123,14 @@ func TestAWrappedPairRingNeedsItsRoleAndItsRoot(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "client-assertion") {
 		t.Fatalf("a wrapped pair is no purpose of the key driver: %s", out.String())
+	}
+	set, err := purpose.Parse(strings.NewReader(out.String()))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	root, ok := set.Lookup("token-root")
+	if !ok || root.Algorithm != purpose.ROOT || len(root.Operations) != 1 || root.Operations[0] != purpose.Decrypt {
+		t.Fatalf("the ring's root is declared for decrypt only: %v %s", root, out.String())
 	}
 }
 

@@ -5,8 +5,8 @@ The `token` block ([record 0008](../../docs/decisions/0008-blocks.md), [record 0
 | | |
 | --- | --- |
 | Contract | `atoom.token.v1alpha1.TokenService` ([token.proto](proto/atoom/token/v1alpha1/token.proto)): `Capabilities`, `Sign`, `KeySet`, `Verify`, and for rings `Ring`, `Reconcile`, `Revoke`, `ConfirmPublished`; Go stubs in `gen/`, Rust stubs in the crate `atoom-blocks-token` (this directory, made by `build.rs`) |
-| Library | Go module `github.com/truvity/atoom/blocks/token`: `token.New(ctx, token.Options{Seal, Purposes, Rules})` returns the block (with `Items`, `Node` and `RingPrefix` for a purpose with a `Ring`, and `Keys`, `Role` and `Installation` for a ring with a wrapped-pair source); every `token.Purpose` declares its `Class` (`ClassAnchor` or `ClassWorking`, no default); `Block.Handler()` is the ConnectRPC handler, to mount in-process (`socket.InProcess`) or on a socket (`socket.Serve`); `token.SealPurposes` is the block's declaration to a seal block that a host starts for it |
-| Thin main | `token serve --socket P --purposes FILE --seal-socket S`, or `--key-socket K --store-socket S --installation NAME` to host a seal block in the same process, or, for wrapped-pair rings, `--role minter\|server --root-socket R` (no default role); `token key-purposes`, `token check`, `token version` (`cmd/token`) |
+| Library | Go module `github.com/truvity/atoom/blocks/token`: `token.New(ctx, token.Options{Seal, Purposes, Rules})` returns the block (with `Items`, `Node` and `RingPrefix` for a purpose with a `Ring`, and `Role`, `Installation` and, for the minter only, `Keys` for a ring with a wrapped-pair source: a server signs through the seal block's `SignWrapped` and holds no root); every `token.Purpose` declares its `Class` (`ClassAnchor` or `ClassWorking`, no default); `Block.Handler()` is the ConnectRPC handler, to mount in-process (`socket.InProcess`) or on a socket (`socket.Serve`); `token.SealPurposes` is the block's declaration to a seal block that a host starts for it |
+| Thin main | `token serve --socket P --purposes FILE --seal-socket S`, or `--key-socket K --store-socket S --installation NAME` to host a seal block in the same process, and, for wrapped-pair rings, `--role minter\|server --installation NAME` (no default role); a minter takes `--root-socket R`, a server needs a seal block as above and no root; `token key-purposes`, `token check`, `token version` (`cmd/token`) |
 | Kit | package `conformance` (`conformance.Run(ctx, client, out)`, with the kit's `Purposes()` and `Rules()`), and the command `token-conformance` (`--key-socket K --store-socket S` hosts a seal block and the token block over two drivers and runs the kit in-process; `--socket P` runs it against a block that another host serves; `--print-declaration`, `--print-purposes`) |
 
 ```go
@@ -41,8 +41,12 @@ p := token.Purpose{
         Wrapped: &token.Wrapped{Root: "token-root", Scope: "site-1"}, // a daily generation, made 2 * Lead ahead
     },
 }
-// the minter's process: Role: token.RoleMinter, and a loop that calls Reconcile; the server's: Role: token.RoleServer, which signs
-b, _ := token.New(ctx, token.Options{Keys: keys, Role: token.RoleServer, Installation: "site-1-prod", Purposes: []token.Purpose{p}, Rules: rules, Items: items})
+// the minter's process: Role: token.RoleMinter with Keys (the root's encrypt side), and a loop that calls Reconcile;
+// the server's: Role: token.RoleServer with Seal and no Keys. It signs through the seal block's SignWrapped, which opens the blob
+// (the seal host declares the purpose through token.SealPurposes, class working, with the ring's interval and an overlap at least the ring's,
+// and the root decrypt-only, token.SealRoot); token.New checks that declaration and refuses a seal block that does not fit
+sps, _ := token.SealPurposes([]token.Purpose{p})
+b, _ := token.New(ctx, token.Options{Seal: sealClient, Role: token.RoleServer, Installation: "site-1-prod", Purposes: []token.Purpose{p}, Rules: rules, Items: items})
 ```
 
 `just conformance` runs the kit over a seal block on the memory drivers of its ports, `key/software` and `store/memory`, through their sockets, once in the kit's process and once behind the thin main (`tools/scripts/conformance-token.sh`); the block's own tests run it over a seal block on stand-ins and test what the kit cannot (a key that changes behind the block, a seal block that does not answer or refuses, a signature that does not verify, the facts, session's shape of a driver per purpose).

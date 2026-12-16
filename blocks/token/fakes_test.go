@@ -34,7 +34,12 @@ type stackOptions struct {
 	keys      keyv1alpha1connect.KeyStoreServiceClient // instead of one fakeKeys
 	items     *tokentest.Items                         // the rings' store; a new one when nil
 	node      string
-	clock     func() time.Time
+	clock     func() time.Time // the block's, and the seal block's
+	// The wrapped pairs of a server over this stack: the seal host's root (decrypt only), the role of the token block and the installation
+	// of both blocks ("token-test" when empty).
+	root         *tokentest.Root
+	role         token.Role
+	installation string
 }
 
 func newStack(t *testing.T, o stackOptions) *stack {
@@ -44,10 +49,18 @@ func newStack(t *testing.T, o stackOptions) *stack {
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, err := token.SealRoot(o.purposes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.installation == "" {
+		o.installation = "token-test"
+	}
 	s := &stack{}
 	keys := o.keys
 	if keys == nil {
-		s.keys = tokentest.NewKeys(seal.KeyPurposes("", sps))
+		s.keys = tokentest.NewKeys(seal.KeyPurposesRoot("", root, sps))
+		s.keys.Root = o.root
 		hc, stop := socket.InProcess(keyv1alpha1connect.NewKeyStoreServiceHandler(s.keys))
 		t.Cleanup(stop)
 		keys = keyv1alpha1connect.NewKeyStoreServiceClient(hc, "http://key", call.ClientOptions()...)
@@ -59,7 +72,7 @@ func newStack(t *testing.T, o stackOptions) *stack {
 	}
 	sb, err := seal.New(ctx, seal.Options{
 		Keys: keys, Items: storev1alpha1connect.NewItemServiceClient(shc, "http://store", call.ClientOptions()...),
-		Purposes: sps, Rules: o.sealRules, Installation: "token-test",
+		Purposes: sps, Rules: o.sealRules, Installation: o.installation, RootPurpose: root, Now: o.clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +91,11 @@ func newStack(t *testing.T, o stackOptions) *stack {
 	ihc, istop := socket.InProcess(storev1alpha1connect.NewItemServiceHandler(s.items))
 	t.Cleanup(istop)
 	s.store = storev1alpha1connect.NewItemServiceClient(ihc, "http://items", call.ClientOptions()...)
-	s.block, err = token.New(ctx, token.Options{Seal: s.seal, Purposes: o.purposes, Rules: o.rules, Observe: o.observe, Items: s.store, Node: o.node, Clock: o.clock})
+	opts := token.Options{Seal: s.seal, Purposes: o.purposes, Rules: o.rules, Observe: o.observe, Items: s.store, Node: o.node, Clock: o.clock}
+	if o.role != "" {
+		opts.Role, opts.Installation = o.role, o.installation
+	}
+	s.block, err = token.New(ctx, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

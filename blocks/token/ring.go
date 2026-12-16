@@ -395,6 +395,8 @@ func (b *Block) ringFailure(ctx context.Context, op Op, p string, err error) err
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonNotActive, "purpose")
 	case errors.Is(err, errRoot):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonRoot, "")
+	case errors.Is(err, errContext):
+		return b.refuse(ctx, op, p, connect.CodeInternal, ReasonContext, "context")
 	case errors.Is(err, errRingMismatch):
 		return b.refuse(ctx, op, p, connect.CodeInternal, ReasonKey, "")
 	}
@@ -520,7 +522,7 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 		return nil, err
 	}
 	now := b.now()
-	st, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
+	_, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
 		i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool { return k.GetKid() == m.GetKid() })
 		if i < 0 {
 			k := &tokenv1alpha1.RingKey{Kid: m.GetKid(), Algorithm: p.Algorithm, State: stateRevoked, AddedUnixMs: ms(now), StateSinceUnixMs: ms(now)}
@@ -538,9 +540,8 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
 	}
-	if p.wrapped() != nil {
-		b.keepOpened(p, st) // the opened pair of a revoked kid leaves this process's memory now
-	}
+	// A revoked pair is never named to the seal block again: every Sign reads the ring first. What the seal host holds opened is its own
+	// (it keeps a pair for no longer than the generation's window, and its host Forgets it when it revokes).
 	return connect.NewResponse(&tokenv1alpha1.RevokeResponse{Changed: len(changes) > 0}), nil
 }
 
@@ -623,7 +624,7 @@ func (b *Block) ringEntries(ctx context.Context, op Op, p Purpose, fresh bool, k
 // again, plans again and signs once more.
 func (b *Block) signRing(ctx context.Context, p Purpose, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
 	if p.wrapped() != nil {
-		return b.signWrapped(ctx, p, typ, claims)
+		return b.signWrapped(ctx, p, typ, claims, authorization)
 	}
 	fresh := false
 	for attempt := 0; ; attempt++ {

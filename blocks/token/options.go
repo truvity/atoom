@@ -12,6 +12,7 @@ import (
 	"github.com/truvity/atoom/blocks/seal"
 	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
 	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
+	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
 	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"github.com/truvity/atoom/key/purpose"
 	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
@@ -82,16 +83,18 @@ func (c Class) proto() tokenv1alpha1.Class {
 	return tokenv1alpha1.Class_CLASS_UNSPECIFIED
 }
 
-// Role is what an instance may do on the root of the wrapped pairs (record 0049). The host declares it; there is no default.
+// Role is what an instance may do with the wrapped pairs of the rings (record 0049). The host declares it; there is no default.
 type Role string
 
 // The roles.
 const (
 	// RoleMinter makes the next generation ahead (GenerateDataKeyPairWithoutPlaintext of the root layer) and never opens a pair: its
-	// root purpose is declared with encrypt and without decrypt, and it signs nothing.
+	// root purpose is declared with encrypt and without decrypt, and it signs nothing. It holds a client of the key port (Options.Keys)
+	// and no seal block for the wrapped purposes.
 	RoleMinter Role = "minter"
-	// RoleServer signs: it opens the pair of the active generation with Decrypt and never makes one: its root purpose is declared with
-	// decrypt and without encrypt.
+	// RoleServer signs, through the seal block's SignWrapped (Options.Seal): the seal block opens the pair of the active generation
+	// under its own root and signs in its own memory (record 0050). The server never makes a pair and holds no root: it has no client of
+	// the key port (Options.Keys stays nil).
 	RoleServer Role = "server"
 )
 
@@ -104,18 +107,21 @@ const (
 	DefaultInterval = 24 * time.Hour
 )
 
-// Wrapped is the wrapped-pair source of a ring (record 0050): the ring mints a signing pair for each generation, keeps it as a blob under
-// a root of the key port, and the servers open it in memory. A ring with it has no slots and holds no key of the key port.
+// Wrapped is the wrapped-pair source of a ring (record 0050): the ring mints a signing pair for each generation and keeps it as a blob
+// under a root of the key port; the seal block opens the blob in its own memory and signs there (SignWrapped). A ring with it has no
+// slots and holds no key of the key port.
 type Wrapped struct {
 	// Root is the key port's ROOT purpose that wraps the pairs. The minter's process declares it with the operation encrypt and without
-	// decrypt, the server's with decrypt and without encrypt; token.New checks that against Options.Role at the start.
+	// decrypt, and token.New checks that against Options.Role at the start; the seal block that signs is started with the same root
+	// (seal.Options.RootPurpose, declared with decrypt only), and SealRoot says which it is.
 	Root string
 	// Scope is the scope of the encryption context, an opaque name: a key service writes it in clear in its log, so it carries no
 	// personal data. The purpose's name is the purpose of the context, and the generation is the interval's number.
 	Scope string
 	// Interval is the interval of a generation; DefaultInterval (a day) when 0. A generation is the number of the interval since the
 	// epoch, so every minter agrees on it and its start is fixed. It is longer than the ring's TokenLifetime, so a token lives shorter
-	// than one rotation. The ring's item records the interval of its first pair, and token.New refuses (and so does every later call that
+	// than one rotation. The seal block's declaration of the purpose has the same interval (a server's token.New checks it). The ring's
+	// item records the interval of its first pair, and token.New refuses (and so does every later call that
 	// reads the ring) a ring whose interval is another one: a changed interval renumbers the generations, so the host changes it with an
 	// empty ring (another Options.RingPrefix).
 	Interval time.Duration
@@ -157,7 +163,7 @@ func (w *Wrapped) startOf(g uint64) time.Time {
 }
 
 // Purpose is one purpose that the host declares to the block: a signing purpose (seal.UseSign) of the seal block it is given, or, with a
-// wrapped-pair ring, a purpose whose keys the ring makes.
+// wrapped-pair ring, a purpose whose keys the ring makes and the seal block signs with (seal.UseSignWrapped, of the same name).
 type Purpose struct {
 	// Class is the class of the purpose (record 0049): ClassAnchor or ClassWorking. There is no default, and a purpose without a class is
 	// refused. An anchor purpose refuses a wrapped-pair source.
@@ -215,11 +221,10 @@ type Ring struct {
 	// Bootstrap, AtOnce and Confirm stay empty (the generation's start is the fixed time a pair signs from, and Overlap only delays the
 	// retirement of the earlier generation). The purpose's class is ClassWorking, its kid the thumbprint.
 	//
-	// A server opens a pair into the memory of its process and keeps the opened key for as long as the ring says the pair is active, which
-	// is its generation (a day by default) or less; it is dropped from the cache at the next call after the ring says otherwise. Only
-	// the DER buffer of the opened key is cleared when it is parsed; the key's big integers stay in memory as Go has them, and nothing
-	// here locks pages or turns off core files. The process hardening of record 0049 is the step that follows (the hardening package),
-	// and its rules apply to a process that holds an opened key.
+	// A server opens no pair: it hands the active generation's blob to the seal block's SignWrapped, which opens it under its own root,
+	// keeps the opened pair in its own memory for no longer than that generation's window, and signs there. Overlap must not be longer
+	// than the Wrapped.Interval, and the seal block's declaration of the purpose must have an overlap at least as long as the ring's
+	// (token.New checks it for a server). The rules of record 0049 for a process that holds opened keys apply to the seal host.
 	Wrapped *Wrapped
 }
 
@@ -334,7 +339,9 @@ const ReasonShortcut = "shortcut"
 
 // Options is what a host gives the block.
 type Options struct {
-	// Seal is a client of the seal block that holds the purposes' keys (in its process through socket.InProcess, or on a socket).
+	// Seal is a client of the seal block that holds the purposes' keys (in its process through socket.InProcess, or on a socket). It is
+	// required for every purpose of a key of the key port, and for a server (RoleServer) with a wrapped-pair ring, whose signatures are
+	// the seal block's SignWrapped. A minter needs it only for its other purposes.
 	Seal sealv1alpha1connect.SealServiceClient
 	// Purposes is the host's declaration.
 	Purposes []Purpose
@@ -344,14 +351,16 @@ type Options struct {
 	Observe func(context.Context, Event)
 	// Items is a client of the store port that holds the rings (record 0024); required when a purpose has a ring, unused otherwise.
 	Items storev1alpha1connect.ItemServiceClient
-	// Keys is a client of the key port whose root layer wraps the pairs (record 0050); required when a purpose has a wrapped-pair ring,
-	// unused otherwise. The block calls GenerateDataKeyPairWithoutPlaintext as a minter and Decrypt as a server, and nothing else.
+	// Keys is a client of the key port whose root layer wraps the pairs (record 0050): required for a minter, and refused for a server.
+	// The block calls Capabilities and GenerateDataKeyPairWithoutPlaintext, and nothing else; the key port's declaration of the root for
+	// this process is encrypt without decrypt. A server holds no root: the seal block opens the blobs.
 	Keys keyv1alpha1connect.KeyStoreServiceClient
-	// Role is this instance's role on the root, RoleMinter or RoleServer: required when a purpose has a wrapped-pair ring, and there is
-	// no default (record 0049). It must be the role the key port's declaration of the root gives this process.
+	// Role is this instance's role on the wrapped pairs, RoleMinter or RoleServer: required when a purpose has a wrapped-pair ring, and
+	// there is no default (record 0049).
 	Role Role
 	// Installation is the installation of the encryption context of the wrapped pairs: one operator, one customer and one environment;
-	// required with a wrapped-pair ring.
+	// required with a wrapped-pair ring. A server's must be the installation the seal block was started with (seal.Options.Installation):
+	// the seal block refuses a pair of another one (reason blob, field installation, which the server answers as reason key).
 	Installation string
 	// RingPrefix is the prefix of the rings' keys in the store; DefaultRingPrefix when empty. A ring is the item RingPrefix + purpose.
 	RingPrefix string
@@ -370,8 +379,9 @@ var typPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$`)
 func (o Options) check() error {
 	var problems []error
 	add := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
-	if o.Seal == nil && slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() == nil }) {
-		add("Seal: no client of the seal block")
+	wrapped := slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() != nil })
+	if o.Seal == nil && (slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() == nil }) || (wrapped && o.Role == RoleServer)) {
+		add("Seal: no client of the seal block (a purpose of a key of the key port, or a server of a wrapped-pair ring, signs through it)")
 	}
 	if o.Rules == nil {
 		add("Rules: the host gives the rules (AllowAll for a test)")
@@ -381,15 +391,21 @@ func (o Options) check() error {
 	if rings && o.Items == nil {
 		add("Items: a purpose has a ring, and there is no client of the store port")
 	}
-	if slices.ContainsFunc(o.Purposes, func(p Purpose) bool { return p.wrapped() != nil }) {
-		if o.Keys == nil {
-			add("Keys: a purpose has a wrapped-pair ring, and there is no client of the key port")
-		}
-		if o.Role != RoleMinter && o.Role != RoleServer {
+	if wrapped {
+		switch o.Role {
+		case RoleMinter:
+			if o.Keys == nil {
+				add("Keys: a minter makes the pairs through the root layer of the key port, and there is no client of it")
+			}
+		case RoleServer:
+			if o.Keys != nil {
+				add("Keys: a server holds no root of the key port, the seal block opens the pairs and signs; give the client of the key port to a minter only")
+			}
+		default:
 			add("Role: RoleMinter or RoleServer; there is no default")
 		}
-		if o.Installation == "" || len(o.Installation) > maxContextValue {
-			add("Installation: the installation of the encryption context, 1 to %d octets", maxContextValue)
+		if field := contextField(o.Installation, "-", "-"); field != "" {
+			add("Installation: the installation of the encryption context, 1 to %d octets (the key port's context rule)", purpose.MaxContextValue)
 		}
 	}
 	if o.RingPrefix != "" && !validKey(o.RingPrefix) {
@@ -461,8 +477,11 @@ func slotsOf(p Purpose) []string {
 	return p.Ring.slots(p.Name)
 }
 
-// maxContextValue is the longest value of the encryption context that the block builds: what the strictest driver takes (key/awskms).
-const maxContextValue = 1024
+// contextField checks the fields of the encryption context that the block builds by the key port's one rule (purpose.ValidateContext) and
+// returns the path of the field at fault, or "". The generation is any uint64, so it is not a parameter.
+func contextField(installation, scope, purposeName string) string {
+	return purpose.ValidateContext(&keyv1alpha1.EncryptionContext{Domain: RootDomain, Installation: installation, Scope: scope, Purpose: purposeName})
+}
 
 // checkClass holds a purpose to its class (record 0049): every purpose declares one, there is no default, and an anchor purpose refuses a
 // wrapped-pair source, which no option allows.
@@ -499,14 +518,17 @@ func checkWrapped(where string, p Purpose) []error {
 	if w.Root == "" || len(w.Root) > purpose.MaxName {
 		add("%s.Wrapped.Root: not a purpose name of the key port", where)
 	}
-	if w.Scope == "" || len(w.Scope) > maxContextValue {
-		add("%s.Wrapped.Scope: 1 to %d octets", where, maxContextValue)
+	if contextField("-", w.Scope, "-") != "" {
+		add("%s.Wrapped.Scope: 1 to %d octets (the key port's context rule)", where, purpose.MaxContextValue)
 	}
 	iv := w.interval()
 	if iv < time.Second || iv%time.Second != 0 {
 		add("%s.Wrapped.Interval: whole seconds, at least one second", where)
 	} else if r.TokenLifetime > 0 && iv <= r.TokenLifetime {
 		add("%s.Wrapped.Interval: not longer than TokenLifetime, so a token could outlive its generation's successor (record 0050)", where)
+	}
+	if r.Overlap > iv {
+		add("%s.Overlap: longer than the interval, which the seal block's declaration of the purpose cannot have", where)
 	}
 	if ahead := w.ahead(r); ahead < r.Lead || (iv >= time.Second && ahead >= iv) {
 		add("%s.Wrapped.MintAhead: at least Lead, so that the key is published for its lead, and less than the interval", where)
@@ -555,17 +577,47 @@ func validKey(s string) bool {
 }
 
 // SealPurposes is what a host that hosts the seal block for the token block declares to it: a signing purpose for each purpose (for a
-// ring, one for each of its slots), with its algorithm, which each purpose must then name. The host adds its own seal purposes, and starts its key driver with seal.KeyPurposes of
-// the whole list.
+// ring, one for each of its slots), with its algorithm, which each purpose must then name. A purpose with a wrapped-pair ring is declared
+// seal.UseSignWrapped, of the purpose's own name, ClassWorking, with the ring's interval and its overlap (the figures that a server's
+// token.New checks against the seal block's Capabilities). The host adds its own seal purposes, and starts its key driver with
+// seal.KeyPurposesRoot of the whole list, with the root that SealRoot names.
 func SealPurposes(purposes []Purpose) ([]seal.Purpose, error) {
 	out := make([]seal.Purpose, 0, len(purposes))
 	for _, p := range purposes {
 		if purpose.DigestLen(p.Algorithm) == 0 {
 			return nil, fmt.Errorf("token: the purpose %q names no algorithm (ES384, ES256 or RS256)", p.Name)
 		}
+		if w := p.wrapped(); w != nil {
+			if p.Algorithm != purpose.ES256 && p.Algorithm != purpose.ES384 {
+				return nil, fmt.Errorf("token: the purpose %q has a wrapped-pair ring, which is ES256 or ES384", p.Name)
+			}
+			out = append(out, seal.Purpose{
+				Name: p.Name, Use: seal.UseSignWrapped, Algorithm: p.Algorithm, Class: seal.ClassWorking, Interval: w.interval(),
+				Overlap: time.Duration(seconds(p.Ring.Overlap)) * time.Second,
+			})
+			continue
+		}
 		for _, s := range slotsOf(p) {
 			out = append(out, seal.Purpose{Name: s, Use: seal.UseSign, Algorithm: p.Algorithm})
 		}
 	}
 	return out, nil
+}
+
+// SealRoot is the ROOT purpose of the key port that the seal block opens the wrapped pairs under (seal.Options.RootPurpose): the
+// Wrapped.Root that every purpose with a wrapped-pair ring names, as a seal block has one root. It is empty when no purpose has such a
+// ring, and an error when two of them name different roots.
+func SealRoot(purposes []Purpose) (string, error) {
+	root := ""
+	for _, p := range purposes {
+		w := p.wrapped()
+		switch {
+		case w == nil:
+		case root == "":
+			root = w.Root
+		case root != w.Root:
+			return "", fmt.Errorf("token: the purposes with a wrapped-pair ring name two roots, %q and %q, and a seal block has one", root, w.Root)
+		}
+	}
+	return root, nil
 }

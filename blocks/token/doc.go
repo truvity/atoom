@@ -13,6 +13,6 @@
 // Every purpose declares its class (Purpose.Class, record 0049): ClassAnchor, whose keys never leave a store of the key port, or
 // ClassWorking; there is no default, and a purpose without a class is refused at the start. A working purpose's ring may mint its own
 // generations (Ring.Wrapped, record 0050): the minter (Options.Role) makes a signing pair for each generation through the root layer of
-// the key port (Options.Keys) and the ring keeps it as a blob under the root; a server opens it in memory and signs there. An anchor
+// the key port (Options.Keys) and the ring keeps it as a blob under the root; a server signs through the seal block's SignWrapped, which opens it in its own memory under the root's decrypt side (Options.Keys is the minter's only). An anchor
 // purpose refuses that source.
 package token

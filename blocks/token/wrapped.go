@@ -1,36 +1,32 @@
 package token
 
 // The wrapped-pair source of a ring (record 0050): the ring mints a signing pair for each generation through the root layer of the key
-// port, keeps its private half as a blob under the root in the ring's own item, and the servers open it in memory and sign there.
+// port and keeps its private half as a blob under the root in the ring's own item. The seal block opens the blob and signs.
 //
 //   - The minter (RoleMinter) calls GenerateDataKeyPairWithoutPlaintext, ahead, from Reconcile. It never opens a pair and signs nothing.
-//   - A server (RoleServer) calls Decrypt on a cache miss and signs with the opened key. It never makes a pair.
+//   - A server (RoleServer) hands the active generation's blob to the seal block's SignWrapped, with the five fields of the pair's
+//     context, the kid of the ring's public key and the algorithm, and uses the signature it gets. The seal block opens the pair under
+//     its own root, keeps it in its own memory for no longer than the generation's window, and holds the rules and the revocation of its
+//     host. The server holds no root, calls no Decrypt and keeps no opened key. It never makes a pair.
 //   - Both apply the states of record 0024 to the ring at every call that reads it, so an idle ring moves on time.
-//   - A server keeps the opened key (an *ecdsa.PrivateKey) in memory for as long as the ring says the pair is active, up to a generation.
-//     Only the DER buffer it was parsed from is cleared; Go cannot wipe the key's big integers, and the process hardening of record 0049
-//     (no core file, locked pages, no debug endpoint) is the step that follows, whose rules apply to a process that holds the key.
 
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 
+	"github.com/truvity/atoom/blocks/seal"
+	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
 	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
+	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
 	"github.com/truvity/atoom/common/refusal"
 	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
 	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
 )
 
 // ReasonWindow is the reason of a pair retired because its not_before is not the start of its generation.
@@ -52,36 +48,16 @@ var errRingMismatch = errors.New("token: the stored ring does not match the decl
 // errRoot is a root layer that did not answer, or refused for a reason of its own.
 var errRoot = errors.New("token: the root layer of the key port did not serve the call")
 
-// openedPair is a wrapped pair's private key, opened into the memory of this process, with the digest of the blob it was opened from.
-type openedPair struct {
-	sum  [sha256.Size]byte
-	priv *ecdsa.PrivateKey
-}
+// errContext is an encryption context that the key port's one rule (purpose.ValidateContext) refuses: the options were checked by it at
+// the start, so the block asks again before it makes a pair and before each signature, and refuses rather than send what the rule refuses.
+var errContext = errors.New("token: the encryption context of the pair is not one the key port takes")
 
-func openedKey(purposeName, kid string) string { return purposeName + "\x00" + kid }
-
-// keepOpened drops the opened keys of a purpose that the ring does not hold as active: a revoked, retired or dropped pair is not kept in
-// memory, and signs nothing after it.
-func (b *Block) keepOpened(p Purpose, st *tokenv1alpha1.RingState) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for key := range b.opened {
-		name, kid, _ := strings.Cut(key, "\x00")
-		if name != p.Name {
-			continue
-		}
-		i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool { return k.GetKid() == kid })
-		if i < 0 || st.Keys[i].GetState() != stateActive {
-			delete(b.opened, key)
-		}
-	}
-}
-
-// checkRoots holds the root of each wrapped-pair purpose to this instance's role (record 0049): the minter's root purpose is declared
-// with encrypt and without decrypt, the server's with decrypt and without encrypt. The key port's declaration is the host's, so a
-// process that holds both rights, or the wrong one, does not start.
+// checkRoots holds the root of each wrapped-pair purpose to this process's role (record 0049): a minter's root purpose is declared with
+// encrypt and without decrypt. The key port's declaration is the host's, so a process that holds both rights, or the wrong one, does not
+// start. A server holds no root and has nothing to check here: the seal block holds the decrypt right, and a server's New reads the seal
+// block's declaration of the purpose instead (checkSealPurposes).
 func (b *Block) checkRoots(ctx context.Context) error {
-	if !slices.ContainsFunc(b.opts.Purposes, func(p Purpose) bool { return p.wrapped() != nil }) {
+	if b.opts.Role != RoleMinter || !slices.ContainsFunc(b.opts.Purposes, func(p Purpose) bool { return p.wrapped() != nil }) {
 		return nil
 	}
 	caps, err := b.opts.Keys.Capabilities(ctx, connect.NewRequest(&keyv1alpha1.CapabilitiesRequest{}))
@@ -103,15 +79,46 @@ func (b *Block) checkRoots(ctx context.Context) error {
 		}
 		encrypts := slices.Contains(root.GetOperations(), string(purpose.Encrypt))
 		decrypts := slices.Contains(root.GetOperations(), string(purpose.Decrypt))
-		switch b.opts.Role {
-		case RoleMinter:
-			if !encrypts || decrypts {
-				return fmt.Errorf("token: the root %q is declared with the operations %v: a minter's has encrypt and no decrypt (record 0049)", w.Root, root.GetOperations())
+		if !encrypts || decrypts {
+			return fmt.Errorf("token: the root %q is declared with the operations %v: a minter's has encrypt and no decrypt (record 0049)", w.Root, root.GetOperations())
+		}
+	}
+	return nil
+}
+
+// checkSealPurposes holds a server's seal block to the wrapped-pair purposes of the declaration (record 0050), from the Capabilities the
+// block read at the start: each is a purpose of the seal block that signs with a wrapped pair (sign_wrapped), of class working, of the
+// purpose's algorithm and of the ring's interval, with an overlap at least as long as the ring's, so that every pair the ring signs
+// with is inside the window that the seal block holds the generation to. A misfit is failed_precondition, reason seal_purpose, with a
+// message that names the purpose and the figure; it never names a value of a request.
+func checkSealPurposes(purposes []Purpose, served map[string]*sealv1alpha1.PurposeInfo) error {
+	for _, p := range purposes {
+		w := p.wrapped()
+		if w == nil {
+			continue
+		}
+		s := served[p.Name]
+		var why string
+		switch {
+		case s == nil:
+			why = "the seal block does not serve it: declare it as seal.UseSignWrapped (token.SealPurposes does)"
+		case s.GetUse() != sealv1alpha1.Use_USE_SIGN_WRAPPED:
+			why = fmt.Sprintf("the seal block serves it for another use than sign_wrapped (%s)", s.GetUse())
+		case s.GetClass() != seal.ClassWorking:
+			why = fmt.Sprintf("the seal block declares it as class %q, and a wrapped-pair purpose is %q", s.GetClass(), seal.ClassWorking)
+		case s.GetAlgorithm() != p.Algorithm:
+			why = fmt.Sprintf("the seal block serves it as %s, and the declaration says %s", s.GetAlgorithm(), p.Algorithm)
+		case int64(s.GetIntervalSeconds()) != seconds(w.interval()):
+			why = fmt.Sprintf("the seal block's interval is %ds, and the ring's is %ds: the generations would not be the same", s.GetIntervalSeconds(), seconds(w.interval()))
+		case int64(s.GetOverlapSeconds()) < seconds(p.Ring.Overlap):
+			why = fmt.Sprintf("the seal block's overlap is %ds, shorter than the ring's %ds: a pair that the ring still signs with would be refused", s.GetOverlapSeconds(), seconds(p.Ring.Overlap))
+		}
+		if why != "" {
+			ce := connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("token: the purpose %q of a wrapped-pair ring: %s", p.Name, why))
+			if d, err := connect.NewErrorDetail(&commonv1alpha1.Refusal{Reason: ReasonSealPurpose, FieldPath: "purposes"}); err == nil {
+				ce.AddDetail(d)
 			}
-		case RoleServer:
-			if !decrypts || encrypts {
-				return fmt.Errorf("token: the root %q is declared with the operations %v: a server's has decrypt and no encrypt (record 0049)", w.Root, root.GetOperations())
-			}
+			return ce
 		}
 	}
 	return nil
@@ -136,8 +143,12 @@ func (b *Block) mintPair(ctx context.Context, p Purpose, generation uint64) (*ma
 	if p.Algorithm == purpose.ES384 {
 		spec = specP384
 	}
+	c := b.rootContext(p, generation)
+	if purpose.ValidateContext(c) != "" {
+		return nil, errContext // the options were checked by the same rule, so this is a block that was changed after New
+	}
 	res, err := b.opts.Keys.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{
-		Purpose: p.Ring.Wrapped.Root, Context: b.rootContext(p, generation), Spec: spec,
+		Purpose: p.Ring.Wrapped.Root, Context: c, Spec: spec,
 	}))
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -345,60 +356,12 @@ func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv
 	return st, changes, err
 }
 
-// openPair opens the private key of an active pair into memory: from the cache when the blob is the one it was opened from, else by
-// Decrypt under the pair's context. The key that comes out must be the ring's public key, and its kid the thumbprint of that key.
-func (b *Block) openPair(ctx context.Context, p Purpose, k *tokenv1alpha1.RingKey, pub *publicKey) (*openedPair, error) {
-	sum := sha256.Sum256(k.GetWrappedBlob())
-	key := openedKey(p.Name, k.GetKid())
-	b.mu.Lock()
-	o := b.opened[key]
-	b.mu.Unlock()
-	if o != nil && o.sum == sum {
-		return o, nil
-	}
-	res, err := b.opts.Keys.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{
-		Purpose: p.Ring.Wrapped.Root, Context: b.rootContext(p, k.GetGeneration()), Blob: k.GetWrappedBlob(),
-	}))
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		// The root says one thing for a blob made under another context, by another root, or changed: the blob does not open. That is a
-		// ring item that does not hold together, not a root that is down.
-		if r, _ := refusal.Reason(err); connect.CodeOf(err) == connect.CodeInvalidArgument && r == "blob" {
-			return nil, errInconsistent
-		}
-		return nil, errRoot
-	}
-	der := res.Msg.GetPlaintext()
-	defer clear(der)
-	parsed, err := x509.ParsePKCS8PrivateKey(der)
-	priv, ok := parsed.(*ecdsa.PrivateKey)
-	if err != nil || !ok || priv.Curve != curveOf(p.Algorithm) {
-		return nil, errInconsistent
-	}
-	spki, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
-	if err != nil || !bytes.Equal(spki, pub.spki) || k.GetKid() != pub.thumbprint() {
-		return nil, errInconsistent
-	}
-	o = &openedPair{sum: sum, priv: priv}
-	b.mu.Lock()
-	b.opened[key] = o
-	b.mu.Unlock()
-	return o, nil
-}
-
-func curveOf(algorithm string) elliptic.Curve {
-	if algorithm == purpose.ES384 {
-		return elliptic.P384()
-	}
-	return elliptic.P256()
-}
-
-// signWrapped signs by a wrapped-pair purpose, in this process: the ring is brought in line with the clock, the server picks the active
-// pair of the newest generation, opens it (once, then from memory) and signs. The key port's Sign is not called, and the seal block is
-// not asked: the pair is the block's own working key. The ring is read at every call, so a revoked pair signs nothing after it.
-func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims []byte) (*tokenv1alpha1.SignResponse, error) {
+// signWrapped signs by a wrapped-pair purpose through the seal block: the ring is brought in line with the clock, the server picks the
+// active pair of the newest generation whose generation still lasts and hands its blob to the seal block's SignWrapped, with the five
+// fields of the pair's context, the kid of the ring's public key and the algorithm. The seal block asks its host's rules, opens the pair
+// under its own root and signs in its own memory; this block opens nothing and calls no Decrypt. It verifies the signature under the
+// ring's public key before it answers. The ring is read at every call, so a revoked pair is never named after the revocation.
+func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
 	if b.opts.Role != RoleServer {
 		return nil, b.refuse(ctx, OpSign, p.Name, connect.CodeFailedPrecondition, ReasonRole, "")
 	}
@@ -406,31 +369,48 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims [
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
 	}
-	b.keepOpened(p, st)
 	k, err := signingWrapped(st, p, b.now())
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
 	}
 	pub, err := parsePublic(p.Algorithm, k.GetSpkiDer())
-	if err != nil {
+	if err != nil || k.GetKid() != pub.thumbprint() {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, errInconsistent)
 	}
-	o, err := b.openPair(ctx, p, k, pub)
-	if err != nil {
-		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
+	c := b.rootContext(p, k.GetGeneration())
+	if purpose.ValidateContext(c) != "" {
+		return nil, b.ringFailure(ctx, OpSign, p.Name, errContext)
 	}
 	input := b64.EncodeToString(marshal(header{Alg: p.Algorithm, Kid: k.GetKid(), Typ: typ})) + "." + b64.EncodeToString(claims)
-	d, h := digest(p.Algorithm, []byte(input))
-	der, err := o.priv.Sign(rand.Reader, d, h)
-	var sig []byte
-	if err == nil {
-		sig, err = signature.DERToRaw(p.Algorithm, der)
+	res, err := b.opts.Seal.SignWrapped(ctx, connect.NewRequest(&sealv1alpha1.SignWrappedRequest{
+		Purpose: p.Name, Scope: c.GetScope(), Domain: c.GetDomain(), Installation: c.GetInstallation(), Generation: c.GetGeneration(),
+		Blob: k.GetWrappedBlob(), Kid: k.GetKid(), Algorithm: p.Algorithm, Content: []byte(input), Authorization: authorization,
+	}))
+	if err != nil {
+		return nil, b.ringFailure(ctx, OpSign, p.Name, wrappedSealError(err))
 	}
-	if err != nil || !pub.verify([]byte(input), sig) {
+	sig := res.Msg.GetSignatureRaw()
+	if res.Msg.GetKid() != k.GetKid() || res.Msg.GetAlgorithm() != p.Algorithm || !pub.verify([]byte(input), sig) {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, errInconsistent)
 	}
 	b.observeEvent(ctx, Event{Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: k.GetKid()})
 	return &tokenv1alpha1.SignResponse{Token: input + "." + b64.EncodeToString(sig), Kid: k.GetKid(), Algorithm: p.Algorithm}, nil
+}
+
+// wrappedSealError reads a refusal of the seal block's SignWrapped for what it says of the ring. A pair that the seal block cannot open
+// or does not accept as the ring's (the blob, the kid, the curve, the context) is a ring item that does not hold together, as the block
+// has always called it: internal, reason key. A root that did not answer, or answered with another key, is reason root. The rules of the
+// seal host (permission_denied), a generation outside the seal block's window, a pair that a wipe overtook and every other refusal are
+// the seal block's own, and go on as it says (sealFailure).
+func wrappedSealError(err error) error {
+	reason, _ := refusal.Reason(err)
+	switch reason {
+	case seal.ReasonBlob, seal.ReasonKey, seal.ReasonAlgorithm, seal.ReasonContext:
+		return errInconsistent
+	case seal.ReasonRoot:
+		return errRoot
+	}
+	return err
 }
 
 // wrappedEntries are the keys of a wrapped-pair purpose that a key set publishes (keep = published) or a verification uses
@@ -440,7 +420,6 @@ func (b *Block) wrappedEntries(ctx context.Context, op Op, p Purpose, keep func(
 	if err != nil {
 		return nil, "", err
 	}
-	b.keepOpened(p, st)
 	var out []entry
 	for _, k := range st.GetKeys() {
 		if !keep(k.GetState()) {
