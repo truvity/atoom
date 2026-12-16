@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -725,10 +724,12 @@ func TestTheWrappedOptions(t *testing.T) {
 			t.Errorf("%s: New took it", what)
 		}
 	}
-	// Daily is the default, and a shorter interval is the host's.
+	// Daily is the default, and a shorter interval is the host's, over a ring of its own (an existing ring keeps its interval).
 	p := wrappedPurpose()
 	p.Ring.Wrapped.Interval, p.Ring.Wrapped.MintAhead = time.Hour, 30*time.Minute
-	if _, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Purposes = []token.Purpose{p} }); err != nil {
+	if _, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) {
+		o.Purposes, o.Items = []token.Purpose{p}, itemsClient(t, tokentest.NewItems())
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -762,54 +763,180 @@ func TestTheDeclarationFileCarriesTheClassAndTheWrappedSource(t *testing.T) {
 	}
 }
 
-func TestEraseDeletesTheWrappedPairsOfAScope(t *testing.T) {
+// rewriteRing changes the ring item as another writer of the store would.
+func (e *wrappedEnv) rewriteRing(f func(*tokenv1alpha1.RingState)) {
+	e.t.Helper()
+	st := e.ring()
+	f(st)
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(st)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.items.Put(ringItem, raw)
+}
+
+// anchorOfTheWrappedName is the working purpose of the wrapped tests declared again as an anchor with a ring of slots (its own name).
+func anchorOfTheWrappedName() token.Purpose {
+	return token.Purpose{Name: wrappedName, Class: token.ClassAnchor, Algorithm: purpose.ES256, Types: []string{"JWT"}, Ring: &token.Ring{
+		Lead: 10 * time.Minute, Retain: 20 * time.Minute, CacheMaxAge: 5 * time.Minute, TokenLifetime: 15 * time.Minute,
+	}}
+}
+
+func TestAPurposeReclassedToAnAnchorNeverKeepsAWrappedPairActive(t *testing.T) {
 	ctx := context.Background()
-	var denied bool
 	e := newWrapped(t, nil)
-	rules := token.RulesFunc(func(_ context.Context, r token.Request) error {
-		if r.Op == token.OpErase && denied {
-			return errors.New("not this one")
+	tok := e.mustSign()
+	kid := tok.GetKid()
+	anchor := anchorOfTheWrappedName()
+
+	// The host redeploys the purpose as an anchor with a ring of slots over the same ring item, three days later. Its ring still holds
+	// the wrapped pair, active: the block refuses to start on it, with a message that names the pair.
+	e.clock.add(72 * time.Hour)
+	s := newStack(t, stackOptions{purposes: []token.Purpose{anchor}, clock: e.clock.now})
+	start := func() (tokenv1alpha1connect.TokenServiceClient, error) {
+		b, err := token.New(ctx, token.Options{Seal: s.seal, Purposes: []token.Purpose{anchor}, Rules: token.AllowAll(), Items: itemsClient(t, e.items), Clock: e.clock.now})
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	c, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Rules = rules })
+		hc, stop := socket.InProcess(b.Handler())
+		t.Cleanup(stop)
+		return tokenv1alpha1connect.NewTokenServiceClient(hc, "http://token", call.ClientOptions()...), nil
+	}
+	_, err := start()
+	if err == nil {
+		t.Fatal("an anchor started over a ring that holds an active wrapped pair")
+	}
+	if !strings.Contains(err.Error(), "wrapped pair") || !strings.Contains(err.Error(), kid) {
+		t.Fatalf("the refusal does not name the wrapped pair and its kid: %v", err)
+	}
+
+	// The old working declaration revokes the pair; the anchor then starts, and the pair is in neither its key set nor its verification.
+	if _, err := e.server.Revoke(ctx, connect.NewRequest(&tokenv1alpha1.RevokeRequest{Purpose: wrappedName, Kid: kid})); err != nil {
+		t.Fatal(err)
+	}
+	c, err := start()
+	if err != nil {
+		t.Fatalf("an anchor over a ring whose pairs are revoked: %v", err)
+	}
+	set, err := c.KeySet(ctx, connect.NewRequest(&tokenv1alpha1.KeySetRequest{}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, k := range set.Msg.GetKeys() {
+		if k.GetKid() == kid {
+			t.Fatal("the revoked wrapped pair is in the anchor's key set")
+		}
+	}
+	_, err = c.Verify(ctx, connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok.GetToken()}))
+	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonToken)
+}
+
+func TestAnAnchorThatIsAlreadyRunningRefusesAWrappedPairThatAnOlderInstanceWrote(t *testing.T) {
+	ctx := context.Background()
+	e := newWrapped(t, nil)
+	tok := e.mustSign()
+	pair := e.ring().GetKeys()[0]
+
+	// A rolling deploy: the anchor's block started on an empty ring of its own, and a working instance that is not yet replaced then
+	// makes its pair in the same item.
+	items := tokentest.NewItems()
+	s := newStack(t, stackOptions{purposes: []token.Purpose{anchorOfTheWrappedName()}, items: items, clock: e.clock.now})
+	if _, err := s.client.Sign(ctx, connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{}`)})); err != nil {
+		t.Fatal(err)
+	}
+	st := &tokenv1alpha1.RingState{}
+	if err := proto.Unmarshal(items.Value(ringItem), st); err != nil {
+		t.Fatal(err)
+	}
+	st.Keys = append(st.Keys, pair)
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items.Put(ringItem, raw)
+
+	_, err = s.client.Sign(ctx, connect.NewRequest(&tokenv1alpha1.SignRequest{Purpose: wrappedName, Typ: "JWT", ClaimsJson: []byte(`{}`)}))
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	_, err = s.client.KeySet(ctx, connect.NewRequest(&tokenv1alpha1.KeySetRequest{}))
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+	_, err = s.client.Verify(ctx, connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: tok.GetToken()}))
+	wantRefusal(t, err, connect.CodeInternal, token.ReasonKey)
+}
+
+func TestAPairWhoseNotBeforeWasChangedInTheItemSignsNothing(t *testing.T) {
+	e := newWrapped(t, nil)
+	first := e.mustSign()
+
+	// The generation is over (the minter did not run, so no other pair is made). The item is written back with a not_before of now: the
+	// window is the generation's, which the encryption context binds, so the pair stays out of use and is retired.
+	e.clock.add(13 * time.Hour)
+	_, err := e.sign(e.server)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	e.rewriteRing(func(st *tokenv1alpha1.RingState) { st.Keys[0].NotBeforeUnixMs = e.clock.now().UnixMilli() })
+	_, err = e.sign(e.server)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	got := e.ring().GetKeys()[0]
+	if got.GetKid() != first.GetKid() || got.GetState() != tokenv1alpha1.KeyState_KEY_STATE_RETIRING || len(got.GetWrappedBlob()) != 0 {
+		t.Fatalf("the pair with a changed window is %v with %d octets of blob, want retiring with none", got.GetState(), len(got.GetWrappedBlob()))
+	}
+	// A fresh server refuses too, and the minter replaces the pair under the generation that holds now.
+	fresh, err := e.block(token.RoleServer, e.serveRoot, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.sign(fresh)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
+	e.reconcile(e.minter)
+	if second := e.mustSign(); second.GetKid() == first.GetKid() {
+		t.Fatal("the pair that was changed signed again")
+	}
+}
+
+func TestAPairWhoseNotBeforeWasMovedEarlierDoesNotSignBeforeItsGeneration(t *testing.T) {
+	e := newWrapped(t, nil)
+	first := e.mustSign()
+
+	// Twenty minutes before the end of the generation the minter makes the next one (pre-published). Its not_before is moved a day back,
+	// so that it would be active after its lead, ten minutes before its generation: it is retired, and the first pair keeps signing.
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	e.reconcile(e.minter)
+	if len(e.ring().GetKeys()) != 2 {
+		t.Fatalf("the ring holds %d keys, want the next generation made", len(e.ring().GetKeys()))
+	}
+	e.rewriteRing(func(st *tokenv1alpha1.RingState) { st.Keys[1].NotBeforeUnixMs -= (24 * time.Hour).Milliseconds() })
+	e.clock.add(11 * time.Minute)
+	if got := e.mustSign(); got.GetKid() != first.GetKid() {
+		t.Fatal("the next generation's pair signed before its generation started")
+	}
+	if got := e.ring().GetKeys()[1].GetState(); got != tokenv1alpha1.KeyState_KEY_STATE_RETIRING {
+		t.Fatalf("the pair with a changed window is %v, want retiring", got)
+	}
+}
+
+func TestAnIntervalThatChangedIsRefusedAtTheStart(t *testing.T) {
+	e := newWrapped(t, func(p *token.Purpose) { p.Ring.Wrapped.Interval = time.Hour })
 	e.mustSign()
-	if e.items.Value(ringItem) == nil {
-		t.Fatal("no ring item")
-	}
 
-	_, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: ""}))
-	wantRefusal(t, err, connect.CodeInvalidArgument, token.ReasonScope)
-	res, err := c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: "another-scope"}))
-	if err != nil || len(res.Msg.GetPurposes()) != 0 || e.items.Value(ringItem) == nil {
-		t.Fatalf("the erasure of another scope: %v %v", res, err)
+	// The host declares a day instead of an hour over the same ring: both roles refuse to start on it.
+	changed := e.purpose
+	r := *e.purpose.Ring
+	w := *r.Wrapped
+	w.Interval = 24 * time.Hour
+	r.Wrapped = &w
+	changed.Ring = &r
+	for role, root := range map[token.Role]*tokentest.Root{token.RoleMinter: e.mintRoot, token.RoleServer: e.serveRoot} {
+		_, err := e.block(role, root, func(o *token.Options) { o.Purposes = []token.Purpose{changed} })
+		if err == nil || !strings.Contains(err.Error(), "interval") {
+			t.Errorf("the %s of another interval started: %v", role, err)
+		}
 	}
-	denied = true
-	_, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope}))
-	wantRefusal(t, err, connect.CodePermissionDenied, token.ReasonRule)
-	if e.items.Value(ringItem) == nil {
-		t.Fatal("a refused erasure deleted the ring")
+	// The ring is as it was: the same interval starts, and the pair signs.
+	if _, err := e.block(token.RoleServer, e.serveRoot, nil); err != nil {
+		t.Fatal(err)
 	}
-	denied = false
-
-	res, err = c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope}))
-	if err != nil || len(res.Msg.GetPurposes()) != 1 || res.Msg.GetPurposes()[0] != wrappedName {
-		t.Fatalf("the erasure: %v %v", res, err)
-	}
-	if e.items.Value(ringItem) != nil {
-		t.Fatal("the wrapped pairs are still in the store")
-	}
-	// No pair is left to sign with, in any instance: not even the one that held it opened.
-	for _, cl := range []tokenv1alpha1connect.TokenServiceClient{c, e.server} {
-		_, err := e.sign(cl)
-		wantRefusal(t, err, connect.CodeUnavailable, token.ReasonNotActive)
-	}
-	// An erasure again finds nothing.
-	if res, err := c.Erase(ctx, connect.NewRequest(&tokenv1alpha1.EraseRequest{Scope: wrappedScope})); err != nil || len(res.Msg.GetPurposes()) != 0 {
-		t.Fatalf("the second erasure: %v %v", res, err)
+	e.mustSign()
+	if got := e.ring().GetWrappedIntervalSeconds(); got != 3600 {
+		t.Fatalf("the ring records an interval of %d s, want 3600", got)
 	}
 }
 

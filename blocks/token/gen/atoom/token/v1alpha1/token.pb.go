@@ -1240,10 +1240,11 @@ func (x *RingKey) GetWrappedBlob() []byte {
 
 // RingState is a ring as the block keeps it in its item of the store port. Its readers call the block; the format is the block's.
 type RingState struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Keys          []*RingKey             `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"` // in the order they joined
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Keys                   []*RingKey             `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`                                                                      // in the order they joined
+	WrappedIntervalSeconds int64                  `protobuf:"varint,2,opt,name=wrapped_interval_seconds,json=wrappedIntervalSeconds,proto3" json:"wrapped_interval_seconds,omitempty"` // a wrapped-pair ring: the interval of its generations when the first pair was made; 0 for a ring of slots
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *RingState) Reset() {
@@ -1281,6 +1282,13 @@ func (x *RingState) GetKeys() []*RingKey {
 		return x.Keys
 	}
 	return nil
+}
+
+func (x *RingState) GetWrappedIntervalSeconds() int64 {
+	if x != nil {
+		return x.WrappedIntervalSeconds
+	}
+	return 0
 }
 
 // PurposeRing is the ring of one purpose.
@@ -1813,96 +1821,6 @@ func (x *ConfirmPublishedResponse) GetConfirmed() []string {
 	return nil
 }
 
-// EraseRequest deletes the rings of the wrapped-pair purposes of a scope, and with them the wrapped pairs (record 0050).
-type EraseRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Scope         string                 `protobuf:"bytes,1,opt,name=scope,proto3" json:"scope,omitempty"` // the scope of the encryption context; the purposes declared with this scope
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EraseRequest) Reset() {
-	*x = EraseRequest{}
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[24]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EraseRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EraseRequest) ProtoMessage() {}
-
-func (x *EraseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[24]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EraseRequest.ProtoReflect.Descriptor instead.
-func (*EraseRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{24}
-}
-
-func (x *EraseRequest) GetScope() string {
-	if x != nil {
-		return x.Scope
-	}
-	return ""
-}
-
-// EraseResponse names the purposes whose ring was deleted.
-type EraseResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Purposes      []string               `protobuf:"bytes,1,rep,name=purposes,proto3" json:"purposes,omitempty"` // in the order of the declaration; none when no purpose has the scope or its ring was absent
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EraseResponse) Reset() {
-	*x = EraseResponse{}
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[25]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EraseResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EraseResponse) ProtoMessage() {}
-
-func (x *EraseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[25]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EraseResponse.ProtoReflect.Descriptor instead.
-func (*EraseResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{25}
-}
-
-func (x *EraseResponse) GetPurposes() []string {
-	if x != nil {
-		return x.Purposes
-	}
-	return nil
-}
-
 // VerifyRequest asks whether a token is signed by a key of the set.
 type VerifyRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1916,7 +1834,7 @@ type VerifyRequest struct {
 
 func (x *VerifyRequest) Reset() {
 	*x = VerifyRequest{}
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[26]
+	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1928,7 +1846,7 @@ func (x *VerifyRequest) String() string {
 func (*VerifyRequest) ProtoMessage() {}
 
 func (x *VerifyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[26]
+	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1941,7 +1859,7 @@ func (x *VerifyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyRequest.ProtoReflect.Descriptor instead.
 func (*VerifyRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{26}
+	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *VerifyRequest) GetToken() string {
@@ -1987,7 +1905,7 @@ type VerifyResponse struct {
 
 func (x *VerifyResponse) Reset() {
 	*x = VerifyResponse{}
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[27]
+	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1999,7 +1917,7 @@ func (x *VerifyResponse) String() string {
 func (*VerifyResponse) ProtoMessage() {}
 
 func (x *VerifyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[27]
+	mi := &file_atoom_token_v1alpha1_token_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2012,7 +1930,7 @@ func (x *VerifyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyResponse.ProtoReflect.Descriptor instead.
 func (*VerifyResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{27}
+	return file_atoom_token_v1alpha1_token_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *VerifyResponse) GetKid() string {
@@ -2144,9 +2062,10 @@ const file_atoom_token_v1alpha1_token_proto_rawDesc = "" +
 	"generation\x18\f \x01(\x04R\n" +
 	"generation\x12+\n" +
 	"\x12not_before_unix_ms\x18\r \x01(\x03R\x0fnotBeforeUnixMs\x12!\n" +
-	"\fwrapped_blob\x18\x0e \x01(\fR\vwrappedBlob\">\n" +
+	"\fwrapped_blob\x18\x0e \x01(\fR\vwrappedBlob\"x\n" +
 	"\tRingState\x121\n" +
-	"\x04keys\x18\x01 \x03(\v2\x1d.atoom.token.v1alpha1.RingKeyR\x04keys\"{\n" +
+	"\x04keys\x18\x01 \x03(\v2\x1d.atoom.token.v1alpha1.RingKeyR\x04keys\x128\n" +
+	"\x18wrapped_interval_seconds\x18\x02 \x01(\x03R\x16wrappedIntervalSeconds\"{\n" +
 	"\vPurposeRing\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x121\n" +
 	"\x04keys\x18\x02 \x03(\v2\x1d.atoom.token.v1alpha1.RingKeyR\x04keys\x12\x1f\n" +
@@ -2179,11 +2098,7 @@ const file_atoom_token_v1alpha1_token_proto_rawDesc = "" +
 	"\n" +
 	"at_unix_ms\x18\x03 \x01(\x03R\batUnixMs\"8\n" +
 	"\x18ConfirmPublishedResponse\x12\x1c\n" +
-	"\tconfirmed\x18\x01 \x03(\tR\tconfirmed\"$\n" +
-	"\fEraseRequest\x12\x14\n" +
-	"\x05scope\x18\x01 \x01(\tR\x05scope\"+\n" +
-	"\rEraseResponse\x12\x1a\n" +
-	"\bpurposes\x18\x01 \x03(\tR\bpurposes\"\x8a\x01\n" +
+	"\tconfirmed\x18\x01 \x03(\tR\tconfirmed\"\x8a\x01\n" +
 	"\rVerifyRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1a\n" +
 	"\bpurposes\x18\x02 \x03(\tR\bpurposes\x121\n" +
@@ -2215,7 +2130,7 @@ const file_atoom_token_v1alpha1_token_proto_rawDesc = "" +
 	"\x10KEY_STATE_ACTIVE\x10\x02\x12\x16\n" +
 	"\x12KEY_STATE_RETIRING\x10\x03\x12\x15\n" +
 	"\x11KEY_STATE_DROPPED\x10\x04\x12\x15\n" +
-	"\x11KEY_STATE_REVOKED\x10\x052\xb5\x06\n" +
+	"\x11KEY_STATE_REVOKED\x10\x052\xe3\x05\n" +
 	"\fTokenService\x12e\n" +
 	"\fCapabilities\x12).atoom.token.v1alpha1.CapabilitiesRequest\x1a*.atoom.token.v1alpha1.CapabilitiesResponse\x12M\n" +
 	"\x04Sign\x12!.atoom.token.v1alpha1.SignRequest\x1a\".atoom.token.v1alpha1.SignResponse\x12S\n" +
@@ -2224,8 +2139,7 @@ const file_atoom_token_v1alpha1_token_proto_rawDesc = "" +
 	"\x04Ring\x12!.atoom.token.v1alpha1.RingRequest\x1a\".atoom.token.v1alpha1.RingResponse\x12\\\n" +
 	"\tReconcile\x12&.atoom.token.v1alpha1.ReconcileRequest\x1a'.atoom.token.v1alpha1.ReconcileResponse\x12S\n" +
 	"\x06Revoke\x12#.atoom.token.v1alpha1.RevokeRequest\x1a$.atoom.token.v1alpha1.RevokeResponse\x12q\n" +
-	"\x10ConfirmPublished\x12-.atoom.token.v1alpha1.ConfirmPublishedRequest\x1a..atoom.token.v1alpha1.ConfirmPublishedResponse\x12P\n" +
-	"\x05Erase\x12\".atoom.token.v1alpha1.EraseRequest\x1a#.atoom.token.v1alpha1.EraseResponseB\xe6\x01\n" +
+	"\x10ConfirmPublished\x12-.atoom.token.v1alpha1.ConfirmPublishedRequest\x1a..atoom.token.v1alpha1.ConfirmPublishedResponseB\xe6\x01\n" +
 	"\x18com.atoom.token.v1alpha1B\n" +
 	"TokenProtoP\x01ZLgithub.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1;tokenv1alpha1\xa2\x02\x03ATX\xaa\x02\x14Atoom.Token.V1alpha1\xca\x02\x14Atoom\\Token\\V1alpha1\xe2\x02 Atoom\\Token\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Token::V1alpha1b\x06proto3"
 
@@ -2242,7 +2156,7 @@ func file_atoom_token_v1alpha1_token_proto_rawDescGZIP() []byte {
 }
 
 var file_atoom_token_v1alpha1_token_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_atoom_token_v1alpha1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_atoom_token_v1alpha1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_atoom_token_v1alpha1_token_proto_goTypes = []any{
 	(Class)(0),                       // 0: atoom.token.v1alpha1.Class
 	(KeySource)(0),                   // 1: atoom.token.v1alpha1.KeySource
@@ -2272,12 +2186,10 @@ var file_atoom_token_v1alpha1_token_proto_goTypes = []any{
 	(*RevokeResponse)(nil),           // 25: atoom.token.v1alpha1.RevokeResponse
 	(*ConfirmPublishedRequest)(nil),  // 26: atoom.token.v1alpha1.ConfirmPublishedRequest
 	(*ConfirmPublishedResponse)(nil), // 27: atoom.token.v1alpha1.ConfirmPublishedResponse
-	(*EraseRequest)(nil),             // 28: atoom.token.v1alpha1.EraseRequest
-	(*EraseResponse)(nil),            // 29: atoom.token.v1alpha1.EraseResponse
-	(*VerifyRequest)(nil),            // 30: atoom.token.v1alpha1.VerifyRequest
-	(*VerifyResponse)(nil),           // 31: atoom.token.v1alpha1.VerifyResponse
-	nil,                              // 32: atoom.token.v1alpha1.KeySetRequest.ChainsEntry
-	nil,                              // 33: atoom.token.v1alpha1.KeySetRequest.KeyChainsEntry
+	(*VerifyRequest)(nil),            // 28: atoom.token.v1alpha1.VerifyRequest
+	(*VerifyResponse)(nil),           // 29: atoom.token.v1alpha1.VerifyResponse
+	nil,                              // 30: atoom.token.v1alpha1.KeySetRequest.ChainsEntry
+	nil,                              // 31: atoom.token.v1alpha1.KeySetRequest.KeyChainsEntry
 }
 var file_atoom_token_v1alpha1_token_proto_depIdxs = []int32{
 	6,  // 0: atoom.token.v1alpha1.CapabilitiesResponse.purposes:type_name -> atoom.token.v1alpha1.PurposeInfo
@@ -2287,8 +2199,8 @@ var file_atoom_token_v1alpha1_token_proto_depIdxs = []int32{
 	1,  // 4: atoom.token.v1alpha1.RingInfo.source:type_name -> atoom.token.v1alpha1.KeySource
 	8,  // 5: atoom.token.v1alpha1.RingInfo.wrapped:type_name -> atoom.token.v1alpha1.WrappedInfo
 	11, // 6: atoom.token.v1alpha1.KeySetRequest.keys:type_name -> atoom.token.v1alpha1.HostKey
-	32, // 7: atoom.token.v1alpha1.KeySetRequest.chains:type_name -> atoom.token.v1alpha1.KeySetRequest.ChainsEntry
-	33, // 8: atoom.token.v1alpha1.KeySetRequest.key_chains:type_name -> atoom.token.v1alpha1.KeySetRequest.KeyChainsEntry
+	30, // 7: atoom.token.v1alpha1.KeySetRequest.chains:type_name -> atoom.token.v1alpha1.KeySetRequest.ChainsEntry
+	31, // 8: atoom.token.v1alpha1.KeySetRequest.key_chains:type_name -> atoom.token.v1alpha1.KeySetRequest.KeyChainsEntry
 	15, // 9: atoom.token.v1alpha1.KeySetResponse.keys:type_name -> atoom.token.v1alpha1.PublishedKey
 	3,  // 10: atoom.token.v1alpha1.PublishedKey.state:type_name -> atoom.token.v1alpha1.KeyState
 	3,  // 11: atoom.token.v1alpha1.RingKey.state:type_name -> atoom.token.v1alpha1.KeyState
@@ -2305,23 +2217,21 @@ var file_atoom_token_v1alpha1_token_proto_depIdxs = []int32{
 	4,  // 22: atoom.token.v1alpha1.TokenService.Capabilities:input_type -> atoom.token.v1alpha1.CapabilitiesRequest
 	9,  // 23: atoom.token.v1alpha1.TokenService.Sign:input_type -> atoom.token.v1alpha1.SignRequest
 	13, // 24: atoom.token.v1alpha1.TokenService.KeySet:input_type -> atoom.token.v1alpha1.KeySetRequest
-	30, // 25: atoom.token.v1alpha1.TokenService.Verify:input_type -> atoom.token.v1alpha1.VerifyRequest
+	28, // 25: atoom.token.v1alpha1.TokenService.Verify:input_type -> atoom.token.v1alpha1.VerifyRequest
 	19, // 26: atoom.token.v1alpha1.TokenService.Ring:input_type -> atoom.token.v1alpha1.RingRequest
 	21, // 27: atoom.token.v1alpha1.TokenService.Reconcile:input_type -> atoom.token.v1alpha1.ReconcileRequest
 	24, // 28: atoom.token.v1alpha1.TokenService.Revoke:input_type -> atoom.token.v1alpha1.RevokeRequest
 	26, // 29: atoom.token.v1alpha1.TokenService.ConfirmPublished:input_type -> atoom.token.v1alpha1.ConfirmPublishedRequest
-	28, // 30: atoom.token.v1alpha1.TokenService.Erase:input_type -> atoom.token.v1alpha1.EraseRequest
-	5,  // 31: atoom.token.v1alpha1.TokenService.Capabilities:output_type -> atoom.token.v1alpha1.CapabilitiesResponse
-	10, // 32: atoom.token.v1alpha1.TokenService.Sign:output_type -> atoom.token.v1alpha1.SignResponse
-	14, // 33: atoom.token.v1alpha1.TokenService.KeySet:output_type -> atoom.token.v1alpha1.KeySetResponse
-	31, // 34: atoom.token.v1alpha1.TokenService.Verify:output_type -> atoom.token.v1alpha1.VerifyResponse
-	20, // 35: atoom.token.v1alpha1.TokenService.Ring:output_type -> atoom.token.v1alpha1.RingResponse
-	23, // 36: atoom.token.v1alpha1.TokenService.Reconcile:output_type -> atoom.token.v1alpha1.ReconcileResponse
-	25, // 37: atoom.token.v1alpha1.TokenService.Revoke:output_type -> atoom.token.v1alpha1.RevokeResponse
-	27, // 38: atoom.token.v1alpha1.TokenService.ConfirmPublished:output_type -> atoom.token.v1alpha1.ConfirmPublishedResponse
-	29, // 39: atoom.token.v1alpha1.TokenService.Erase:output_type -> atoom.token.v1alpha1.EraseResponse
-	31, // [31:40] is the sub-list for method output_type
-	22, // [22:31] is the sub-list for method input_type
+	5,  // 30: atoom.token.v1alpha1.TokenService.Capabilities:output_type -> atoom.token.v1alpha1.CapabilitiesResponse
+	10, // 31: atoom.token.v1alpha1.TokenService.Sign:output_type -> atoom.token.v1alpha1.SignResponse
+	14, // 32: atoom.token.v1alpha1.TokenService.KeySet:output_type -> atoom.token.v1alpha1.KeySetResponse
+	29, // 33: atoom.token.v1alpha1.TokenService.Verify:output_type -> atoom.token.v1alpha1.VerifyResponse
+	20, // 34: atoom.token.v1alpha1.TokenService.Ring:output_type -> atoom.token.v1alpha1.RingResponse
+	23, // 35: atoom.token.v1alpha1.TokenService.Reconcile:output_type -> atoom.token.v1alpha1.ReconcileResponse
+	25, // 36: atoom.token.v1alpha1.TokenService.Revoke:output_type -> atoom.token.v1alpha1.RevokeResponse
+	27, // 37: atoom.token.v1alpha1.TokenService.ConfirmPublished:output_type -> atoom.token.v1alpha1.ConfirmPublishedResponse
+	30, // [30:38] is the sub-list for method output_type
+	22, // [22:30] is the sub-list for method input_type
 	22, // [22:22] is the sub-list for extension type_name
 	22, // [22:22] is the sub-list for extension extendee
 	0,  // [0:22] is the sub-list for field type_name
@@ -2338,7 +2248,7 @@ func file_atoom_token_v1alpha1_token_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_token_v1alpha1_token_proto_rawDesc), len(file_atoom_token_v1alpha1_token_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   30,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

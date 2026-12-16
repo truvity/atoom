@@ -115,12 +115,18 @@ type Wrapped struct {
 	Scope string
 	// Interval is the interval of a generation; DefaultInterval (a day) when 0. A generation is the number of the interval since the
 	// epoch, so every minter agrees on it and its start is fixed. It is longer than the ring's TokenLifetime, so a token lives shorter
-	// than one rotation. Changing it changes the numbering: the host does it with an empty ring, or accepts that a smaller number is
-	// refused as a generation that exists.
+	// than one rotation. The ring's item records the interval of its first pair, and token.New refuses (and so does every later call that
+	// reads the ring) a ring whose interval is another one: a changed interval renumbers the generations, so the host changes it with an
+	// empty ring (another Options.RingPrefix).
 	Interval time.Duration
 	// MintAhead is how long before a generation starts the minter makes it: at least the ring's Lead, so that the key is published for the
-	// lead before it signs, and less than the interval. 2 * Lead when 0, so that a minter that is late by one lead still keeps a ring
-	// that never has a gap.
+	// lead before it signs, and less than the interval. 2 * Lead when 0.
+	//
+	// The block runs no loop of its own: a minter makes pairs only in Reconcile (and at its start), so the host calls Reconcile on a
+	// timer. A generation is made when its start is within MintAhead and it must be published Lead before it signs, so the host's
+	// Reconcile has to run at least every (MintAhead - Lead): a slower host can make the next generation less than Lead before it
+	// starts, or after it, and then the pair signs (by the shortcut, when the old one has ended) before every cached copy of the key set
+	// has its kid, and a verifier refuses those tokens. With 2 * Lead that is every Lead.
 	MintAhead time.Duration
 }
 
@@ -194,7 +200,9 @@ type Ring struct {
 	// nodes). 0 turns it off.
 	Bootstrap time.Duration
 	// Overlap is how long a node's earlier active key still signs after a newer key of the node became active: the replicas that have
-	// not restarted yet, in a rolling restart. 0 by default.
+	// not restarted yet, in a rolling restart. 0 by default. In a wrapped-pair ring it only delays the retirement of the earlier
+	// generation (it stays active, published and verifying for that long); the newest active generation signs, and the earlier one signs
+	// nothing.
 	Overlap time.Duration
 	// AtOnce lets a new key of the current slot sign at once when this node holds no other active key in its slots: a rotation that is
 	// a restart onto a new key, the previous key staying in the key set. Without it the new key waits for Lead, and this node signs
@@ -204,8 +212,14 @@ type Ring struct {
 	// It cannot go with AtOnce.
 	Confirm bool
 	// Wrapped is the wrapped-pair source (record 0050): the ring mints its own generations, and holds no slot. With it Slots, Current,
-	// Bootstrap, AtOnce and Confirm stay empty (the generation's start is the fixed time a pair signs from, and Overlap is how long the
-	// earlier generation still signs after the new one became active). The purpose's class is ClassWorking, its kid the thumbprint.
+	// Bootstrap, AtOnce and Confirm stay empty (the generation's start is the fixed time a pair signs from, and Overlap only delays the
+	// retirement of the earlier generation). The purpose's class is ClassWorking, its kid the thumbprint.
+	//
+	// A server opens a pair into the memory of its process and keeps the opened key for as long as the ring says the pair is active, which
+	// is its generation (a day by default) or less; it is dropped from the cache at the next call after the ring says otherwise. Only
+	// the DER buffer of the opened key is cleared when it is parsed; the key's big integers stay in memory as Go has them, and nothing
+	// here locks pages or turns off core files. The process hardening of record 0049 is the step that follows (the hardening package),
+	// and its rules apply to a process that holds an opened key.
 	Wrapped *Wrapped
 }
 
@@ -255,8 +269,6 @@ const (
 	OpReconcile Op = "reconcile"
 	OpRevoke    Op = "revoke"
 	OpConfirm   Op = "confirm_published"
-	// OpErase is the deletion of the wrapped pairs of a scope (record 0050).
-	OpErase Op = "erase"
 )
 
 // Request is what the rules decide on. The block has checked the form of every field before it asks.
@@ -314,7 +326,6 @@ const (
 	ChangeForgotten = "forgotten" // a tombstone left the ring, beyond MaxDropped: a driver that presents the key again adds it as new
 	ChangeRevoked   = "revoked"
 	ChangeConfirmed = "confirmed"
-	ChangeErased    = "erased" // the ring's item was deleted with its wrapped pairs (Erase); Kid is empty
 )
 
 // ReasonShortcut is the reason of a key that became active before its lead: no key of the ring was active (or the first deploy, or a

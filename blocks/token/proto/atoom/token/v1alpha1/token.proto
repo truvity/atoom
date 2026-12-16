@@ -16,7 +16,6 @@ service TokenService {
   rpc Reconcile(ReconcileRequest) returns (ReconcileResponse);           // applies the ring's rules now, for a host's loop
   rpc Revoke(RevokeRequest) returns (RevokeResponse);                    // a kid of a ring purpose is revoked, at once and for good
   rpc ConfirmPublished(ConfirmPublishedRequest) returns (ConfirmPublishedResponse); // the host: every published copy has these kids
-  rpc Erase(EraseRequest) returns (EraseResponse);                       // deletes the wrapped pairs of a scope (record 0050)
 }
 
 // Class is the class of a signing purpose (record 0049): there is no default, a purpose declared without one is refused at the start.
@@ -171,6 +170,7 @@ message RingKey {
 // RingState is a ring as the block keeps it in its item of the store port. Its readers call the block; the format is the block's.
 message RingState {
   repeated RingKey keys = 1;  // in the order they joined
+  int64 wrapped_interval_seconds = 2;  // a wrapped-pair ring: the interval of its generations when the first pair was made; 0 for a ring of slots
 }
 
 // PurposeRing is the ring of one purpose.
@@ -231,16 +231,6 @@ message ConfirmPublishedRequest {
 // ConfirmPublishedResponse says which kids it confirmed.
 message ConfirmPublishedResponse {
   repeated string confirmed = 1;  // the kids whose first confirmation this was
-}
-
-// EraseRequest deletes the rings of the wrapped-pair purposes of a scope, and with them the wrapped pairs (record 0050).
-message EraseRequest {
-  string scope = 1;  // the scope of the encryption context; the purposes declared with this scope
-}
-
-// EraseResponse names the purposes whose ring was deleted.
-message EraseResponse {
-  repeated string purposes = 1;  // in the order of the declaration; none when no purpose has the scope or its ring was absent
 }
 
 // VerifyRequest asks whether a token is signed by a key of the set.
