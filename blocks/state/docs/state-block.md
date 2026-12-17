@@ -48,7 +48,7 @@ The host binds the config class to a source driver and the keys it pins (`Option
 
 ### A source the host trusts
 
-A host chooses how its documents are trusted ([record 0051](../../../docs/decisions/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. `ConfigBinding::new(source, publishers)` is the signed mode above (`Trust::Signed`). `ConfigBinding::trusted_source(source)` is `Trust::Source`: the configuration is trusted by its delivery path, that is by who may write the source and by the workload identity of the reader.
+A host chooses how its documents are trusted ([record 0051](../../../docs/decisions/archive/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. `ConfigBinding::new(source, publishers)` is the signed mode above (`Trust::Signed`). `ConfigBinding::trusted_source(source)` is `Trust::Source`: the configuration is trusted by its delivery path, that is by who may write the source and by the workload identity of the reader.
 
 - **Each document is the plain payload** (the items object, or the opaque text), read under the same strict profile and with the same typing and validation of its items. There is no JWS, no publisher, no `seq` floor: any valid document that differs from the one in force replaces it, an earlier one included, and the same bytes are `Unchanged`. The SHA-384 that `Loaded` reports is that of the bytes.
 - **The `seq` of such a document** (an item's version, the token of a page, the `seq` of `Loaded`) is a revision this process counts: 1 at the start, plus 1 for each document of the kind that differs. It is not in the document.

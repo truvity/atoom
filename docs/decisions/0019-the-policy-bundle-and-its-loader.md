@@ -1,6 +1,6 @@
 # 0019. The signed policy bundle, its loading rules and the loader in Go and Rust
 
-Status: accepted, 2026-11-24 (owner decision on the pull request of step B5) (step B5 of the [plan](../plan.md); it carries out [0011](0011-cedar-as-a-library.md)). Amended by [0051](0051-configuration-trusted-by-its-delivery-path.md): a host may also load the bundle without publishers and without a signature, trusted by its delivery path; the signed document below stays the signed mode.
+Status: accepted, 2026-11-24 (owner decision on the pull request of step B5) (step B5 of the [plan](../plan.md); it carries out [0011](0011-cedar-as-a-library.md)). Amended by [0051](archive/0051-configuration-trusted-by-its-delivery-path.md): a host may also load the bundle without publishers and without a signature, trusted by its delivery path. Partly superseded by [0052](0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md): the signed document, its publishers, co-signers and `seq` (steps 1 to 5) are removed, and the loader reads the plain payload only; the payload, the strict profile, the bound and the reload rules below stand.
 
 ## Context
 

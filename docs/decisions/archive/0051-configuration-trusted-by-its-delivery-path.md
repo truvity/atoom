@@ -1,10 +1,10 @@
 # 0051. Configuration trusted by its delivery path
 
-Status: accepted, 2026-12-17 (owner decision). Amends [0019](0019-the-policy-bundle-and-its-loader.md) (its loader reads a signed document and needs publishers) and [0032](0032-signed-config-and-secrets-in-the-state-block.md) (the state block's config documents are signed). The signed path of both stays, unchanged and available; it is no longer the only one.
+Status: superseded by [0052](../0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md), 2026-12-17: the signed mode is removed, and the source mode below is the only one. Was: accepted, 2026-12-17 (owner decision). Amends [0019](../0019-the-policy-bundle-and-its-loader.md) (its loader reads a signed document and needs publishers) and [0032](../0032-signed-config-and-secrets-in-the-state-block.md) (the state block's config documents are signed). The signed path of both stays, unchanged and available; it is no longer the only one.
 
 ## Context
 
-[Record 0019](0019-the-policy-bundle-and-its-loader.md) made a policy bundle a signed document, and [record 0032](0032-signed-config-and-secrets-in-the-state-block.md) did the same for the config documents of the state block. A loader refuses a document that is not signed by a key the host pins, and holds its `seq` against the one in force.
+[Record 0019](../0019-the-policy-bundle-and-its-loader.md) made a policy bundle a signed document, and [record 0032](../0032-signed-config-and-secrets-in-the-state-block.md) did the same for the config documents of the state block. A loader refuses a document that is not signed by a key the host pins, and holds its `seq` against the one in force.
 
 That has a cost and a limit.
 
@@ -13,7 +13,7 @@ That has a cost and a limit.
 
 What decides who may change a document is where it is written and who may write there: review before the merge, and the access control of the source (IAM, RBAC, file permissions) after it. The reader also has an identity, and the source can say which workloads may read.
 
-Hosts differ. Some have a signing pipeline they value and a source that many people can write to; others have a source that only a reviewed process can write to. The library does not know which it is in ([record 0021](0021-drivers-know-no-deployment-shapes.md): hosts decide).
+Hosts differ. Some have a signing pipeline they value and a source that many people can write to; others have a source that only a reviewed process can write to. The library does not know which it is in ([record 0021](../0021-drivers-know-no-deployment-shapes.md): hosts decide).
 
 ## Decision
 
@@ -49,15 +49,15 @@ The library prefers neither mode. A host that runs signed keeps running it; a ho
 - **The write permission of the source is the control.** Who may write the source decides what the host decides. A host that runs the source mode must be able to say who that is, and keep it narrow; the reader's workload identity must be allowed to read it and nothing else.
 - **A host must say which mode it runs.** The library prefers neither, and a host's code names its mode. A host that omits the choice gets the signed mode, which needs publishers, so an unsigned read is never implied.
 - **The two modes do not mix in one loader.** A host that wants some documents signed and some not runs two loaders, each with its own source.
-- **A document's integrity in transit and at rest is the source's and the transport's,** as the socket guard and the workload identity of [record 0027](0027-a-network-listener-with-tls-and-workload-identity.md) provide; the library no longer adds a check of its own in this mode.
+- **A document's integrity in transit and at rest is the source's and the transport's,** as the socket guard and the workload identity of [record 0027](../0027-a-network-listener-with-tls-and-workload-identity.md) provide; the library no longer adds a check of its own in this mode.
 - **Additive.** No existing call changes, so this is not a breaking change of any library.
 
 ## Roads not taken
 
 | Road | Why not |
 | --- | --- |
-| Drop the signed mode | Hosts that value a signing pipeline, or whose source many people can write to, keep a use for it, and the verifier is shared with other readers ([record 0032](0032-signed-config-and-secrets-in-the-state-block.md)) |
+| Drop the signed mode | Hosts that value a signing pipeline, or whose source many people can write to, keep a use for it, and the verifier is shared with other readers ([record 0032](../0032-signed-config-and-secrets-in-the-state-block.md)) |
 | Make the source mode the default, or the signed mode the only one | The library does not prefer a mode: a host chooses, and an unsigned read is never implied by an omitted option |
 | Accept both forms in one loader, whichever the source serves | A source that is meant to be signed would then be read unsigned the day its signature is stripped; the mode is the host's statement of what its source is |
 | Keep a `seq` in the plain document | It is a number the writer sets, with no key behind it; it would give the look of a rollback floor and none of its guarantee |
-| Pin the publishers in the document | Rejected already in [record 0019](0019-the-policy-bundle-and-its-loader.md): a key is pinned by the host and never by a document |
+| Pin the publishers in the document | Rejected already in [record 0019](../0019-the-policy-bundle-and-its-loader.md): a key is pinned by the host and never by a document |

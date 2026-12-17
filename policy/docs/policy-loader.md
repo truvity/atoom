@@ -12,7 +12,7 @@ The signature format is sluis's signed config, so a pipeline that signs sluis's 
 
 ## A bundle trusted by its delivery path
 
-A host chooses how it trusts its bundle ([record 0051](../../docs/decisions/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. The steps above are the signed mode, `TrustSigned`, which is the zero value of `Options.Trust`.
+A host chooses how it trusts its bundle ([record 0051](../../docs/decisions/archive/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. The steps above are the signed mode, `TrustSigned`, which is the zero value of `Options.Trust`.
 
 A host that trusts the path the bundle arrives by (who may write the source, and the workload identity of the reader) sets `Options.Trust: policy.TrustSource` and gives no publishers:
 

@@ -31,7 +31,7 @@ let context = set.context_from_json(&action, context_json)?;
 let d = set.decide(principal, action, resource, context, &entities)?; // Err(Misfit) is a denial
 ```
 
-A host chooses how it trusts its bundle ([record 0051](../docs/decisions/0051-configuration-trusted-by-its-delivery-path.md)). The Go loader's `Options.Trust` is `TrustSigned` (the zero value; the signed bundle above, `Publishers` required) or `TrustSource` (the bundle is the plain payload, trusted by its delivery path: no publishers, no signature, no `seq` floor). The Rust loader has the signed mode only.
+A host chooses how it trusts its bundle ([record 0051](../docs/decisions/archive/0051-configuration-trusted-by-its-delivery-path.md)). The Go loader's `Options.Trust` is `TrustSigned` (the zero value; the signed bundle above, `Publishers` required) or `TrustSource` (the bundle is the plain payload, trusted by its delivery path: no publishers, no signature, no `seq` floor). The Rust loader has the signed mode only.
 
 Known gaps of `cedar-go` (listed in the test set): no templates (a bundle with a template or a link is refused as `unsupported`), and a policy that no request can satisfy fails validation where `cedar-policy` only warns.
 

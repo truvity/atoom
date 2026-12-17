@@ -1,6 +1,6 @@
 # 0031. An allow to the caller's own ids: the rules hook narrows a call per caller, kind and verb
 
-Status: accepted, 2026-12-01 (the owner's answer; step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "It answers allow, or a refusal with a rule name" in "Hooks", where an allow now says whether it is to the caller's own ids only.
+Status: accepted, 2026-12-01 (the owner's answer; step B7 of the [plan](../plan.md)). Partly supersedes [0028](0028-the-state-block-and-its-registry-of-kinds.md): its line "It answers allow, or a refusal with a rule name" in "Hooks", where an allow now says whether it is to the caller's own ids only. Partly superseded by [0052](0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md): its rule for `GetSignedConfig` lapses with the RPC, which is removed.
 
 ## Context
 
