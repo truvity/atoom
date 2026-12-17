@@ -1,6 +1,6 @@
 //! Strict JSON for the token's header and claims: one object, a duplicate member refused at any depth, nothing after it, a nesting no
-//! deeper than [`MAX_DEPTH`]. It is the reader of the `signed` crate, kept apart (record 0027, roads not taken: no shared JWS parser
-//! yet).
+//! deeper than [`MAX_DEPTH`]. It is the reader of the `atoom-strictjson` crate, kept apart (record 0027, roads not taken: no shared
+//! JWS parser yet).
 
 use std::collections::HashSet;
 use std::fmt;

@@ -1,5 +1,5 @@
 //! The `file` driver of the source port: the config source contract (`atoom.source.v1alpha1`, see
-//! `source/docs/source-port.md`) over a directory of signed config documents.
+//! `source/docs/source-port.md`) over a directory of config documents.
 //!
 //! - A document is asked for by the kebab-case name of its kind (`boundary`, `upstream`) and read
 //!   from `<name>.jws` in the directory. The driver returns the bytes and never parses them; the

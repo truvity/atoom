@@ -2,15 +2,13 @@ package policy
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -112,52 +110,15 @@ func (f *fakeSource) client(t *testing.T) sourcev1alpha1connect.SourceServiceCli
 	return sourcev1alpha1connect.NewSourceServiceClient(hc, "http://source")
 }
 
-// signer signs documents with a key made for the test and thrown away after it.
-type signer struct {
-	kid string
-	key *ecdsa.PrivateKey
-}
-
-func newSigner(t *testing.T, kid string) signer {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signer{kid: kid, key: k}
-}
-
-func (s signer) publisher(coSigns ...string) Publisher {
-	return Publisher{KID: s.kid, Key: &s.key.PublicKey, CoSigns: coSigns}
-}
-
-func (s signer) signature(t *testing.T, seq uint64, kind, payload64 string) map[string]string {
-	t.Helper()
-	h, err := json.Marshal(map[string]any{"alg": "ES384", "kid": s.kid, "seq": seq, "kind": kind})
-	if err != nil {
-		t.Fatal(err)
-	}
-	protected := base64.RawURLEncoding.EncodeToString(h)
-	d := sha512.Sum384([]byte(protected + "." + payload64))
-	r, sv, err := ecdsa.Sign(rand.Reader, s.key, d[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig := make([]byte, 96)
-	r.FillBytes(sig[:48])
-	sv.FillBytes(sig[48:])
-	return map[string]string{"protected": protected, "signature": base64.RawURLEncoding.EncodeToString(sig)}
-}
-
-// sign makes a document of the default kind, signed by every signer.
-func sign(t *testing.T, seq uint64, payload []byte, by ...signer) []byte {
+// jws wraps a payload in the shape of a JWS in the general serialisation, as a source that still serves a signed document would. The
+// signature is not one: the loader refuses the shape before anything else.
+func jws(t *testing.T, payload []byte) []byte {
 	t.Helper()
 	p64 := base64.RawURLEncoding.EncodeToString(payload)
-	sigs := make([]map[string]string, 0, len(by))
-	for _, s := range by {
-		sigs = append(sigs, s.signature(t, seq, DefaultKind, p64))
-	}
-	doc, err := json.Marshal(map[string]any{"payload": p64, "signatures": sigs})
+	doc, err := json.Marshal(map[string]any{
+		"payload":    p64,
+		"signatures": []map[string]string{{"protected": "eyJhbGciOiJFUzM4NCJ9", "signature": "AAAA"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,17 +179,38 @@ func (o *outcomes) list() []Outcome {
 	return append([]Outcome(nil), o.all...)
 }
 
+func TestLoadsAPlainDocument(t *testing.T) {
+	src := newFakeSource(sourcev1alpha1.Watch_NONE)
+	doc := bundleOf(t, permitAll)
+	src.set(doc)
+	l, err := New(t.Context(), Options{Source: src.client(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allowed(t, l) {
+		t.Fatal("the plain bundle does not permit")
+	}
+	if got, want := l.Current().Digest(), sha384hex(doc); got != want {
+		t.Fatalf("digest %s, want the SHA-384 of the bytes %s", got, want)
+	}
+	if got, want := l.Current().String(), "policy set sha384 "+sha384hex(doc); got != want {
+		t.Fatalf("the set is named %q, want %q", got, want)
+	}
+}
+
 func TestColdStartRefusesWithoutAValidSet(t *testing.T) {
-	pub := newSigner(t, "publisher-1")
-	other := newSigner(t, "publisher-1")
 	cases := []struct {
 		name string
 		doc  []byte
 	}{
 		{"no document", nil},
-		{"a signature by a key that is not pinned", sign(t, 1, bundleOf(t, permitAll), other)},
-		{"a bundle that does not compile", sign(t, 1, bundleOf(t, map[string]string{"bad": "permit ("}), pub)},
-		{"not a signed document", bundleOf(t, permitAll)},
+		{"a signed document", jws(t, bundleOf(t, permitAll))},
+		{"a bundle that does not compile", bundleOf(t, map[string]string{"bad": "permit ("})},
+		{"not an object", []byte(`["a"]`)},
+		{"not JSON", []byte(`not json`)},
+		{"an unknown member", []byte(`{"schema":"x","policies":{},"extra":1}`)},
+		{"a duplicate member", []byte(`{"schema":"x","policies":{},"policies":{}}`)},
+		{"too large", make([]byte, MaxDocument+1)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -236,7 +218,7 @@ func TestColdStartRefusesWithoutAValidSet(t *testing.T) {
 			if c.doc != nil {
 				src.set(c.doc)
 			}
-			l, err := New(t.Context(), Options{Source: src.client(t), Publishers: []Publisher{pub.publisher()}})
+			l, err := New(t.Context(), Options{Source: src.client(t)})
 			if err == nil || l != nil {
 				t.Fatalf("started with %v", l.Current())
 			}
@@ -244,17 +226,32 @@ func TestColdStartRefusesWithoutAValidSet(t *testing.T) {
 	}
 }
 
+func TestASignedDocumentIsNotPlain(t *testing.T) {
+	src := newFakeSource(sourcev1alpha1.Watch_NONE)
+	src.set(jws(t, bundleOf(t, permitAll)))
+	_, err := New(t.Context(), Options{Source: src.client(t)})
+	if !errors.Is(err, ErrNotPlain) {
+		t.Fatalf("a JWS: %v", err)
+	}
+	if !strings.Contains(err.Error(), "not a plain document") {
+		t.Fatalf("the refusal does not say so: %v", err)
+	}
+	src.set(make([]byte, MaxDocument+1))
+	if _, err := New(t.Context(), Options{Source: src.client(t)}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a document over the bound: %v", err)
+	}
+}
+
 func TestReloadRules(t *testing.T) {
-	pub := newSigner(t, "publisher-1")
 	src := newFakeSource(sourcev1alpha1.Watch_NONE)
 	first := bundleOf(t, permitAll)
-	src.set(sign(t, 1, first, pub))
+	src.set(first)
 	var seen outcomes
-	l, err := New(t.Context(), Options{Source: src.client(t), Publishers: []Publisher{pub.publisher()}, OnReload: seen.add})
+	l, err := New(t.Context(), Options{Source: src.client(t), OnReload: seen.add})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Current().Digest() != sha384hex(first) || l.Current().Seq() != 1 || !allowed(t, l) {
+	if l.Current().Digest() != sha384hex(first) || !allowed(t, l) {
 		t.Fatalf("the start: %v", l.Current())
 	}
 	ctx := t.Context()
@@ -264,9 +261,9 @@ func TestReloadRules(t *testing.T) {
 	}
 
 	second := bundleOf(t, permitNone)
-	src.set(sign(t, 2, second, pub))
-	if out := l.Reload(ctx); out.Result != Applied || out.Seq != 2 || out.Digest != sha384hex(second) || allowed(t, l) {
-		t.Fatalf("a newer document: %+v", out)
+	src.set(second)
+	if out := l.Reload(ctx); out.Result != Applied || out.Digest != sha384hex(second) || allowed(t, l) {
+		t.Fatalf("a new document: %+v", out)
 	}
 
 	// A refused document leaves the set in force, whatever the reason.
@@ -275,16 +272,16 @@ func TestReloadRules(t *testing.T) {
 		doc  []byte
 		want func(error) bool
 	}{
-		{"an older seq", sign(t, 1, first, pub), func(err error) bool { return errors.Is(err, ErrOlder) }},
-		{"the same seq with another payload", sign(t, 2, first, pub), func(err error) bool { return errors.Is(err, ErrConflict) }},
-		{"a signature by another key", sign(t, 3, first, newSigner(t, "publisher-1")), func(err error) bool {
-			var r *Refused
-			return errors.As(err, &r) && r.Step == 4
+		{"a signed document", jws(t, first), func(err error) bool { return errors.Is(err, ErrNotPlain) }},
+		{"not JSON", []byte(`not json`), func(err error) bool {
+			var f *Fault
+			return errors.As(err, &f) && f.Class == ClassPayload
 		}},
-		{"a bundle that fails validation", sign(t, 3, bundleOf(t, map[string]string{"x": `permit (principal, action, resource) when { principal.nope };`}), pub), func(err error) bool {
+		{"a bundle that fails validation", bundleOf(t, map[string]string{"x": `permit (principal, action, resource) when { principal.nope };`}), func(err error) bool {
 			var f *Fault
 			return errors.As(err, &f) && f.Class == ClassValidation && f.ID == "x"
 		}},
+		{"too large", make([]byte, MaxDocument+1), func(err error) bool { return errors.Is(err, ErrTooLarge) }},
 	}
 	for _, r := range refused {
 		src.set(r.doc)
@@ -292,25 +289,31 @@ func TestReloadRules(t *testing.T) {
 		if out.Result != Rejected || !r.want(out.Err) {
 			t.Fatalf("%s: %+v", r.name, out)
 		}
-		if out.Seq != 2 || out.Digest != sha384hex(second) || allowed(t, l) {
+		if out.Digest != sha384hex(second) || allowed(t, l) {
 			t.Fatalf("%s: the set in force changed: %+v", r.name, out)
 		}
 	}
 
-	// The same seq and payload under a new version label is the set in force.
-	src.set(sign(t, 2, second, pub))
+	// The same bytes under a new version label are the set in force.
+	src.set(second)
 	if out := l.Reload(ctx); out.Result != Unchanged {
 		t.Fatalf("the same document again: %+v", out)
 	}
 
 	src.setDown(true)
-	if out := l.Reload(ctx); out.Result != Unavailable || out.Seq != 2 {
+	if out := l.Reload(ctx); out.Result != Unavailable || out.Digest != sha384hex(second) {
 		t.Fatalf("a source that is down: %+v", out)
 	}
 	src.setDown(false)
 
+	// No seq floor: the document before replaces the set again.
+	src.set(first)
+	if out := l.Reload(ctx); out.Result != Applied || out.Digest != sha384hex(first) || !allowed(t, l) {
+		t.Fatalf("the document before: %+v", out)
+	}
+
 	got := seen.list()
-	want := []Result{Applied, Applied, Rejected, Rejected, Rejected, Rejected, Unavailable}
+	want := []Result{Applied, Applied, Rejected, Rejected, Rejected, Rejected, Unavailable, Applied}
 	if len(got) != len(want) {
 		t.Fatalf("OnReload saw %d outcomes, want %d: %+v", len(got), len(want), got)
 	}
@@ -318,21 +321,6 @@ func TestReloadRules(t *testing.T) {
 		if got[i].Result != want[i] {
 			t.Fatalf("OnReload %d: %v, want %v", i, got[i].Result, want[i])
 		}
-	}
-}
-
-func TestCoSigner(t *testing.T) {
-	pub := newSigner(t, "publisher-1")
-	party := newSigner(t, "party-1")
-	pins := []Publisher{pub.publisher(), party.publisher(DefaultKind)}
-	src := newFakeSource(sourcev1alpha1.Watch_NONE)
-	src.set(sign(t, 1, bundleOf(t, permitAll), pub))
-	if _, err := New(t.Context(), Options{Source: src.client(t), Publishers: pins}); err == nil {
-		t.Fatal("started without the co-signer's signature")
-	}
-	src.set(sign(t, 1, bundleOf(t, permitAll), pub, party))
-	if _, err := New(t.Context(), Options{Source: src.client(t), Publishers: pins}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -350,11 +338,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func TestRunFollowsTheSource(t *testing.T) {
 	for _, w := range []sourcev1alpha1.Watch{sourcev1alpha1.Watch_NOTIFY, sourcev1alpha1.Watch_POLL} {
 		t.Run(w.String(), func(t *testing.T) {
-			pub := newSigner(t, "publisher-1")
 			src := newFakeSource(w)
 			src.pollAfter = 10 * time.Millisecond
-			src.set(sign(t, 1, bundleOf(t, permitAll), pub))
-			l, err := New(t.Context(), Options{Source: src.client(t), Publishers: []Publisher{pub.publisher()}, MinInterval: 10 * time.Millisecond})
+			src.set(bundleOf(t, permitAll))
+			l, err := New(t.Context(), Options{Source: src.client(t), MinInterval: 10 * time.Millisecond})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,11 +369,13 @@ func TestRunFollowsTheSource(t *testing.T) {
 					}
 				}
 			})
-			src.set(sign(t, 2, bundleOf(t, permitNone), pub))
-			waitFor(t, "the newer set", func() bool { return l.Current().Seq() == 2 })
-			src.set(sign(t, 3, bundleOf(t, map[string]string{"bad": "permit ("}), pub))
-			src.set(sign(t, 4, bundleOf(t, permitAll), pub))
-			waitFor(t, "the set after a refused one", func() bool { return l.Current().Seq() == 4 })
+			second := bundleOf(t, permitNone)
+			src.set(second)
+			waitFor(t, "the new set", func() bool { return l.Current().Digest() == sha384hex(second) })
+			src.set(bundleOf(t, map[string]string{"bad": "permit ("}))
+			fourth := bundleOf(t, map[string]string{"again": `permit (principal, action, resource);`})
+			src.set(fourth)
+			waitFor(t, "the set after a refused one", func() bool { return l.Current().Digest() == sha384hex(fourth) })
 			close(stop)
 			wg.Wait()
 			cancel()
@@ -398,10 +387,9 @@ func TestRunFollowsTheSource(t *testing.T) {
 }
 
 func TestRunRespectsTheMinimumInterval(t *testing.T) {
-	pub := newSigner(t, "publisher-1")
 	src := newFakeSource(sourcev1alpha1.Watch_NOTIFY)
-	src.set(sign(t, 1, bundleOf(t, permitAll), pub))
-	l, err := New(t.Context(), Options{Source: src.client(t), Publishers: []Publisher{pub.publisher()}, MinInterval: 200 * time.Millisecond})
+	src.set(bundleOf(t, permitAll))
+	l, err := New(t.Context(), Options{Source: src.client(t), MinInterval: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +398,7 @@ func TestRunRespectsTheMinimumInterval(t *testing.T) {
 	go func() { _ = l.Run(ctx) }()
 	before := src.readCount()
 	for i := range 10 {
-		src.set(sign(t, uint64(2+i), bundleOf(t, permitAll), pub))
+		src.set(bundleOf(t, map[string]string{fmt.Sprintf("p%d", i): `permit (principal, action, resource);`}))
 	}
 	time.Sleep(500 * time.Millisecond)
 	// Eleven changes in half a second at a minimum interval of 200 ms: a few reads, not one for each change.
@@ -420,10 +408,9 @@ func TestRunRespectsTheMinimumInterval(t *testing.T) {
 }
 
 func TestRunReturnsForASourceThatNeverChanges(t *testing.T) {
-	pub := newSigner(t, "publisher-1")
 	src := newFakeSource(sourcev1alpha1.Watch_NONE)
-	src.set(sign(t, 1, bundleOf(t, permitAll), pub))
-	l, err := New(t.Context(), Options{Source: src.client(t), Publishers: []Publisher{pub.publisher()}})
+	src.set(bundleOf(t, permitAll))
+	l, err := New(t.Context(), Options{Source: src.client(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,11 +420,7 @@ func TestRunReturnsForASourceThatNeverChanges(t *testing.T) {
 }
 
 func TestOptionsAreChecked(t *testing.T) {
-	src := newFakeSource(sourcev1alpha1.Watch_NONE)
-	if _, err := New(t.Context(), Options{Publishers: []Publisher{newSigner(t, "p").publisher()}}); err == nil {
+	if _, err := New(t.Context(), Options{}); err == nil {
 		t.Fatal("no source")
-	}
-	if _, err := New(t.Context(), Options{Source: src.client(t)}); err == nil {
-		t.Fatal("no publishers")
 	}
 }

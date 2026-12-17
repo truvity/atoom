@@ -1,5 +1,5 @@
-//! The loader (record 0019, "The loading rules"): the cold start, the atomic swap, the last good set and the refresh over the source
-//! port.
+//! The loader (record 0019, "The loading rules", as record 0052 left them): the cold start, the atomic swap, the last good set and the
+//! refresh over the source port. The document is the plain bundle its source serves: no signature, no publisher and no `seq` floor.
 
 use std::fmt;
 use std::sync::{Arc, RwLock};
@@ -9,16 +9,18 @@ use atoom_socket::{Client, Transport};
 use atoom_source::atoom::source::v1alpha1::{
     CapabilitiesRequest, ReadRequest, SourceServiceClient, SourceWatchRequest, Watch,
 };
+use atoom_strictjson::{Json, get, parse};
+use aws_lc_rs::digest;
 use connectrpc::ConnectError;
 
 use crate::bundle::Fault;
 use crate::set::Set;
-use atoom_signed::{Publisher, Refused, Sequence, sequence, verify};
 
-/// The name the bundle is read by through the source port (the file driver serves it from `policy-bundle.jws`).
+/// The name the bundle is read by through the source port (the file driver serves it from `policy-bundle.jws`, a file name it keeps;
+/// the bytes are the plain bundle).
 pub const DEFAULT_NAME: &str = "policy-bundle";
-/// The kind the protected header must name.
-pub const DEFAULT_KIND: &str = "PolicyBundle";
+/// The largest document a loader reads: 3 MiB (record 0019).
+pub const MAX_DOCUMENT: usize = 3 << 20;
 /// The least time between two reads of the source by [`Loader::run`].
 pub const DEFAULT_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often [`Loader::run`] reads a POLL source that gives no `poll_after`, and a NOTIFY source while its watch cannot be opened.
@@ -29,18 +31,14 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// A hook the host gives to hear of the start and of every reload that is not [`Pass::Unchanged`], for its audit record.
 pub type OnReload = Arc<dyn Fn(&Outcome) + Send + Sync>;
 
-/// What a host gives the loader.
+/// What a host gives the loader. The document is the plain bundle its source serves (record 0052): a host names no keys, and trusts the
+/// document by who may write the source and which workload may read it.
 #[derive(Clone)]
 pub struct Options {
     /// The client of the source port that serves the bundle.
     pub source: Client,
     /// The name the bundle is read by.
     pub name: String,
-    /// The kind the protected header must name. A host whose bundles a second party co-signs names the kind that party's key
-    /// co-signs.
-    pub kind: String,
-    /// The pinned keys. At least one has no co-signs.
-    pub publishers: Vec<Publisher>,
     /// The least time between two reads by [`Loader::run`].
     pub min_interval: Duration,
     /// See [`DEFAULT_POLL_EVERY`].
@@ -50,14 +48,12 @@ pub struct Options {
 }
 
 impl Options {
-    /// The options with the defaults: the name `policy-bundle`, the kind `PolicyBundle`, a minimum interval of a second.
+    /// The options with the defaults: the name `policy-bundle`, a minimum interval of a second.
     #[must_use]
-    pub fn new(source: Client, publishers: Vec<Publisher>) -> Self {
+    pub fn new(source: Client) -> Self {
         Self {
             source,
             name: DEFAULT_NAME.to_owned(),
-            kind: DEFAULT_KIND.to_owned(),
-            publishers,
             min_interval: DEFAULT_MIN_INTERVAL,
             poll_every: DEFAULT_POLL_EVERY,
             on_reload: None,
@@ -70,7 +66,7 @@ impl Options {
 pub enum Pass {
     /// A new set is in force.
     Applied,
-    /// The source has the version in force, or a document with the seq and digest in force.
+    /// The source has the version in force, or a document with the digest in force.
     Unchanged,
     /// The document or the bundle was refused; the set in force stays.
     Rejected,
@@ -83,12 +79,11 @@ pub enum Pass {
 pub enum LoadError {
     /// The source could not be read, or answered unchanged with nothing in force.
     Unavailable(String),
-    /// The signed document was refused (steps 1 to 4).
-    Document(Refused),
-    /// A lower seq than the one in force (step 5).
-    Older,
-    /// The same seq with another payload (step 5).
-    Conflict,
+    /// The document is a signed one (a JWS): a loader reads the bundle payload itself, so a source that still serves a JWS is found
+    /// at the first read (record 0052).
+    NotPlain,
+    /// The document is larger than [`MAX_DOCUMENT`].
+    TooLarge,
     /// The bundle was refused.
     Bundle(Fault),
 }
@@ -97,13 +92,10 @@ impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unavailable(why) => write!(f, "the source could not be read: {why}"),
-            Self::Document(r) => r.fmt(f),
-            Self::Older => {
-                f.write_str("signed document: step 5: a lower seq than the one in force")
-            }
-            Self::Conflict => {
-                f.write_str("signed document: step 5: the same seq with another payload")
-            }
+            Self::NotPlain => f.write_str(
+                "not a plain document: it is a signed document (a JWS), and the loader reads the bundle payload itself",
+            ),
+            Self::TooLarge => f.write_str("the document is larger than the bound"),
             Self::Bundle(b) => b.fmt(f),
         }
     }
@@ -111,12 +103,11 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// The result of one pass, the digest and seq of the set in force after it, and the error of a rejected or unavailable pass.
+/// The result of one pass, the digest of the set in force after it, and the error of a rejected or unavailable pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub pass: Pass,
     pub digest: String,
-    pub seq: u64,
     pub error: Option<LoadError>,
 }
 
@@ -205,31 +196,46 @@ async fn pass(opts: &Options, held: &mut Held, current: Option<&Arc<Set>>) -> St
             )
         };
     }
-    let v = match verify(&r.data, &opts.kind, &opts.publishers) {
-        Ok(v) => v,
-        Err(e) => return Step::Fail(Pass::Rejected, LoadError::Document(e)),
+    let sum = match read_document(&r.data) {
+        Ok(sum) => sum,
+        Err(e) => return Step::Fail(Pass::Rejected, e),
     };
-    match sequence(current.map(|c| (c.seq(), &held.digest)), &v) {
-        Sequence::Same => {
-            held.version = r.version;
-            return Step::Unchanged;
-        }
-        Sequence::Older => return Step::Fail(Pass::Rejected, LoadError::Older),
-        Sequence::Conflict => return Step::Fail(Pass::Rejected, LoadError::Conflict),
-        Sequence::Newer => {}
+    // There is no seq floor (record 0052): a document with the digest in force is the same, and any other valid one replaces the set,
+    // an earlier one included.
+    if current.is_some() && sum == held.digest {
+        held.version = r.version;
+        return Step::Unchanged;
     }
-    match Set::from_verified(&v) {
+    match Set::from_document(&r.data, &sum) {
         Ok(s) => {
             held.version = r.version;
-            held.digest = v.digest;
+            held.digest = sum;
             Step::Apply(Arc::new(s))
         }
         Err(f) => Step::Fail(Pass::Rejected, LoadError::Bundle(f)),
     }
 }
 
+/// Checks the bound and refuses a JWS, and gives the digest of the bytes: the SHA-384 that `sha384sum` gives. The bytes are
+/// [`crate::Bundle::parse`]'s.
+fn read_document(doc: &[u8]) -> Result<[u8; 48], LoadError> {
+    if doc.len() > MAX_DOCUMENT {
+        return Err(LoadError::TooLarge);
+    }
+    // A JWS in the general serialisation has a payload string and a signatures list; a bundle has neither member.
+    if let Some(Json::Obj(m)) = parse(doc)
+        && matches!(get(&m, "payload"), Some(Json::Str(_)))
+        && matches!(get(&m, "signatures"), Some(Json::Arr(_)))
+    {
+        return Err(LoadError::NotPlain);
+    }
+    let mut sum = [0u8; 48];
+    sum.copy_from_slice(digest::digest(&digest::SHA384, doc).as_ref());
+    Ok(sum)
+}
+
 impl Loader {
-    /// Reads, verifies and compiles the bundle once: the cold start.
+    /// Reads and compiles the bundle once: the cold start.
     ///
     /// # Errors
     ///
@@ -249,7 +255,6 @@ impl Loader {
             hook(&Outcome {
                 pass: Pass::Applied,
                 digest: set.digest().to_owned(),
-                seq: set.seq(),
                 error: None,
             });
         }
@@ -269,8 +274,8 @@ impl Loader {
             .clone()
     }
 
-    /// One pass: read the source with the version label in force, verify, compare the seq, compile, and swap the set in, or keep the
-    /// set in force. [`Loader::run`] calls it.
+    /// One pass: read the source with the version label in force, read the document, compile, and swap the set in, or keep the set in
+    /// force. [`Loader::run`] calls it.
     pub async fn reload(&self) -> Outcome {
         let mut held = self.held.lock().await;
         let current = self.current();
@@ -289,7 +294,6 @@ impl Loader {
         let out = Outcome {
             pass: p,
             digest: now.digest().to_owned(),
-            seq: now.seq(),
             error,
         };
         if p != Pass::Unchanged

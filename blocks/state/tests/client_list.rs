@@ -9,9 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use atoom_blocks_state::atoom::state::v1alpha1::{
     Address, Consistency, CountRequest, CountResponse, DescribeRequest, DescribeResponse,
-    GetRequest, GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item as WireItem,
-    ListRequest, ListResponse, Provenance, StateService, StateServiceExt, Verb, WatchRequest,
-    WatchResponse, WriteRequest, WriteResponse,
+    GetRequest, GetResponse, Item as WireItem, ListRequest, ListResponse, Provenance, StateService,
+    StateServiceExt, Verb, WatchRequest, WatchResponse, WriteRequest, WriteResponse,
 };
 use atoom_blocks_state::client::{Error, Kind, State, WriteOpts};
 use atoom_common::refusal::new as refusal;
@@ -141,14 +140,6 @@ impl StateService for Mem {
             items: out,
             ..WriteResponse::default()
         })
-    }
-
-    async fn get_signed_config(
-        &self,
-        _ctx: RequestContext,
-        _request: ServiceRequest<'_, GetSignedConfigRequest>,
-    ) -> ServiceResult<GetSignedConfigResponse> {
-        Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
     }
 
     async fn watch(

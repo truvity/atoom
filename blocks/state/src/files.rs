@@ -3,8 +3,6 @@
 //!
 //! - [`parse_declaration`]: a [`Declaration`] in the Protobuf JSON mapping, as a product ships it with its release. A key the
 //!   message does not have is refused, so that a misspelt field is never read as its default.
-//! - [`parse_publishers`]: the keys the host pins for the config class, each a kid, the DER of a P-384 SubjectPublicKeyInfo in
-//!   base64, and the kinds whose documents it co-signs.
 //! - [`RulesFile`]: the callers, each a name for a uid that the socket guard reports, and the rules, each a caller, a kind and the
 //!   verbs it allows, optionally narrowed to the caller's own ids (record 0031). It is the rules hook of the thin main
 //!   ([`RulesFile::rules`]) and its identification of a caller ([`RulesFile::caller`]); there is no default allow.
@@ -16,9 +14,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use atoom_signed::Publisher;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 
@@ -112,49 +107,6 @@ pub fn parse_declaration(text: &[u8]) -> Result<Declaration, FileError> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PublishersFile {
-    publishers: Vec<PublisherEntry>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PublisherEntry {
-    kid: String,
-    spki: String,
-    #[serde(default)]
-    co_signs: Vec<String>,
-}
-
-/// Reads the keys the host pins for the config class: `{"publishers": [{"kid": "release-2026", "spki": "<base64 of the DER>",
-/// "co_signs": ["Kind"]}]}`, each a P-384 key (`openssl pkey -pubin -outform DER | base64 -w0`). A kid is given once.
-///
-/// # Errors
-///
-/// A file that is not that JSON, no key, a kid that is empty or given twice, or a key that is not P-384.
-pub fn parse_publishers(text: &[u8]) -> Result<Vec<Publisher>, FileError> {
-    let f: PublishersFile = serde_json::from_slice(text).map_err(|e| not_json(&e))?;
-    if f.publishers.is_empty() {
-        return fail("publishers: no key");
-    }
-    let mut kids = BTreeSet::new();
-    let mut out = Vec::with_capacity(f.publishers.len());
-    for (i, p) in f.publishers.into_iter().enumerate() {
-        if p.kid.is_empty() || !kids.insert(p.kid.clone()) {
-            return fail(format!("publishers[{i}].kid: empty, or given twice"));
-        }
-        let der = STANDARD
-            .decode(p.spki.as_bytes())
-            .map_err(|_| FileError(format!("publishers[{i}].spki: not base64")))?;
-        out.push(
-            Publisher::from_spki(p.kid, &der, p.co_signs)
-                .map_err(|e| FileError(format!("publishers[{i}].spki: {e}")))?,
-        );
-    }
-    Ok(out)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RulesText {
     callers: Vec<CallerEntry>,
     rules: Vec<RuleEntry>,
@@ -209,7 +161,7 @@ fn verb_of(word: &str) -> Option<Verb> {
 /// - A caller is a name, a part of an address (its own ids are those under `<name>/`), for the uid the socket guard reports. A name
 ///   and a uid are each given once. A call from a uid the file does not name is refused (`permission_denied`, reason `rule`), even
 ///   when the guard admitted it.
-/// - A rule names a caller of the file, a kind by its name (`AuditLog`) and the verbs it allows: `get` (also `GetSignedConfig`),
+/// - A rule names a caller of the file, a kind by its name (`AuditLog`) and the verbs it allows: `get`,
 ///   `list`, `watch`, `create`, `update`, `delete`, `apply`, `count`; `describe` is a rule with no kind. `own_ids` narrows the rule to
 ///   the caller's own ids ([`Allow::OwnIds`], record 0031). A caller, kind and verb is allowed by one rule at most. A counter kind takes
 ///   `get`, `list`, `delete` and `count`, and only a counter kind takes `count` (record 0041); [`RulesFile::check`] holds the file to
@@ -481,42 +433,6 @@ mod tests {
             d.kinds[0].ttl_default.as_option().map(|t| t.seconds),
             Some(60)
         );
-    }
-
-    #[test]
-    fn publishers_are_p384_keys_each_kid_once() {
-        let key = aws_lc_rs::signature::EcdsaKeyPair::generate(
-            &aws_lc_rs::signature::ECDSA_P384_SHA384_FIXED_SIGNING,
-        )
-        .unwrap();
-        let point = aws_lc_rs::signature::KeyPair::public_key(&key)
-            .as_ref()
-            .to_vec();
-        let mut der = vec![
-            0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
-            0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
-        ];
-        der.extend_from_slice(&point);
-        let spki = STANDARD.encode(&der);
-        let ok = format!(
-            r#"{{"publishers": [{{"kid": "a", "spki": "{spki}", "co_signs": ["Plan"]}}, {{"kid": "b", "spki": "{spki}"}}]}}"#
-        );
-        let ps = parse_publishers(ok.as_bytes()).unwrap();
-        assert_eq!(ps.len(), 2);
-        assert_eq!(ps[0].co_signs, vec!["Plan".to_owned()]);
-        assert!(ps[0] == Publisher::from_point("a", &point, vec!["Plan".into()]).unwrap());
-        for bad in [
-            r#"{"publishers": []}"#.to_owned(),
-            format!(
-                r#"{{"publishers": [{{"kid": "a", "spki": "{spki}"}}, {{"kid": "a", "spki": "{spki}"}}]}}"#
-            ),
-            format!(r#"{{"publishers": [{{"kid": "", "spki": "{spki}"}}]}}"#),
-            r#"{"publishers": [{"kid": "a", "spki": "AAAA"}]}"#.to_owned(),
-            r#"{"publishers": [{"kid": "a", "spki": "%%"}]}"#.to_owned(),
-            format!(r#"{{"publishers": [{{"kid": "a", "spki": "{spki}", "extra": 1}}]}}"#),
-        ] {
-            assert!(parse_publishers(bad.as_bytes()).is_err(), "{bad}");
-        }
     }
 
     const RULES: &str = r#"{

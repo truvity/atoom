@@ -4,7 +4,7 @@
 
 Two kinds of source use the one contract:
 
-- **A config source** returns a document, often a signed one, by its name. The caller checks the signature; the driver returns the bytes. A config source may be watched.
+- **A config source** returns a document by its name. The driver returns the bytes and the caller reads them; no document is signed ([record 0052](../../docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)), so who may write the source and which workload may read it are the control. A config source may be watched.
 - **A secret source** returns the value of a named secret. The caller keeps it in memory; a driver never writes it to disk, a log line or an error, and its version label is never a hash of the value.
 
 The port has three calls:
@@ -49,10 +49,10 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 
 | Driver | Backend | Watch | Where it fits |
 | --- | --- | --- | --- |
-| [source/file](../file/README.md) (Rust) | a directory of `<name>.jws` documents | `NOTIFY` | a host with its signed configuration in a directory, or a mounted ConfigMap |
+| [source/file](../file/README.md) (Rust) | a directory of `<name>.jws` documents | `NOTIFY` | a host with its configuration in a directory, or a mounted ConfigMap |
 | [source/credential](../credential/README.md) | systemd credentials (`$CREDENTIALS_DIRECTORY`) or a directory of them | `NONE` | a service that gets its secrets from systemd |
 | [source/file](../file/docs/go.md) (Go) | the same directory, linked into a Go process | `NOTIFY` | a Go consumer that reads its documents in-process |
-| [source/appconfig](../appconfig/README.md) (Go) | the configurations AWS AppConfig deploys to one application and environment | `POLL` | a Lambda function or a Go service that reads its signed documents from AppConfig in-process (session's site file and policy bundle), or a sidecar |
+| [source/appconfig](../appconfig/README.md) (Go) | the configurations AWS AppConfig deploys to one application and environment | `POLL` | a Lambda function or a Go service that reads its documents from AppConfig in-process (session's site file and policy bundle), or a sidecar |
 | [source/ssm](../ssm/README.md) (Go) | the parameters of AWS Systems Manager Parameter Store below one path, a SecureString decrypted; the label is the parameter's version and modification time | `NONE` | a secret source and small values (a parameter holds at most 8 KB), read in-process by a Lambda function or a Go service, or a sidecar |
 
 The Rust drivers are Linux only (they open files with `openat2`), and say so in their manifests; the macOS jobs of CI leave them out. The Go `source/file` runs on macOS too.

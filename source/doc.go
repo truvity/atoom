@@ -1,4 +1,4 @@
-// Package source is the root of the source library: the source port, the contract for reading the bytes of a named value (a signed
+// Package source is the root of the source library: the source port, the contract for reading the bytes of a named value (a
 // configuration document, a secret) and a label that tells when they changed.
 //
 // The contract is the proto package atoom.source.v1alpha1 (SourceService and its messages), generated into gen/atoom/source/v1alpha1

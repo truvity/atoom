@@ -1,4 +1,4 @@
-// Command file is the thin main of the Go file driver of the source port: it serves the config source over a directory of signed config
+// Command file is the thin main of the Go file driver of the source port: it serves the config source over a directory of config
 // documents, on a UNIX socket, and does nothing else. The library (github.com/truvity/atoom/source/file) is the driver; a program that
 // needs the driver inside its own process links the library instead and needs no socket.
 //
@@ -70,7 +70,7 @@ func serve(args []string, stderr io.Writer) int {
 	var guard atoomsocket.Flags
 	guard.Register(fs)
 	socket := fs.String("socket", "", "the UNIX socket to serve on (required)")
-	dir := fs.String("dir", "", "the directory of signed config documents, <name>.jws (required)")
+	dir := fs.String("dir", "", "the directory of config documents, <name>.jws (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -107,7 +107,7 @@ func serve(args []string, stderr io.Writer) int {
 func check(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("file check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dir := fs.String("dir", "", "the directory of signed config documents (required)")
+	dir := fs.String("dir", "", "the directory of config documents (required)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

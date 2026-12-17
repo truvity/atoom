@@ -1,6 +1,6 @@
 [package]
 name = "atoom-source"
-description = "The source port: the ConnectRPC contract (atoom.source.v1alpha1.SourceService) for reading the bytes of a named value, a signed configuration document or a secret, with a label that tells when they changed, as buffa messages and a generated client and service."
+description = "The source port: the ConnectRPC contract (atoom.source.v1alpha1.SourceService) for reading the bytes of a named value, a configuration document or a secret, with a label that tells when they changed, as buffa messages and a generated client and service."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

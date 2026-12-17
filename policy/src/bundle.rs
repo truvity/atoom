@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
-use atoom_signed::json::{Json, get, parse};
+use atoom_strictjson::{Json, exactly, get, parse};
 
 /// The classes of a [`Fault`]: what part of a bundle failed. The decision test set compares the class and the id, never the text of
 /// the rule, which is each engine's own.
@@ -136,7 +136,7 @@ fn link(x: &Json) -> Result<Link, Fault> {
     const VALUES: &str =
         "the values of a link map ?principal and ?resource to an entity of type and id";
     let Some([Json::Str(id), Json::Str(template), Json::Obj(values)]) =
-        atoom_signed::json::exactly(x, &["id", "template", "values"]).as_deref()
+        exactly(x, &["id", "template", "values"]).as_deref()
     else {
         return fault(Class::Payload, "links", SHAPE);
     };
@@ -149,9 +149,7 @@ fn link(x: &Json) -> Result<Link, Fault> {
         values: BTreeMap::new(),
     };
     for (slot, v) in values {
-        let Some([Json::Str(ty), Json::Str(eid)]) =
-            atoom_signed::json::exactly(v, &["type", "id"]).as_deref()
-        else {
+        let Some([Json::Str(ty), Json::Str(eid)]) = exactly(v, &["type", "id"]).as_deref() else {
             return fault(Class::Payload, "links", VALUES);
         };
         if slot != "?principal" && slot != "?resource" {
@@ -169,8 +167,8 @@ fn link(x: &Json) -> Result<Link, Fault> {
 }
 
 impl Bundle {
-    /// Reads the payload of a verified document. It checks the shape and the ids and parses no Cedar: that is
-    /// [`crate::Set::compile`]'s.
+    /// Reads the payload, the plain document its source serves (record 0052), under the strict profile of `atoom-strictjson`. It
+    /// checks the shape and the ids and parses no Cedar: that is [`crate::Set::compile`]'s.
     ///
     /// # Errors
     ///

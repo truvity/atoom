@@ -1,5 +1,5 @@
 // Package file is the file driver of the source port of atoom, atoom.source.v1alpha1.SourceService, in Go: the config source contract
-// over a directory of signed config documents. The Go module is github.com/truvity/atoom/source/file, and it is the same driver as the
+// over a directory of config documents. The Go module is github.com/truvity/atoom/source/file, and it is the same driver as the
 // Rust crate atoom-source-file that sits in the same directory (docs/file.md): the same names, the same label, the same refusals and the
 // same Watch, so that a Go consumer reads its documents in its own process and a Rust one through a sidecar, and the two agree.
 //

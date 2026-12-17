@@ -1,4 +1,4 @@
-//! The source port: the contract for reading the bytes of a named value (a signed configuration document, a secret) and a label that
+//! The source port: the contract for reading the bytes of a named value (a configuration document, a secret) and a label that
 //! tells when they changed.
 //!
 //! The contract is the proto package `atoom.source.v1alpha1` (`SourceService`: `Capabilities`, `Read`, `Watch`); the generated
