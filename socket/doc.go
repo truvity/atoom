@@ -31,6 +31,8 @@
 //     fake issuer of tokens.
 //   - [Flags] registers the flags --allow-uid, --allow-any-uid, --socket-gid and --socket-mode on a flag set, so that every thin main
 //     spells them the same.
+//   - [LambdaMain] is the Lambda extension mode of a thin main (record 0038). The package github.com/truvity/atoom/socket/lambdahost is
+//     the Lambda entry point of a Go host (record 0054): its handler for HTTP events, and named jobs for its scheduled work.
 //
 // Peer credentials are SO_PEERCRED on Linux and LOCAL_PEERCRED (the getpeereid call) on macOS and FreeBSD. On any other system
 // they cannot be read, and then only [AllowAnyUID] serves a call.

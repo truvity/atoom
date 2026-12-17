@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **A Lambda entry point for a Go host: `socket/lambdahost`** ([record 0054](docs/decisions/0054-a-lambda-entry-point-for-a-go-host-http-and-scheduled-jobs.md); additive, not breaking; standard library only, the `socket` module gains no dependency). `lambdahost.New(Options{Handler, Jobs})` makes a handler whose `Invoke(ctx, payload)` is aws-lambda-go's `lambda.Handler`, started with `lambda.StartHandler`. An HTTP event of payload format 2.0 (a function URL, or an API Gateway HTTP API) is served by the host's `http.Handler`: the cookies array becomes one `Cookie` header, each `Set-Cookie` goes in `cookies`, a body that is not UTF-8 is base64, an event that is not a request is answered 400. An EventBridge Scheduler event `{"type": "atoom.job", "job": "<name>"}` runs the named job (`func(ctx) error`) once, and its error is the invocation's. Anything else (`ErrUnknownEvent`), an unknown job (`ErrUnknownJob`), and an HTTP event on a function with no handler (`ErrNoHTTP`) are refused; a caller of the function URL cannot run a job. `New` refuses a handler that serves `/debug/pprof/` or `/debug/vars` (`harden.CheckNoDebug`). The token block is unchanged: its `Reconcile` is the one step that the jobs `token.mint` (on a minter) and `token.reconcile` (on a server) call, and a test shows a mint job delivered twice in one period making one generation. Untested on real Lambda.
+
 ## v0.20.0 - 2026-12-17
 
 One version for the whole repository: every library is tagged 0.20.0, changed or not.

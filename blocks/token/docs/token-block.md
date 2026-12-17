@@ -312,6 +312,7 @@ The block's own tests cover what the kit cannot:
 ## Hosting the block
 
 - **In a Go process** (session): build a seal block with the block's `SealPurposes` among its purposes. Call `token.New` with seal's client and serve `Block.Handler()` through `socket.InProcess`.
+- **In a Go process on Lambda**: as above, and the host's loop of `Reconcile` becomes a scheduled job, since a frozen function runs no timer: `token.mint` on the minter's function and `token.reconcile` on the server's, each one `Reconcile` per delivery ([`socket/lambdahost`](../../../socket/docs/lambda-host.md), [record 0054](../../../docs/decisions/0054-a-lambda-entry-point-for-a-go-host-http-and-scheduled-jobs.md)). `Reconcile` is idempotent: a delivery that comes twice in a generation's period makes one pair.
 - **Over a socket** (sluis): the thin main `cmd/token`, a released executable (`atoom-block-token`: the executable, the `.deb` and `.rpm` package, the tarball and the image `ghcr.io/truvity/atoom-block-token`, [packages](../../../docs/packages.md)):
 
   ```text
