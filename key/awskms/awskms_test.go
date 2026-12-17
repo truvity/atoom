@@ -11,13 +11,17 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
 	"github.com/truvity/atoom/common/refusal"
@@ -334,6 +338,180 @@ func TestTwoDriversMakeTheKeyAtOnce(t *testing.T) {
 	if live != 1 || pending != 1 {
 		t.Fatalf("%d live and %d pending keys, want 1 and 1", live, pending)
 	}
+}
+
+// retryingClient is a KMS client of the real AWS SDK that talks to the fake and retries as the SDK's standard retryer does, without the
+// wait between attempts: a call whose answer is lost is sent again.
+func retryingClient(t *testing.T, f *kmsfake.Fake) *kms.Client {
+	t.Helper()
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	return kms.New(kms.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(srv.URL),
+		HTTPClient:   srv.Client(),
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: "placeholder", SecretAccessKey: "placeholder"}, nil
+		}),
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.MaxAttempts = 3
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+		}),
+	})
+}
+
+// signsWith fails the test unless the purpose token-signing signs a digest that verifies under the public key.
+func signsWith(t *testing.T, c keyv1alpha1connect.KeyStoreServiceClient, spki []byte) {
+	t.Helper()
+	res, err := c.Sign(context.Background(), connect.NewRequest(&keyv1alpha1.SignRequest{Purpose: "token-signing", Digest: digest384(), Algorithm: "ES384"}))
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	pub, err := x509.ParsePKIXPublicKey(spki)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecdsa.VerifyASN1(pub.(*ecdsa.PublicKey), digest384(), res.Msg.GetSignatureDer()) {
+		t.Fatal("the signature does not verify under the public key that Ensure returned")
+	}
+}
+
+// KMS makes the alias and the answer of CreateAlias is lost (a 5xx, or a connection closed with no answer); the SDK sends the call again and
+// KMS answers AlreadyExistsException. The alias names the key that this call made: the driver keeps it, says it made it, and signs with it.
+func TestALostCreateAliasAnswerKeepsTheKeyTheAliasNames(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reset bool
+	}{{"http 500", false}, {"connection closed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := kmsfake.New()
+			f.LoseAnswer("CreateAlias", 1, tc.reset)
+			c, _ := start(t, f, awskms.Options{CreateKeys: true, KMS: retryingClient(t, f)})
+			res := ensure(t, c, "token-signing", "ES384")
+			if n := f.Calls("CreateAlias"); n != 2 {
+				t.Fatalf("CreateAlias was called %d times, want 2 (the call and the SDK's retry)", n)
+			}
+			if n := f.Calls("ScheduleKeyDeletion"); n != 0 {
+				t.Fatalf("ScheduleKeyDeletion was called %d times: the key under the alias was scheduled for deletion", n)
+			}
+			k := f.KeyByAlias("alias/atoom/token-signing")
+			if k == nil || k.State != "Enabled" || len(f.Keys()) != 1 {
+				t.Fatalf("the key under the alias is %+v, %d keys in KMS: want one enabled key", k, len(f.Keys()))
+			}
+			if !res.GetCreated() {
+				t.Fatal("Ensure says it did not make the key that it made")
+			}
+			signsWith(t, c, res.GetSpkiDer())
+		})
+	}
+}
+
+// KMS makes the alias and the caller's context ends before the answer comes: the key that the alias names is not scheduled for deletion,
+// and the next Ensure finds it.
+func TestACallerThatGoesAwayAfterTheAliasIsMadeLeavesTheKey(t *testing.T) {
+	f := kmsfake.New()
+	c, svc := start(t, f, awskms.Options{CreateKeys: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.SetAfterHook(func(rctx context.Context, op string) {
+		if op != "CreateAlias" {
+			return
+		}
+		// The alias is made; the caller goes away before the answer, and the answer is written to no one.
+		cancel()
+		select {
+		case <-rctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	})
+	// The service is called directly, so that the call returns only when the driver has done everything it does for it.
+	if _, err := svc.Ensure(ctx, connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "token-signing", Algorithm: "ES384"})); err == nil {
+		t.Log("the Ensure whose caller went away succeeded")
+	}
+	f.SetAfterHook(nil)
+	if n := f.Calls("ScheduleKeyDeletion"); n != 0 {
+		t.Fatalf("ScheduleKeyDeletion was called %d times: the key under the alias was scheduled for deletion", n)
+	}
+	k := f.KeyByAlias("alias/atoom/token-signing")
+	if k == nil || k.State != "Enabled" || len(f.Keys()) != 1 {
+		t.Fatalf("the key under the alias is %+v, %d keys in KMS: want one enabled key", k, len(f.Keys()))
+	}
+	res := ensure(t, c, "token-signing", "ES384")
+	if len(f.Keys()) != 1 || f.Calls("CreateKey") != 1 {
+		t.Fatalf("%d keys, CreateKey %d times: the next Ensure made another key", len(f.Keys()), f.Calls("CreateKey"))
+	}
+	signsWith(t, c, res.GetSpkiDer())
+}
+
+// The alias already names another key when this call names its own: the call schedules its own key for deletion and answers the other.
+func TestAnAliasThatNamesAnotherKeyDiscardsTheNewKey(t *testing.T) {
+	f := kmsfake.New()
+	var once sync.Once
+	var other *kmsfake.Key
+	f.SetHook(func(op string) {
+		if op == "CreateAlias" {
+			once.Do(func() { other, _ = f.AddKey("alias/atoom/token-signing", "ECC_NIST_P384", "SIGN_VERIFY") })
+		}
+	})
+	c, _ := start(t, f, awskms.Options{CreateKeys: true})
+	res := ensure(t, c, "token-signing", "ES384")
+	if res.GetCreated() {
+		t.Fatal("Ensure says it made the key that another caller named")
+	}
+	if k := f.KeyByAlias("alias/atoom/token-signing"); k == nil || k.ID != other.ID || k.State != "Enabled" {
+		t.Fatalf("the key under the alias is %+v, want the other caller's %s, enabled", k, other.ID)
+	}
+	if n := f.Calls("ScheduleKeyDeletion"); n != 1 {
+		t.Fatalf("ScheduleKeyDeletion was called %d times, want 1", n)
+	}
+	for _, k := range f.Keys() {
+		if k.ID != other.ID && (k.State != "PendingDeletion" || k.DeletionDays != 7) {
+			t.Fatalf("the key this call made is %s with %d days, want PendingDeletion with 7", k.State, k.DeletionDays)
+		}
+	}
+	signsWith(t, c, res.GetSpkiDer())
+}
+
+// CreateAlias fails and the alias is not there: nothing names the key that was just made, and it is scheduled for deletion.
+func TestAnAliasThatWasNotMadeDiscardsTheNewKey(t *testing.T) {
+	f := kmsfake.New()
+	f.Fail("CreateAlias", "AccessDeniedException")
+	c, _ := start(t, f, awskms.Options{CreateKeys: true})
+	_, err := c.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "token-signing", Algorithm: "ES384"}))
+	want(t, err, connect.CodeInternal, "store")
+	if n := f.Calls("ScheduleKeyDeletion"); n != 1 {
+		t.Fatalf("ScheduleKeyDeletion was called %d times, want 1", n)
+	}
+	if ks := f.Keys(); len(ks) != 1 || ks[0].State != "PendingDeletion" {
+		t.Fatalf("keys %+v: want the one key made, pending deletion", ks)
+	}
+}
+
+// The answer of CreateAlias is lost and the alias then cannot be read: whose key it names is not known, so the new key is kept and a line
+// says so. Once KMS answers again, Ensure finds the key under the alias.
+func TestAnAliasThatCannotBeReadBackKeepsTheNewKey(t *testing.T) {
+	f := kmsfake.New()
+	f.LoseAnswer("CreateAlias", 1, false)
+	f.SetAfterHook(func(_ context.Context, op string) {
+		if op == "CreateAlias" {
+			f.Fail("DescribeKey", "AccessDeniedException")
+		}
+	})
+	rec := &logRecorder{}
+	c, _ := start(t, f, awskms.Options{CreateKeys: true, KMS: retryingClient(t, f), Logger: slog.New(rec)})
+	_, err := c.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "token-signing", Algorithm: "ES384"}))
+	want(t, err, connect.CodeInternal, "store")
+	if n := f.Calls("ScheduleKeyDeletion"); n != 0 {
+		t.Fatalf("ScheduleKeyDeletion was called %d times: a key that the alias may name was scheduled for deletion", n)
+	}
+	wantLine(t, rec.line(t, "the alias of a new key could not be read back; the key is kept"), slog.LevelWarn, "purpose", "alias", "key", "error")
+	f.SetAfterHook(nil)
+	f.Fail("DescribeKey", "")
+	res := ensure(t, c, "token-signing", "ES384")
+	if len(f.Keys()) != 1 || f.Calls("CreateKey") != 1 {
+		t.Fatalf("%d keys, CreateKey %d times: the next Ensure made another key", len(f.Keys()), f.Calls("CreateKey"))
+	}
+	signsWith(t, c, res.GetSpkiDer())
 }
 
 // A key under the alias that has another algorithm is refused, and never replaced.

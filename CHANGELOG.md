@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Fixed
+
+- **`key/awskms` no longer schedules its own key for deletion when the `CreateAlias` answer is lost after the alias was made.** When KMS made the alias and its answer did not reach the driver (a 5xx or a closed connection that the SDK's retry turns into `AlreadyExistsException`, or a caller's context that ended first), `Ensure` scheduled for deletion the very key that the alias named, so the purpose could no longer sign and, seven days later, would have been given a new key. After any `CreateAlias` error the driver now reads the alias back with a context of its own: a key that the alias names is kept and reported as made, a new key is scheduled for deletion only when the alias names another key (the race of two callers, unchanged) or is not there, and when the alias cannot be read the new key is kept and the warning "the alias of a new key could not be read back; the key is kept" is logged. See [finding and making a key](key/awskms/docs/layout.md#finding-and-making-a-key).
+
 ## v0.20.0 - 2026-12-17
 
 One version for the whole repository: every library is tagged 0.20.0, changed or not.
