@@ -9,10 +9,13 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
 	blobv1alpha1 "github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1"
@@ -37,6 +40,22 @@ func client(url string) *awss3.Client {
 	})
 }
 
+// retryingClient is the client as a host makes it, with the SDK's standard retryer (three attempts) and no client-wide limit on the
+// attempts; its backoff is zero, so that a test does not wait.
+func retryingClient(url string) *awss3.Client {
+	return awss3.New(awss3.Options{
+		Region:                     "us-east-1",
+		BaseEndpoint:               aws.String(url),
+		UsePathStyle:               true,
+		Credentials:                aws.AnonymousCredentials{},
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+		}),
+	})
+}
+
 type rig struct {
 	fake *s3fake.Fake
 	svc  *s3.Service
@@ -45,10 +64,16 @@ type rig struct {
 
 func start(t *testing.T, opts s3.Options) *rig {
 	t.Helper()
+	return startWith(t, opts, client)
+}
+
+// startWith is start with the S3 client newClient makes.
+func startWith(t *testing.T, opts s3.Options, newClient func(url string) *awss3.Client) *rig {
+	t.Helper()
 	fake := s3fake.New(bucket)
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
-	opts.S3 = client(srv.URL)
+	opts.S3 = newClient(srv.URL)
 	if opts.Bucket == "" {
 		opts.Bucket = bucket
 	}
@@ -275,6 +300,137 @@ func TestAFailureOfS3IsUnavailableWithNoText(t *testing.T) {
 	if errors.As(err, &ce) && ce.Message() != "engine" {
 		t.Fatalf("message %q", ce.Message())
 	}
+}
+
+// A write that S3 made but whose answer was lost is unavailable / engine, never already_exists / taken or aborted / version: the driver
+// makes a conditional write once, whatever the host's client retries, so that no retry runs into the write's own object and reports a
+// write that was made as refused. The caller reads the path to learn whether its bytes are there.
+func TestAWriteWhoseAnswerIsLostIsNeverARefusal(t *testing.T) {
+	for lossName, loss := range map[string]s3fake.Loss{"a 500 after the write": s3fake.Failed, "no answer": s3fake.Dropped} {
+		for _, op := range []string{"create", "put of an absent pointer", "put under the tag"} {
+			t.Run(op+", "+lossName, func(t *testing.T) {
+				r := startWith(t, s3.Options{Pointers: []string{"head"}}, retryingClient)
+				const path = "log/head"
+				ifMatch := ""
+				if op == "put under the tag" {
+					if _, err := r.put(path, []byte("c1"), ""); err != nil {
+						t.Fatal(err)
+					}
+					ifMatch = s3.Tag([]byte("c1"))
+				}
+				before := r.fake.PutRequests()
+				var lost atomic.Bool
+				r.fake.AfterPut = func(string, string) s3fake.Loss {
+					if lost.CompareAndSwap(false, true) {
+						return loss
+					}
+					return s3fake.Answered
+				}
+				var err error
+				if op == "create" {
+					_, err = r.create(path, []byte("c2"))
+				} else {
+					_, err = r.put(path, []byte("c2"), ifMatch)
+				}
+				reasonOf(t, err, connect.CodeUnavailable, "engine")
+				if n := r.fake.PutRequests() - before; n != 1 {
+					t.Fatalf("%d PutObject attempts; want 1", n)
+				}
+				got, err := r.c.Get(context.Background(), connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: path}))
+				if err != nil || string(got.Msg.GetData()) != "c2" || got.Msg.GetEtag() != s3.Tag([]byte("c2")) {
+					t.Fatalf("the read after the lost answer = %v, %v; want the write's bytes", got, err)
+				}
+			})
+		}
+	}
+}
+
+// A conditional write is one attempt whatever the host's client retries, also when S3 wrote nothing; a read keeps the client's retries.
+func TestAConditionalWriteIsOneAttemptAndAReadKeepsTheRetries(t *testing.T) {
+	var puts, gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			puts.Add(1)
+		case http.MethodGet:
+			gets.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("<Error><Code>InternalError</Code><Message>x</Message></Error>"))
+	}))
+	defer srv.Close()
+	svc, err := s3.New(s3.Options{S3: retryingClient(srv.URL), Bucket: bucket, Pointers: []string{"head"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, err = svc.Create(ctx, connect.NewRequest(&blobv1alpha1.CreateRequest{Path: "t", Data: []byte("1")}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	if n := puts.Load(); n != 1 {
+		t.Fatalf("Create made %d PutObject attempts; want 1", n)
+	}
+	_, err = svc.Put(ctx, connect.NewRequest(&blobv1alpha1.PutRequest{Path: "x/head", Data: []byte("c1")}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	if n := puts.Load(); n != 2 {
+		t.Fatalf("Put made %d PutObject attempts; want 1", n-1)
+	}
+	_, err = svc.Get(ctx, connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: "t"}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	if n := gets.Load(); n != 3 {
+		t.Fatalf("Get made %d GetObject attempts; want the client's 3", n)
+	}
+}
+
+// Only NoSuchKey is an absent object. A bucket that is not there is a failure of the store on every call, unavailable / engine, never
+// not_found / absent or aborted / version: a wrong bucket never reads as an empty store.
+func TestAMissingBucketIsAFailureNotAnEmptyStore(t *testing.T) {
+	r := start(t, s3.Options{Bucket: "no-such-bucket", Pointers: []string{"head"}})
+	_, err := r.c.Get(context.Background(), connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: "log/head"}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	_, err = r.put("log/head", []byte("c1"), s3.Tag([]byte("c0")))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	_, err = r.put("log/head", []byte("c1"), "")
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	_, err = r.create("log/tile", []byte("x"))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	_, err = r.c.List(context.Background(), connect.NewRequest(&blobv1alpha1.BlobListRequest{Prefix: "log/"}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+}
+
+// An endpoint that answers 404 with no S3 error (a wrong endpoint, a proxy) is a failure of the store, not an absent object.
+func TestAWrongEndpointIsAFailureNotAnEmptyStore(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	svc, err := s3.New(s3.Options{S3: client(srv.URL), Bucket: bucket, Pointers: []string{"head"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Get(context.Background(), connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: "log/head"}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+	_, err = svc.Put(context.Background(), connect.NewRequest(&blobv1alpha1.PutRequest{Path: "log/head", Data: []byte("c1"), IfMatch: s3.Tag([]byte("c0"))}))
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
+}
+
+// Between the read and the replace of a pointer: a key that went away is aborted / version (S3's NoSuchKey to the If-Match), a bucket
+// that went away is unavailable / engine (NoSuchBucket).
+func TestWhatGoesAwayBeforeTheReplace(t *testing.T) {
+	r := start(t, s3.Options{Pointers: []string{"head"}})
+	t1, err := r.put("log/head", []byte("c1"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.fake.BeforePut = func(b, k string) { r.fake.Delete(b, k) }
+	_, err = r.put("log/head", []byte("c2"), t1)
+	reasonOf(t, err, connect.CodeAborted, "version")
+
+	r.fake.BeforePut = nil
+	if _, err := r.put("log/head", []byte("c1"), ""); err != nil {
+		t.Fatal(err)
+	}
+	r.fake.BeforePut = func(b, _ string) { r.fake.DeleteBucket(b) }
+	_, err = r.put("log/head", []byte("c2"), t1)
+	reasonOf(t, err, connect.CodeUnavailable, "engine")
 }
 
 // With a KMS key named, every write of Create and Put asks for SSE-KMS with that key; with none, no write sends an encryption header and

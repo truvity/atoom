@@ -11,6 +11,10 @@
 //     the replace are one step, also between two processes.
 //   - Get is GetObject; List is ListObjectsV2 under the prefix, in byte order.
 //
+// A conditional write is one attempt, whatever retries the host's client makes: only S3's refusal of the condition is already_exists or
+// aborted, and a write whose outcome is unknown (no answer, a 5xx) is unavailable, for the caller to read back. Only NoSuchKey is an
+// absent object; any other 404 (NoSuchBucket, an endpoint that is not the store's) is unavailable.
+//
 // The entity tag of the port is the SHA-384 of the bytes, in hex, as for the fs drivers: the driver computes it from the bytes it writes
 // or reads, and never trusts S3's own ETag for it (which is not a function of the bytes under every kind of encryption).
 //
@@ -59,7 +63,9 @@ const (
 	ObjectMax = 64 << 20
 )
 
-// API is the part of the S3 client the driver calls; *s3.Client is one.
+// API is the part of the S3 client the driver calls; *s3.Client is one. The driver makes each conditional PutObject a single attempt with
+// a per-call option (RetryMaxAttempts 1), which *s3.Client applies over its own retryer; another implementation, or a wrapper that
+// retries, must make a PutObject that carries it one attempt too.
 type API interface {
 	PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error)
 	GetObject(ctx context.Context, in *awss3.GetObjectInput, opts ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
@@ -227,10 +233,17 @@ func errCode(err error) string {
 	return ""
 }
 
+// absent says whether S3 answered that the key holds no object: NoSuchKey, and only it. Any other 404 (NoSuchBucket, an endpoint that is
+// not the store's) is a failure of the store, so that a wrong or missing bucket never reads as an empty one.
 func absent(err error) bool {
 	var nsk *types.NoSuchKey
-	return errors.As(err, &nsk) || code(err) == http.StatusNotFound || errCode(err) == "NoSuchKey"
+	return errors.As(err, &nsk) || errCode(err) == "NoSuchKey"
 }
+
+// singleAttempt makes one call of the S3 client a single attempt, whatever retries the host's client makes. A conditional write takes it:
+// were the answer to a write S3 made lost, a retry would meet the write's own object, fail its own condition and report the write as
+// refused. A read keeps the client's retries.
+func singleAttempt(o *awss3.Options) { o.RetryMaxAttempts = 1 }
 
 // precondition says whether S3 refused a conditional write: 412 Precondition Failed, or 409 ConditionalRequestConflict (a conditional
 // write that raced another on the same key).
@@ -239,6 +252,8 @@ func precondition(err error) bool {
 	return c == http.StatusPreconditionFailed || (c == http.StatusConflict && errCode(err) == "ConditionalRequestConflict")
 }
 
+// put is one conditional PutObject, made once (singleAttempt). Only S3's own refusal of the condition is a refusal; an error that leaves
+// the outcome unknown (no answer, a 5xx) is unavailable / engine for the caller, who reads the path to learn whether the write was made.
 func (s *Service) put(ctx context.Context, key string, data []byte, ifNoneMatch, ifMatch string) error {
 	in := &awss3.PutObjectInput{
 		Bucket: aws.String(s.bucket), Key: aws.String(key), Body: bytes.NewReader(data), ContentLength: aws.Int64(int64(len(data))),
@@ -253,7 +268,7 @@ func (s *Service) put(ctx context.Context, key string, data []byte, ifNoneMatch,
 		in.ServerSideEncryption = types.ServerSideEncryptionAwsKms
 		in.SSEKMSKeyId = aws.String(s.kmsKey)
 	}
-	_, err := s.api.PutObject(ctx, in)
+	_, err := s.api.PutObject(ctx, in, singleAttempt)
 	return err
 }
 

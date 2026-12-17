@@ -2,7 +2,8 @@
 // If-None-Match: * and If-Match, GetObject and ListObjectsV2, on path-style URLs (/bucket/key). Objects are kept in memory. The ETag is
 // the MD5 of the bytes, quoted, as S3 answers for an object written in one part without KMS; an object written with SSE-KMS gets an ETag
 // that is not the MD5 of its bytes, as on S3. The fake records the server-side encryption headers of each write (Encryption) and answers
-// them back; it encrypts nothing and calls no KMS. It checks no signature.
+// them back; it encrypts nothing and calls no KMS. It checks no signature. A test can lose the answer to a write the fake made (AfterPut),
+// as a network or a server that fails after S3 committed, and take a bucket away (DeleteBucket).
 package s3fake
 
 import (
@@ -25,8 +26,25 @@ type Fake struct {
 	// BeforePut, when set, runs inside a PutObject after its conditions were checked and before the write, with the lock released: a
 	// test makes a second write race the first there.
 	BeforePut func(bucket, key string)
-	puts      int
+	// AfterPut, when set, runs after a PutObject wrote, with the lock released, and says what becomes of its answer: a test loses the
+	// answer to a write that was made there.
+	AfterPut    func(bucket, key string) Loss
+	puts        int
+	putRequests int
 }
+
+// Loss is what becomes of the answer to a PutObject that wrote (Fake.AfterPut).
+type Loss int
+
+const (
+	// Answered is no loss: the answer goes back.
+	Answered Loss = iota
+	// Failed keeps the object written and answers 500 InternalError, as a server (or a proxy in front of it) that fails after the
+	// commit answers.
+	Failed
+	// Dropped keeps the object written and closes the connection with no answer, as a network that loses it.
+	Dropped
+)
 
 // New makes a fake that holds the named buckets, empty.
 func New(buckets ...string) *Fake {
@@ -65,6 +83,27 @@ func (f *Fake) Puts() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.puts
+}
+
+// PutRequests is the number of PutObject requests that reached the fake, whether they wrote or not: each attempt of a client counts.
+func (f *Fake) PutRequests() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.putRequests
+}
+
+// Delete removes the object at key, if any (a test's fixture: the driver never deletes).
+func (f *Fake) Delete(bucket, key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.buckets[bucket], key)
+}
+
+// DeleteBucket removes a bucket and its objects: every later call on it is 404 NoSuchBucket.
+func (f *Fake) DeleteBucket(bucket string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.buckets, bucket)
 }
 
 // Object is the bytes at key, and whether there are any.
@@ -133,7 +172,11 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fake) check(bucket, key, ifNoneMatch, ifMatch string) (int, string) {
-	old, exists := f.buckets[bucket][key]
+	objects, ok := f.buckets[bucket]
+	if !ok {
+		return http.StatusNotFound, "NoSuchBucket" // taken away between the request's arrival and its write
+	}
+	old, exists := objects[key]
 	switch {
 	case ifNoneMatch == "*" && exists:
 		return http.StatusPreconditionFailed, "PreconditionFailed"
@@ -167,6 +210,7 @@ func (f *Fake) put(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	}
 	ifNoneMatch, ifMatch := r.Header.Get("If-None-Match"), r.Header.Get("If-Match")
 	f.mu.Lock()
+	f.putRequests++
 	status, code := f.check(bucket, key, ifNoneMatch, ifMatch)
 	hook := f.BeforePut
 	f.mu.Unlock()
@@ -178,16 +222,30 @@ func (f *Fake) put(w http.ResponseWriter, r *http.Request, bucket, key string) {
 		hook(bucket, key)
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	// The conditions hold again at the write: S3 makes the check and the write one step.
 	if status, code := f.check(bucket, key, ifNoneMatch, ifMatch); status != 0 {
+		f.mu.Unlock()
 		fail(w, status, code)
 		return
 	}
 	f.buckets[bucket][key] = o
 	f.puts++
-	o.answer(w)
-	w.WriteHeader(http.StatusOK)
+	after := f.AfterPut
+	f.mu.Unlock()
+	loss := Answered
+	if after != nil {
+		loss = after(bucket, key)
+	}
+	switch loss {
+	case Failed:
+		fail(w, http.StatusInternalServerError, "InternalError")
+	case Dropped:
+		// Nothing was written to the response: the server closes the connection, and the client reads no answer.
+		panic(http.ErrAbortHandler)
+	default:
+		o.answer(w)
+		w.WriteHeader(http.StatusOK)
+	}
 }
 
 func (f *Fake) get(w http.ResponseWriter, bucket, key string) {

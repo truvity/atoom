@@ -55,6 +55,7 @@ var newClient = func(ctx context.Context, pathStyle bool) (s3.API, error) {
 		// trailers serves it too. The port's own tag is the SHA-384 of the bytes either way.
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		// The SDK's retries stay as configured: the driver makes each conditional write one attempt itself, and a read may retry.
 	}), nil
 }
 
