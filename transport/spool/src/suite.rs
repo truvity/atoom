@@ -124,6 +124,42 @@ pub fn run_temp() -> Result<()> {
     );
     println!("ok: compaction");
 
+    // The newest segment carries the next sequence number across a restart, also when it was
+    // full when the spool stopped: one message fills a segment of 64 bytes, and the restart
+    // opens it full. Acknowledging all of it and starting again must not start the ids at 1.
+    let d5 = root()?;
+    let s5 = Spool::open(d5.path(), small)?;
+    let last = s5.append("entry@dev", &[7u8; 40])?;
+    drop(s5);
+    let s5 = Spool::open(d5.path(), small)?;
+    s5.ack(&[last])?;
+    drop(s5);
+    let s5 = Spool::open(d5.path(), small)?;
+    let next = s5.append("entry@dev", b"x")?;
+    ensure!(
+        next > last,
+        "after a full newest segment was drained, a restart gave id {next} again (last was {last})"
+    );
+    // The same when the restart closes segments at a smaller size than the run that wrote them.
+    let d6 = root()?;
+    let s6 = Spool::open(d6.path(), Config::default())?;
+    let mut last = 0;
+    for _ in 0..3 {
+        last = s6.append("entry@dev", b"one")?;
+    }
+    drop(s6);
+    let s6 = Spool::open(d6.path(), small)?;
+    s6.ack(&ids(&s6)?)?;
+    drop(s6);
+    let s6 = Spool::open(d6.path(), small)?;
+    let next = s6.append("entry@dev", b"x")?;
+    ensure!(
+        next > last,
+        "after a restart with a smaller segment size and a drain, a restart gave id {next} again \
+         (last was {last})"
+    );
+    println!("ok: ids never repeat across a drained newest segment");
+
     // A torn tail is cut; the rest survives.
     let d3 = root()?;
     let s3 = Spool::open(d3.path(), Config::default())?;

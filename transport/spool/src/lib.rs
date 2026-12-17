@@ -10,7 +10,9 @@
 //!   non-blocking emits take the same path: the spool has no cheaper way to accept a message.
 //! - **Ordered, at least once.** [`Spool::read_from`] returns the unacknowledged messages in
 //!   sequence order. [`Spool::ack`] records acknowledgements durably, and a segment whose messages
-//!   are all acknowledged is removed. After a restart the unacknowledged messages come again.
+//!   are all acknowledged is removed, except the newest: its name carries the next sequence number
+//!   across a restart, so it stays until the next segment is started, also when it is full. After
+//!   a restart the unacknowledged messages come again, and an id is never given twice.
 //! - **Bounded.** The files of the directory never exceed [`Config::limit`]. A message that does
 //!   not fit is refused with [`Error::Full`]; the spool never drops a fact.
 //! - **Torn tail.** A crash can leave half a frame at the end of the newest segment (or of an
@@ -189,7 +191,8 @@ struct Inner {
     root: PathBuf,
     cfg: Config,
     segments: BTreeMap<u64, Segment>,
-    /// The newest segment, open for append.
+    /// The newest segment, open for append; `None` only while there is no segment. It may be at
+    /// or over the segment size after a restart, and the next append then rolls it.
     active: Option<(u64, File)>,
     /// The unacknowledged messages by sequence number.
     pending: BTreeMap<u64, Loc>,
@@ -621,9 +624,12 @@ impl Inner {
             self.sync_dir(syncs)?;
         }
         self.total = self.segments.values().map(|s| s.bytes + s.ack_bytes).sum();
-        if let Some((&first, seg)) = self.segments.iter().next_back()
-            && seg.bytes < self.cfg.segment
-        {
+        // The newest segment is the active one even when it is at or over the segment size (an
+        // append crossed it, or this start was given a smaller size): its name carries the next
+        // sequence number across a restart, so it must stay until the next segment is made, and
+        // only the active segment is kept by `ack` and given back by `roll`. The next append
+        // finds it full and rolls.
+        if let Some(&first) = self.segments.keys().next_back() {
             let f = OpenOptions::new()
                 .append(true)
                 .open(self.root.join(seg_name(first)))?;
@@ -761,6 +767,10 @@ impl Inner {
         }
         let mut created = false;
         let mut drained = Vec::new();
+        // The highest-numbered segment is never removed here, drained or not: its name is where
+        // the next sequence number survives a restart. It is the active one, and `roll` removes
+        // it once the next segment is durable.
+        let newest = self.segments.keys().next_back().copied();
         for (first, ids) in &by_segment {
             let mut buf = Vec::new();
             for id in ids {
@@ -795,7 +805,7 @@ impl Inner {
                 s.unacked -= ids.len();
                 s.ack_bytes += buf.len() as u64;
                 self.total += buf.len() as u64;
-                if s.unacked == 0 && self.active.as_ref().is_none_or(|(a, _)| a != first) {
+                if s.unacked == 0 && newest != Some(*first) {
                     drained.push(*first);
                 }
             }

@@ -42,6 +42,52 @@ fn the_transport_suite_passes() {
     suite::run_temp().unwrap();
 }
 
+fn seg_of(dir: &Path, first: u64) -> PathBuf {
+    dir.join(format!("{first:020}.seg"))
+}
+
+#[test]
+fn a_full_newest_segment_that_is_drained_after_a_restart_keeps_the_next_id() {
+    let r = root();
+    let s = Spool::open(r.path(), SMALL).unwrap();
+    // One frame of 79 bytes passes the segment size of 64: the segment is full.
+    assert_eq!(s.append("entry@dev", &[7u8; 40]).unwrap(), 1);
+    drop(s);
+    let s = Spool::open(r.path(), SMALL).unwrap();
+    s.ack(&[1]).unwrap();
+    // The drained segment is the newest: its name holds the next id, so it stays.
+    assert_eq!(files(r.path(), "seg"), [seg_of(r.path(), 1)]);
+    drop(s);
+    let s = Spool::open(r.path(), SMALL).unwrap();
+    assert_eq!(s.depth(), 0);
+    assert_eq!(s.append("entry@dev", b"x").unwrap(), 2);
+    // The next segment started, and the drained one went with that: nothing is left behind.
+    assert_eq!(files(r.path(), "seg"), [seg_of(r.path(), 2)]);
+    assert!(files(r.path(), "ack").is_empty());
+}
+
+#[test]
+fn a_restart_with_a_smaller_segment_size_and_a_drain_keeps_the_next_id() {
+    let r = root();
+    let s = Spool::open(r.path(), Config::default()).unwrap();
+    for want in 1..=3 {
+        assert_eq!(s.append("entry@dev", b"one").unwrap(), want);
+    }
+    drop(s);
+    // Under the smaller size the newest segment is already full when the spool starts.
+    let s = Spool::open(r.path(), SMALL).unwrap();
+    s.ack(&[1, 2, 3]).unwrap();
+    assert_eq!(files(r.path(), "seg"), [seg_of(r.path(), 1)]);
+    drop(s);
+    let s = Spool::open(r.path(), SMALL).unwrap();
+    assert_eq!(s.append("entry@dev", b"x").unwrap(), 4);
+    assert_eq!(files(r.path(), "seg"), [seg_of(r.path(), 4)]);
+    // And back at the larger size, the ids still go on.
+    drop(s);
+    let s = Spool::open(r.path(), Config::default()).unwrap();
+    assert_eq!(s.append("entry@dev", b"y").unwrap(), 5);
+}
+
 #[test]
 fn a_flipped_byte_in_the_last_frame_is_cut_like_a_torn_write() {
     let r = root();
