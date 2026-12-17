@@ -17,6 +17,10 @@
 // the guard flags do not apply to the admin socket, which admits --admin-uid only. The driver holds the card exclusively and starts locked: it has no PIN until an administrator delivers it on the admin socket. A build
 // without the build tag atoom_card has the same commands and refuses to open a card; the executable that talks to a card is built
 // natively with the tag and CGO_ENABLED=1. The exit status is 0 on success, 1 on a refusal or a failure, 2 on a usage error.
+//
+// Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
+// no heap profile or debug endpoint, all memory locked. A step that fails ends the main with status 1, so the host (a systemd unit, say)
+// needs LimitMEMLOCK=infinity or CAP_IPC_LOCK. The main is Linux only for that reason.
 package main
 
 import (
@@ -31,6 +35,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/truvity/atoom/common/harden"
 	"github.com/truvity/atoom/key/purpose"
 	"github.com/truvity/atoom/key/yubikeypiv"
 	atoomsocket "github.com/truvity/atoom/socket"
@@ -46,7 +51,28 @@ const readerHelp = "the exact PC/SC reader name of the card; required when there
 var version = ""
 
 func main() {
+	if code := hardenFirst(os.Args[1:], os.Stderr, harden.Process); code != 0 {
+		os.Exit(code)
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// hardenFirst hardens the process before anything else is opened (record 0049; github.com/truvity/atoom/common/harden): a main that
+// holds the PIN of a card must be closed to dumps, locked in memory and free of debug endpoints. Every command but version takes the
+// steps, and a step that fails ends the main with status 1 before the command is read. The start line of serve names the steps.
+func hardenFirst(args []string, stderr io.Writer, process func() (harden.Report, error)) int {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version") {
+		return 0
+	}
+	r, err := process()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "yubikeypiv:", err)
+		return 1
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		_, _ = fmt.Fprintln(stderr, "yubikeypiv: process hardened:", r)
+	}
+	return 0
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

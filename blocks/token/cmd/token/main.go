@@ -31,6 +31,11 @@
 // the ring's interval and an overlap of at most token.SealOverlap (a few seconds), or the server does not start. --installation is the installation of
 // the encryption context, and the seal block's own.
 //
+// A server that hosts its seal block here (--role server with --key-socket) opens the wrapped pairs in this process, so it first
+// hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file, no heap profile or debug
+// endpoint, all memory locked, and it exits with status 1 when a step fails (the host needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK).
+// A server over --seal-socket opens nothing, and a minter only makes pairs through the root: neither hardens, and the seal host does.
+//
 // The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers. The guard is the access rule of this main: every caller it admits may sign by every purpose, so a host
 // checks its claims before it calls (record 0020). The exit status is 0 on success, 1 on a failure, 2 on a usage error.
@@ -52,6 +57,7 @@ import (
 	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
 	"github.com/truvity/atoom/blocks/token"
 	"github.com/truvity/atoom/common/call"
+	"github.com/truvity/atoom/common/harden"
 	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"github.com/truvity/atoom/key/purpose"
 	atoomsocket "github.com/truvity/atoom/socket"
@@ -60,6 +66,10 @@ import (
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.
 var version = ""
+
+// hardenProcess is the process hardening of record 0049 (github.com/truvity/atoom/common/harden). The tests of this main run the
+// command in their own process, which must not be closed to dumps or locked in memory, so they replace it; the binary never does.
+var hardenProcess = harden.Process
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -165,6 +175,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "token serve:", err)
 		return 2
+	}
+	// A server that hosts its seal block here opens the wrapped pairs in this process: it holds opened keys, so it is hardened before
+	// the block is made (record 0049). A server over --seal-socket opens nothing (the seal host does, and hardens itself), and a minter
+	// only makes pairs through the root and holds none.
+	if server && *keySocket != "" {
+		r, err := hardenProcess()
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "token serve:", err)
+			return 1
+		}
+		_, _ = fmt.Fprintln(stderr, "token: process hardened:", r)
 	}
 	opts := token.Options{Purposes: decls, Rules: token.AllowAll(), Node: *node, RingPrefix: *ringPrefix}
 	if needSeal {

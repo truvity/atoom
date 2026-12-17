@@ -34,7 +34,7 @@ func TestThePINIsKeptInOneLockedPageAndWipedOnRequest(t *testing.T) {
 	if got, ok := m.get(); !ok || string(got) != "123456" {
 		t.Fatalf("get = %q, %t", got, ok)
 	}
-	page := m.page
+	page := m.page.Bytes()
 	m.wipe()
 	if m.held() {
 		t.Fatal("held after wipe")
@@ -56,7 +56,7 @@ func TestThePageIsReallyLockedAndOutOfCoreDumps(t *testing.T) {
 	if err != nil {
 		t.Skipf("SKIP: no /proc/self/smaps: %v", err)
 	}
-	addr := uint64(uintptr(unsafe.Pointer(&m.page[0]))) //nolint:gosec // the address of the page, to find its mapping in smaps
+	addr := uint64(uintptr(unsafe.Pointer(&m.page.Bytes()[0]))) //nolint:gosec // the address of the page, to find its mapping in smaps
 	inMapping, found := false, false
 	for _, line := range strings.Split(string(b), "\n") {
 		if f := strings.Fields(line); len(f) >= 2 && strings.Contains(f[0], "-") && len(f[1]) == 4 {

@@ -99,10 +99,10 @@ The deployment has these alerts live before its first production installation:
 
 What the code owner decides when building:
 
-- The name and place of the shared hardening package, and the order of its steps.
+- The name and place of the shared hardening package, and the order of its steps. Answered: [`common/harden`](../../common/harden/doc.go) in the `common` module; the steps are non-dumpable, no core file, no heap profile and no debug endpoint, memory lock (`mlockall`), in that order, with no opt-out.
 - How a host declares an anchor purpose: the field, its values, and where the declaration check runs.
 - Whether the closed list above is a list in code or only in the host's declaration, and how a new kind of anchor purpose is added.
 - How a driver reports that its key set is sealed to hardware.
 - How the seal block behaves when the server cannot `Encrypt`: a scope's first key made by the minter, and the move to a next generation that already exists when the seal limit is near (and the refusal when none exists).
 - The minting time and its publication, and the minter's schedule for a planned site addition.
-- What a process does on a platform where a hardening step does not exist.
+- What a process does on a platform where a hardening step does not exist. Answered: [`harden.Process`](../../common/harden/doc.go) returns an error that wraps `ErrUnsupported` there; a production host (Linux) treats any error as fatal, and a development host on another platform decides for itself whether to run unhardened.

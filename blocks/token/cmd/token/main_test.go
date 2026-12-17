@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
 	"github.com/truvity/atoom/blocks/token/internal/tokentest"
 	"github.com/truvity/atoom/common/call"
+	"github.com/truvity/atoom/common/harden"
 	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"github.com/truvity/atoom/key/purpose"
 	atoomsocket "github.com/truvity/atoom/socket"
@@ -69,6 +72,47 @@ func TestUsage(t *testing.T) {
 	}
 	if code := run([]string{"check", "--purposes", decl}, &out, &errb); code != 0 {
 		t.Fatalf("check: exit %d: %s", code, errb.String())
+	}
+}
+
+// TestOnlyAServerThatHostsItsSealBlockHardensTheProcess: a server over --key-socket opens the wrapped pairs in this process and so
+// hardens it first (record 0049), and does not start when a step fails; a server over --seal-socket and a minter open none.
+func TestOnlyAServerThatHostsItsSealBlockHardensTheProcess(t *testing.T) {
+	dir := shortDir(t)
+	decl := wrappedDeclaration(t, dir)
+	base := []string{"--socket", dir + "/t", "--purposes", decl, "--installation", "i", "--store-socket", dir + "/s"}
+	old := hardenProcess
+	t.Cleanup(func() { hardenProcess = old })
+	var calls int
+	attempt := func(fail bool, extra ...string) (int, string) {
+		calls = 0
+		hardenProcess = func() (harden.Report, error) {
+			calls++
+			if fail {
+				return harden.Report{}, errors.New("the memory cannot be locked")
+			}
+			return harden.Report{Steps: []string{"dumpable: set"}}, nil
+		}
+		// The context is over already, so a serve that gets past the hardening ends at once.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var errb bytes.Buffer
+		code := serve(ctx, append(slices.Clone(base), extra...), &errb)
+		return code, errb.String()
+	}
+
+	code, msg := attempt(true, "--role", "server", "--key-socket", dir+"/k")
+	if code != 1 || calls != 1 || !strings.Contains(msg, "the memory cannot be locked") {
+		t.Fatalf("a server that hosts its seal block, a step failing: exit %d, %d calls, %q; want exit 1, 1 call and the step's error", code, calls, msg)
+	}
+	if _, msg := attempt(false, "--role", "server", "--key-socket", dir+"/k"); calls != 1 || !strings.Contains(msg, "process hardened: dumpable: set") {
+		t.Fatalf("a server that hosts its seal block, all steps applied: %d calls, %q; want 1 call and the report in the start line", calls, msg)
+	}
+	if _, msg := attempt(true, "--role", "server", "--seal-socket", dir+"/q"); calls != 0 || strings.Contains(msg, "cannot be locked") {
+		t.Fatalf("a server over --seal-socket hardened (%d calls, %q)", calls, msg)
+	}
+	if _, msg := attempt(true, "--role", "minter", "--key-socket", dir+"/k"); calls != 0 || strings.Contains(msg, "cannot be locked") {
+		t.Fatalf("a minter hardened (%d calls, %q)", calls, msg)
 	}
 }
 

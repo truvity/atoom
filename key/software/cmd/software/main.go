@@ -17,6 +17,10 @@
 // Started by Lambda as the extension atoom-key-software (no argument, AWS_LAMBDA_RUNTIME_API set), it serves with the flags of
 // ATOOM_KEY_SOFTWARE_ARGS, a JSON array, on /tmp/atoom/key-software.sock unless they name --socket, registers with the Extensions API once the
 // socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
+//
+// Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
+// no heap profile or debug endpoint, all memory locked. A step that fails ends the main with status 1, so the host needs
+// RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK. The main is Linux only for that reason.
 package main
 
 import (
@@ -30,6 +34,7 @@ import (
 	"runtime/debug"
 	"syscall"
 
+	"github.com/truvity/atoom/common/harden"
 	"github.com/truvity/atoom/key/purpose"
 	"github.com/truvity/atoom/key/software"
 	atoomsocket "github.com/truvity/atoom/socket"
@@ -39,7 +44,29 @@ import (
 var version = ""
 
 func main() {
+	if code := hardenFirst(os.Args[1:], os.Stderr, harden.Process); code != 0 {
+		os.Exit(code)
+	}
 	os.Exit(atoomsocket.LambdaMain(os.Args, []string{"serve"}, os.Stderr, func(args []string) int { return run(args, os.Stdout, os.Stderr) }))
+}
+
+// hardenFirst hardens the process before anything else is opened (record 0049; github.com/truvity/atoom/common/harden): a main that
+// holds a software root must be closed to dumps, locked in memory and free of debug endpoints. Every command but version takes the
+// steps, and a step that fails ends the main with status 1 before the command is read. The start line of serve, and of the Lambda
+// extension (no argument), names the steps.
+func hardenFirst(args []string, stderr io.Writer, process func() (harden.Report, error)) int {
+	if len(args) > 0 && (args[0] == "version" || args[0] == "--version") {
+		return 0
+	}
+	r, err := process()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "software:", err)
+		return 1
+	}
+	if len(args) == 0 || args[0] == "serve" {
+		_, _ = fmt.Fprintln(stderr, "software: process hardened:", r)
+	}
+	return 0
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

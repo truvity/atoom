@@ -14,5 +14,3 @@ func (*pinMemory) held() bool          { return false }
 func (*pinMemory) get() ([]byte, bool) { return nil, false }
 func (*pinMemory) wipe()               {}
 func (*pinMemory) release()            {}
-
-func hardenProcess() error { return nil }

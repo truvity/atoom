@@ -841,12 +841,12 @@ func (s *Service) Handler(opts ...connect.HandlerOption) (string, http.Handler) 
 
 // Run opens the card and serves the key-store port on the host's server, and the unlock service on admin, until ctx
 // ends. The card is closed and the PIN wiped on the way out. A card or a key that is refused is a *Problems error.
+//
+// Run does not harden the process: that is a call the host makes, first thing in its main and before any key is opened
+// (github.com/truvity/atoom/common/harden, record 0049). The thin main of this driver does.
 func Run(ctx context.Context, opts Options, host Host, admin AdminConfig) error {
 	if host.Serve == nil {
 		return errors.New("yubikeypiv: the host has no Serve")
-	}
-	if err := hardenProcess(); err != nil {
-		return err
 	}
 	svc, err := New(opts)
 	if err != nil {

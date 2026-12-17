@@ -78,6 +78,11 @@ func start(t *testing.T, bin, socket string, args ...string) *process {
 		}
 		select {
 		case <-p.done:
+			// A thin main that holds keys hardens its process first (record 0049), and its memory lock needs RLIMIT_MEMLOCK unlimited or
+			// CAP_IPC_LOCK. An environment without either cannot run it: say so, and do not call it a failure of the driver.
+			if strings.Contains(out.String(), "harden: memory-lock:") {
+				t.Skipf("SKIP: %s cannot lock the memory of its process here (it needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK):\n%s", filepath.Base(bin), out.String())
+			}
 			t.Fatalf("%s exited before it served:\n%s", filepath.Base(bin), out.String())
 		case <-time.After(25 * time.Millisecond):
 		}
