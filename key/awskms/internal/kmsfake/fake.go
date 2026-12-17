@@ -2,7 +2,7 @@
 // X-Amz-Target TrentService.<Operation>), so that the driver is tested through the real AWS SDK client, its serialisation included, and
 // with real cryptography behind it. It makes keys of the specs the driver uses (ECC_NIST_P384, ECC_NIST_P256, RSA_2048 and the symmetric
 // SYMMETRIC_DEFAULT), signs digests, derives ECDH secrets, encrypts and decrypts under an encryption context, makes data keys and data key
-// pairs, keeps aliases and tags, and can be told to fail a call.
+// pairs, keeps aliases and tags, names every answer with a request id (X-Amzn-Requestid, LastRequestID) and can be told to fail a call.
 //
 // The symmetric calls bind the context for real. A blob is AES-256-GCM that names its key and its key version, with the encryption context
 // (its keys sorted, each key and value with its length) as the associated data, so Decrypt with another context, with a blob of another
@@ -93,6 +93,16 @@ type Fake struct {
 	lag     map[string]int    // operation -> how many more calls answer NotFoundException (eventual consistency)
 	hook    func(op string)   // called with the operation name before it is served, without the lock
 	now     func() time.Time
+
+	requests    int    // how many answers the fake gave: the number in each request id
+	lastRequest string // the request id of the last answer
+}
+
+// LastRequestID is the request id of the last answer the fake gave (the header X-Amzn-Requestid, which KMS sets on every answer).
+func (f *Fake) LastRequestID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastRequest
 }
 
 // New returns an empty fake.
@@ -231,6 +241,14 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out, err = f.dispatch(op, body)
 	}
 	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	// Every answer, an error included, names its request as KMS does, in the header that the SDK reads into the metadata of a result and
+	// into the error of a failed call.
+	f.mu.Lock()
+	f.requests++
+	id := fmt.Sprintf("fake-request-%06d", f.requests)
+	f.lastRequest = id
+	f.mu.Unlock()
+	w.Header().Set("X-Amzn-Requestid", id)
 	if err != nil {
 		var ae *apiError
 		if !errors.As(err, &ae) {
