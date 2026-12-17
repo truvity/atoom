@@ -76,6 +76,11 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         )
         .await,
         run_case(
+            "watch_state_at_delivery_one_row_per_run",
+            Box::pin(state_at_delivery_one_row_per_run(store)),
+        )
+        .await,
+        run_case(
             "watch_expiry_is_a_delete",
             Box::pin(expiry_is_a_delete(store)),
         )
@@ -454,6 +459,9 @@ struct Knobs {
     weak_lag: u64,
     /// The tail shows no row above this sequence until it is released (a replica that has not shown the last rows).
     hold_above: Option<u64>,
+    /// The tail waits this long before it yields each row (zero: it does not): a tail that shows one row at a time, so that every run
+    /// of a watch has one row, on every platform.
+    trickle: Duration,
     /// `Capabilities` says the driver serves no counter (record 0041).
     no_counter: bool,
     /// `Add` answers `unimplemented`, whatever `Capabilities` says.
@@ -526,6 +534,11 @@ impl Rig {
 
     fn release_tail(&self) {
         self.knobs().hold_above = None;
+    }
+
+    /// The tail waits `every` before it yields each row, until it is set to zero.
+    fn set_trickle(&self, every: Duration) {
+        self.knobs().trickle = every;
     }
 
     fn set_weak_lag(&self, lag: u64) {
@@ -669,6 +682,13 @@ impl ItemService for Rig {
                     match rows.message().await {
                         Ok(Some(m)) => {
                             let row = m.to_owned_message();
+                            let trickle = knobs
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .trickle;
+                            if !trickle.is_zero() {
+                                tokio::time::sleep(trickle).await;
+                            }
                             // A row above the hold waits for the release; the rows after it wait behind it, in order.
                             loop {
                                 let held = knobs
@@ -1242,12 +1262,28 @@ async fn epoch_named(store: &Client) -> anyhow::Result<()> {
 // ---- Watch ----
 
 /// The state at delivery (store@ `tests/watch.rs`, `a_watch_delivers_the_state_at_delivery_and_a_gone_item_as_one_delete`): an item
-/// changed three times since the point is delivered once, at the version it has, and an item made and removed is one delete with no
-/// value; a live change follows in order.
+/// changed three times since the point is delivered at least once, and always at the version it has now, never at one it had; an item
+/// made and removed is delivered as a delete with no value, never as a put; the resume points only grow, and a consumer that applies
+/// each above the last one it applied ends with the state of the log; a live change follows in order. Store@'s test claimed that each
+/// is delivered once. The contract never promised it (a put row is skipped only when a later row of its address is in the same run,
+/// and the runs are where the driver's frames fall: delivery is at least once), and the case now checks the contract.
 async fn state_at_delivery(store: &Client) -> anyhow::Result<()> {
     let h = Host::start(store).await?;
+    at_delivery(&h).await
+}
+
+/// The same case over a tail that shows one row at a time (the rig's trickle), so that every run of the watch has one row, on every
+/// platform: the state at delivery is delivered once for each row of the log, and the case holds all the same.
+async fn state_at_delivery_one_row_per_run(store: &Client) -> anyhow::Result<()> {
+    let (h, rig) = rigged(store, crate::BOOKMARK_EVERY).await?;
+    rig.set_trickle(Duration::from_millis(20));
+    at_delivery(&h).await
+}
+
+/// The body of the cases of the state at delivery.
+async fn at_delivery(h: &Host) -> anyhow::Result<()> {
     let w = h.writer();
-    let (from, epoch) = position(&h, SIGNAL).await?;
+    let (from, epoch) = position(h, SIGNAL).await?;
     ensure!(
         from >= 1,
         "a listing of a watchable kind names a position, never 0"
@@ -1258,28 +1294,62 @@ async fn state_at_delivery(store: &Client) -> anyhow::Result<()> {
     write(&w, vec![signal(WireVerb::CREATE, "r2", b"x", 0)], "").await?;
     write(&w, vec![signal(WireVerb::DELETE, "r2", b"", 0)], "").await?;
     let mut wt = watch_in(&w, SIGNAL, "", from, epoch).await?;
-    let m = wt.msg().await?;
-    let item = m.item.as_option().context("no item")?;
+    let mut seen = Vec::new();
+    while let Some(m) = wt.next(SHORT).await {
+        let m = m?;
+        if kind_of(&m) != ChangeType::CHANGE_TYPE_BOOKMARK {
+            seen.push(m);
+        }
+    }
+    let mut state: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut applied = from;
+    let (mut r1, mut r2) = (0, 0);
+    for m in &seen {
+        let value = m
+            .item
+            .as_option()
+            .map(|i| i.value.clone())
+            .unwrap_or_default();
+        let (kind, id) = (kind_of(m), id_of(m));
+        if kind == ChangeType::CHANGE_TYPE_PUT && id == "r1" {
+            let version = m.item.as_option().map_or(0, |i| i.version);
+            ensure!(
+                version == 3 && value == b"three",
+                "r1 is delivered as it was, not as it is: {m:?}"
+            );
+            r1 += 1;
+        } else if kind == ChangeType::CHANGE_TYPE_DELETE && id == "r2" {
+            ensure!(value.is_empty(), "a delete has a value: {m:?}");
+            r2 += 1;
+        } else {
+            bail!("a change that is not the state at delivery: {m:?}");
+        }
+        if m.resume_point <= applied {
+            continue;
+        }
+        applied = m.resume_point;
+        if kind_of(m) == ChangeType::CHANGE_TYPE_PUT {
+            state.insert(id_of(m), value);
+        } else {
+            state.remove(&id_of(m));
+        }
+    }
     ensure!(
-        kind_of(&m) == ChangeType::CHANGE_TYPE_PUT
-            && id_of(&m) == "r1"
-            && item.version == 3
-            && item.value == b"three",
-        "the state as read now: {m:?}"
-    );
-    ensure!(m.resume_point > from, "the sequence of the change");
-    let m = wt.msg().await?;
-    ensure!(
-        kind_of(&m) == ChangeType::CHANGE_TYPE_DELETE && id_of(&m) == "r2",
-        "the delete of r2: {m:?}"
+        seen.windows(2)
+            .all(|p| p[0].resume_point < p[1].resume_point),
+        "the resume points do not grow: {seen:?}"
     );
     ensure!(
-        m.item.as_option().is_some_and(|i| i.value.is_empty()),
-        "a delete has a value"
+        seen.iter().all(|m| m.resume_point > from),
+        "a resume point is not above the point watched from: {seen:?}"
     );
-    ensure!(wt.quiet(SHORT).await, "a superseded row was delivered");
-    put(&h, "r3", b"y").await?;
-    remove(&h, "r3").await?;
+    ensure!(r1 >= 1 && r2 >= 1, "r1 came {r1} times, r2 {r2}: {seen:?}");
+    ensure!(
+        state.get("r1").map(Vec::as_slice) == Some(&b"three"[..]) && !state.contains_key("r2"),
+        "the consumer ends with {state:?}"
+    );
+    put(h, "r3", b"y").await?;
+    remove(h, "r3").await?;
     let m = wt.msg().await?;
     ensure!(id_of(&m) == "r3", "the live change: {m:?}");
     let mut last = kind_of(&m);

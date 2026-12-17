@@ -8,7 +8,8 @@
 //!   starts again at 1: consumers dedupe by the sequence.
 //! - Rows are read in runs. Inside a run a put row is skipped only when a later row of the same address is in the run, because that row
 //!   delivers the state. A delete row is never skipped, and an item that is gone is a delete with no value: a delete and the re-creation
-//!   that follows it are delivered in that order.
+//!   that follows it are delivered in that order. The skip is per run and best effort: where a run ends depends on how the driver's rows
+//!   arrive, so a row may be delivered again at a later resume point, and a consumer dedupes by the sequence.
 //! - Delivery is at-least-once, in the order of the change log.
 //! - The block buffers nothing beyond the driver's log: the stream is read at the pace of its consumer, and HTTP/2 flow control is the
 //!   backpressure. An idle stream says the latest resume point as a bookmark every 30 seconds.
@@ -515,12 +516,14 @@ mod tests {
     use atoom_store::atoom::store::v1alpha1::{DriverItem, QueryResponse};
     use tokio::sync::mpsc;
 
-    /// An engine that holds every key at version 1 with the value `v`: the stream reads an item at delivery. Its query
-    /// answers the head and epoch it is set to (`None`: the engine is down), and records the levels it was asked at.
+    /// An engine that holds every key at version 1 with the value `v` (but the keys in `gone`, which it does not hold): the
+    /// stream reads an item at delivery. Its query answers the head and epoch it is set to (`None`: the engine is down), and
+    /// records the levels it was asked at.
     #[derive(Clone, Default)]
     struct Stub {
         head: Arc<Mutex<Option<(u64, u64)>>>,
         asked: Arc<Mutex<Vec<bool>>>,
+        gone: Arc<Mutex<Vec<Vec<u8>>>>,
     }
 
     impl Engine for Stub {
@@ -529,6 +532,9 @@ mod tests {
             key: Vec<u8>,
             _linearizable: bool,
         ) -> Result<Option<DriverItem>, StoreError> {
+            if self.gone.lock().unwrap().contains(&key) {
+                return Ok(None);
+            }
             Ok(Some(DriverItem {
                 key,
                 version: 1,
@@ -624,6 +630,68 @@ mod tests {
 
     const PUT: ChangeType = ChangeType::CHANGE_TYPE_PUT;
     const MARK: ChangeType = ChangeType::CHANGE_TYPE_BOOKMARK;
+    const DELETE: ChangeType = ChangeType::CHANGE_TYPE_DELETE;
+
+    /// A stream over a log of `pin/r1` (made and changed twice: rows 3, 4, 5) and `pin/r2` (made at 6, removed at 7), opened at 2
+    /// with the head 7, over an engine that holds `r1` and not `r2`; the test feeds it the rows (see [`log_row`]).
+    fn r1_and_r2() -> (
+        LogWatch<Stub>,
+        mpsc::Sender<Result<TailLogResponse, StoreError>>,
+    ) {
+        let engine = Stub::default();
+        engine.gone.lock().unwrap().push(key("pin", "r2"));
+        stream_of(engine, 2, 7, true)
+    }
+
+    /// The rows of the log, 3 to 7: `r1` three times, `r2` made and `r2` removed.
+    fn log_row(sequence: u64) -> TailLogResponse {
+        match sequence {
+            3..=5 => row(sequence, key("pin", "r1"), false),
+            6 => row(6, key("pin", "r2"), false),
+            7 => row(7, key("pin", "r2"), true),
+            _ => unreachable!("the log of the test ends at 7"),
+        }
+    }
+
+    /// The rows of one run: a put is skipped when a later row of its address is in the run, and the state is delivered by that
+    /// row. The three rows of `r1` are one put, at the last of them; the put of `r2` is superseded by its delete, which is
+    /// delivered and has no value, and the bookmark follows.
+    #[tokio::test]
+    async fn rows_in_one_run_deliver_the_last_put_and_the_delete_once() {
+        let (mut w, tx) = r1_and_r2();
+        for sequence in 3..=7 {
+            tx.send(Ok(log_row(sequence))).await.unwrap();
+        }
+        assert_eq!(say(&mut w).await, (PUT, 5, false), "r1: the last row");
+        assert_eq!(say(&mut w).await, (DELETE, 7, false), "r2: gone, once");
+        assert_eq!(say(&mut w).await, (MARK, 7, true));
+    }
+
+    /// The same rows in two runs, split between the put of `r2` and its delete: the first run has no later row of `r2`, so
+    /// its put is read at delivery, finds the item gone, and is a delete; the delete row of the second run is delivered too.
+    /// The consumer is told twice that `r2` is gone, at two resume points. The contract allows it (delivery is at-least-once,
+    /// consumers dedupe by the sequence); it is the case on a driver that shows its rows one at a time.
+    #[tokio::test]
+    async fn rows_in_two_runs_may_deliver_a_delete_twice() {
+        let (mut w, tx) = r1_and_r2();
+        for sequence in 3..=6 {
+            tx.send(Ok(log_row(sequence))).await.unwrap();
+        }
+        assert_eq!(say(&mut w).await, (PUT, 5, false), "r1: the last row");
+        assert_eq!(
+            say(&mut w).await,
+            (DELETE, 6, false),
+            "r2: the put row of the first run, gone at delivery"
+        );
+        // The first run is delivered, and the stream waits for rows: the next one is a run of its own.
+        tx.send(Ok(log_row(7))).await.unwrap();
+        assert_eq!(
+            say(&mut w).await,
+            (DELETE, 7, false),
+            "r2 again, at the resume point of its delete row"
+        );
+        assert_eq!(say(&mut w).await, (MARK, 7, true));
+    }
 
     /// A stream opened at the head says it is caught up before it reads a row, and says it once.
     #[tokio::test]

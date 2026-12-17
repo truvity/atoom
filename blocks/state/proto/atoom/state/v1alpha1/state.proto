@@ -156,7 +156,7 @@ message WatchRequest {
 message WatchResponse {
   uint64 resume_point = 1;  // the log sequence of this change; hand it back after a restart, and dedupe by it. 0 for a config kind: apply every config change
   ChangeType type = 2;      // PUT, DELETE or BOOKMARK
-  Item item = 3;            // PUT: the item as read at delivery. DELETE: its address and the version of the row, no value. BOOKMARK: none
+  Item item = 3;            // PUT: the item as read at delivery (coalescing is per run and best effort: a row may be delivered again at a later resume_point). DELETE: its address and the version of the row, no value. BOOKMARK: none
   uint64 log_epoch = 4;     // the epoch of the change log that resume_point belongs to: the same on every message of a stream, and to be handed back with the point. 0 for a config kind
   // true on a BOOKMARK that says the stream has delivered every change up to a log head that the block read, linearizably: when the
   // stream opened (resume_point is that head; it is sent at once when there was nothing to deliver, and never before the rows up to the
