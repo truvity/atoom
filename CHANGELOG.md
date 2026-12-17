@@ -5,7 +5,26 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.19.0 - 2026-12-17
+
+One version for the whole repository: every library is tagged 0.19.0, changed or not.
+
+Libraries that changed since v0.18.0:
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `common`
+- `driver`
+- `key`
+- `key/awskms`
+- `key/conformance`
+- `key/software`
+- `key/yubikey`
+- `key/yubikeypiv`
+
+0.19.0 is a breaking minor of `blocks/seal`, `blocks/token`, `key` and `key/yubikeypiv`: the seal service gains `SignWrapped` and
+`RevokeWrapped`, the key port gains four calls, every token purpose declares its class (enforced in `blocks/token` only), and
+`key/yubikeypiv`'s `Run` no longer hardens the process. See "Upgrade (breaking)" below.
 
 ### Added
 
