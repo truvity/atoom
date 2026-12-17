@@ -5,6 +5,40 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+A breaking minor of `policy`, `signed` and `blocks/state`: no configuration is signed, and the signed mode is removed
+([record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)). See "Upgrade (breaking)" below.
+
+### Added
+
+- **`strictjson`, a shared library: the strict JSON reader of a config document** ([record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md); Go module `github.com/truvity/atoom/strictjson`, Rust crate `atoom-strictjson`). The reader moved here from `signed` unchanged, so that a payload reader keeps the profile without a library named for signatures: one JSON object, nothing after it, no duplicate member at any depth (also one spelt with an escape), no lone surrogate, valid UTF-8, at most 64 levels of nesting (`MaxDepth`, `MAX_DEPTH`). Go: `ParseObject` and `Object` (`Get`, `Exactly`, `Only`, `Str`, `Arr`, `Num`); Rust: `parse`, `Json`, `get` and `exactly`. Both languages run the same vectors (`strictjson/testdata/strict-json.json`) and a test of the depth bound. `policy` and `blocks/state` read their payloads with it.
+
+### Changed
+
+- **`policy` (Go and Rust): the loader reads the plain bundle its source serves, and nothing else** ([record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md); breaking, see Upgrade). There is no choice of mode, no signature and no publisher: the bytes are the bundle payload, at most 3 MiB (`MaxDocument`, `MAX_DOCUMENT`; a larger one is `ErrTooLarge`, `LoadError::TooLarge`). A signed document (a JWS: a `payload` string and a `signatures` list) is refused as not a plain document (`ErrNotPlain`, `LoadError::NotPlain`), so that a source that still serves one is found at the first read. There is no `seq` floor: any valid document that differs from the one in force applies, an earlier one too, and the same bytes are `Unchanged`. The digest of a set, in every `Outcome` and `Decision`, is the SHA-384 of the bytes, as `sha384sum` shows it. A bad reload keeps the last good set and a cold start with no valid document fails, as before. The Rust loader, which had only the signed mode, now holds the same rules as the Go one. The signed vectors (`signed-document.json`) and the signed loader tests are gone; the bundle and decision sets stay.
+- **`blocks/state`: each config document is the plain payload its source serves** ([record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md); breaking, see Upgrade). `ConfigBinding::new(source)` and `config::check_dir(scope, declarations, dir, check)` read the items object (or the opaque text) under the same strict profile, with the same typing and validation of each item, with no publisher, no signature and no `seq` floor; a signed document is refused for its kind as "not a plain document", at the start, at a reload and in the offline check. An item's version, the token of a page and the `seq` of `Loaded` are a revision the process counts (1 at the start, plus 1 for each document that differs), and the SHA-384 of `Loaded` is that of the bytes. The thin main `block-state` loses `--publishers` (in `serve` and in `check`). The kit's config cases run over plain documents: `config_trusted_source`, `config_trusted_source_refusals` and `signed_config` are gone, the start and reload refusals gain a signed document and lose the key and header cases, the reload checks the revision, the digest and an earlier document that applies again, the offline check refuses a signed file, and `config_deprecated_names` holds the two deprecated names below.
+
+### Removed
+
+- **`signed`, the shared library of the signed document's verifier** (Go module `github.com/truvity/atoom/signed`, Rust crate `atoom-signed`; [record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)). No library of the repository calls it, and no host signs. Its strict JSON reader is `strictjson` (above); its vectors go with it. The module gets no tag of this release; its earlier tags stay.
+- **`policy` (Go): the signed mode and its names.** `Options.Publishers`, `Options.Trust`, `Options.Kind`, `Trust`, `TrustSigned`, `TrustSource`, `DefaultKind`, `VerifyDocument`, `CompileVerified`, `Compare`, `PlainDocument`, `ErrOlder`, `ErrConflict`, the aliases of `signed` (`Publisher`, `PublisherFromSPKI`, `Refused`, `Verified`, `Sequence`, `Newer`, `Same`, `Conflict`, `Older`), and the `seq` of a set (`Set.Seq`, `Decision.Seq`, `Outcome.Seq`); `Set.String` is `policy set sha384 <hex>`.
+- **`policy` (Rust): the signed mode and its names.** The re-exports of `atoom-signed` (`verify`, `sequence`, `Publisher`, `Refused`, `Verified`, `Sequence`, `hex`, `NotP384`), `DEFAULT_KIND`, `Options.kind` and `Options.publishers` (`Options::new(source)` takes the source only), `Set::from_verified`, `LoadError::Document`, `LoadError::Older` and `LoadError::Conflict`, and the `seq` of a set, a decision and an outcome. `MAX_DOCUMENT` is the loader's own.
+- **`blocks/state`: `GetSignedConfig`, the signed mode and the publishers.** The RPC `GetSignedConfig` and its messages `GetSignedConfigRequest` and `GetSignedConfigResponse` leave `atoom.state.v1alpha1` (the Go stubs are made again; `buf breaking` reports the removed RPC, as expected), and the rules verb `get` no longer allows it. `Trust::Signed`, the publishers of `ConfigBinding::new`, `ConfigBinding::trust` and the publishers of the offline check are gone.
+
+### Deprecated
+
+- **`blocks/state`: `ConfigBinding::trusted_source(source)`, `config::check_dir_with_trust(scope, declarations, Trust::Source, &[], dir, check)` and `config::Trust`** (its one value, `Source`) stay for this minor release as deprecated names of `ConfigBinding::new(source)` and `config::check_dir`, so that a host that moved to the source mode of record 0051 builds unchanged. The next minor release removes them.
+
+### Upgrade (breaking)
+
+- **A host that pinned publishers no longer compiles, on purpose** (record 0052): a host that verified does not start reading unsigned documents without a change of its own code. It moves its source to the plain document first (the bundle payload, or the items object of a config kind, as it is), keeps the write permission of the source narrow and lets the reader's workload read it and nothing else, then drops its publishers: Go `policy.New(ctx, policy.Options{Source: src})`, Rust `atoom_policy::Options::new(source)`, and `ConfigBinding::new(source)` in the state block. A source that still serves a JWS is refused at the first read.
+- **A host that already uses the source mode of record 0051** drops `Options.Trust: policy.TrustSource` (Go); `ConfigBinding::trusted_source` and `config::check_dir_with_trust` still build, with a deprecation warning, until the next minor release.
+- **A host that read the `seq` of a policy set** (`Set.Seq`, `Decision.Seq`, `Outcome.Seq`, and the Rust fields) reads the digest instead: it is what tells one bundle from the next. The state block's `seq` of `Loaded`, an item's version and the page token are the revision the process counts.
+- **The thin main `block-state`: drop `--publishers`** from `serve` and `check`; a command line that still gives it is a usage error (exit 2).
+- **`blocks/state/gen` (Go):** the generated `StateServiceHandler` and `StateServiceClient` interfaces lose `GetSignedConfig`. A caller of it removes the call: the document is the source's, and a caller that needs it reads the source.
+- **A Go module that requires `github.com/truvity/atoom/signed`** requires `github.com/truvity/atoom/strictjson` for the strict reader (`signed.ParseObject` is `strictjson.ParseObject`), or keeps the earlier tag of `signed`; a Rust crate that depends on `atoom-signed` depends on `atoom-strictjson` (`atoom_signed::json::parse` is `atoom_strictjson::parse`).
+
 ## v0.20.0 - 2026-12-17
 
 One version for the whole repository: every library is tagged 0.20.0, changed or not.

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/truvity/atoom/signed"
+	"github.com/truvity/atoom/strictjson"
 )
 
 // The classes of a Fault: what part of a bundle failed. The decision test set compares the class and the id, never the text of the
@@ -84,10 +84,10 @@ func validID(s string) bool {
 	return true
 }
 
-// ParseBundle reads the payload of a verified document (record 0019, "The payload"). It checks the shape and the ids and parses no
-// Cedar: that is Compile's.
+// ParseBundle reads the payload, the plain document its source serves (record 0019, "The payload"; record 0052), under the strict
+// profile of strictjson. It checks the shape and the ids and parses no Cedar: that is Compile's.
 func ParseBundle(payload []byte) (*Bundle, error) {
-	top, ok := signed.ParseObject(payload)
+	top, ok := strictjson.ParseObject(payload)
 	if !ok {
 		return nil, fault(ClassPayload, "", "not a JSON object")
 	}
@@ -140,9 +140,9 @@ func ParseBundle(payload []byte) (*Bundle, error) {
 	return b, nil
 }
 
-func texts(top *signed.Object, member string, into map[string]string) error {
+func texts(top *strictjson.Object, member string, into map[string]string) error {
 	v, _ := top.Get(member)
-	o, ok := v.(*signed.Object)
+	o, ok := v.(*strictjson.Object)
 	if !ok {
 		return fault(ClassPayload, member, member+" is an object of id to text")
 	}
@@ -157,20 +157,20 @@ func texts(top *signed.Object, member string, into map[string]string) error {
 }
 
 func readLink(x any) (Link, error) {
-	o, ok := x.(*signed.Object)
+	o, ok := x.(*strictjson.Object)
 	if !ok || !o.Exactly("id", "template", "values") {
 		return Link{}, fault(ClassPayload, "links", "a link has id, template and values, and no other member")
 	}
 	id, ok1 := o.Str("id")
 	tpl, ok2 := o.Str("template")
 	vals, _ := o.Get("values")
-	vo, ok3 := vals.(*signed.Object)
+	vo, ok3 := vals.(*strictjson.Object)
 	if !ok1 || !ok2 || !ok3 || !validID(id) || !validID(tpl) {
 		return Link{}, fault(ClassPayload, "links", "a link has id, template and values, and no other member")
 	}
 	l := Link{ID: id, Template: tpl, Values: map[string]EntityRef{}}
 	for i, slot := range vo.Keys {
-		e, isObj := vo.Values[i].(*signed.Object)
+		e, isObj := vo.Values[i].(*strictjson.Object)
 		if (slot != "?principal" && slot != "?resource") || !isObj || !e.Exactly("type", "id") {
 			return Link{}, fault(ClassPayload, "links", "the values of a link map ?principal and ?resource to an entity of type and id")
 		}

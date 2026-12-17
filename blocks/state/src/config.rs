@@ -1,24 +1,26 @@
-//! Signed config (record 0028, "What moves"; record 0032): the documents of the config kinds, read through the source port, verified
-//! with `atoom-signed` under the host's publishers, their items parsed under the strict profile and, for a kind that declares its
-//! Protobuf message, parsed into the message and validated with its protovalidate rules; the snapshot of every config kind, swapped all
-//! or nothing; the `seq` rule; the reload; and the offline check of a directory.
+//! Config (record 0028, "What moves"; record 0032, as record 0052 left it): the documents of the config kinds, read through the source
+//! port as the plain payload each source serves, their items parsed under the strict profile and, for a kind that declares its Protobuf
+//! message, parsed into the message and validated with its protovalidate rules; the snapshot of every config kind, swapped all or
+//! nothing; the reload; and the offline check of a directory.
 //!
-//! A host chooses how its documents are trusted ([`Trust`], record 0051): signed, as above, or by their delivery path, in which each
-//! document is the plain payload, with no publishers, no signature and no `seq` floor.
+//! A document is never signed (record 0052): trust in it is who may write its source and which workload may read it. There is no
+//! publisher, no signature and no `seq` floor; a signed document (a JWS) is refused as not a plain document.
 //!
 //! A snapshot is immutable: a read takes the one in force and every item it serves comes from it, so a swap never shows half a set.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use atoom_signed::{MAX_DOCUMENT, Publisher, Sequence, hex, sequence, verify};
 use atoom_socket::{Client, Transport};
 use atoom_source::atoom::source::v1alpha1::{
     CapabilitiesRequest, ReadRequest, SourceServiceClient, SourceWatchRequest, Watch,
 };
+use atoom_strictjson::{Json, get, parse};
 use aws_lc_rs::digest;
 use connectrpc::error::ErrorCode;
 use prost::Message as _;
@@ -38,6 +40,17 @@ const CALL: Duration = Duration::from_secs(10);
 const POLL_EVERY: Duration = Duration::from_secs(30);
 /// The least time between two reloads by [`Reloader::run`].
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
+/// The largest document the block reads: 3 MiB (records 0019 and 0052).
+pub const MAX_DOCUMENT: usize = 3 << 20;
+
+/// Bytes in lower-case hex: the digest of a document as `sha384sum` gives it.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(2 * bytes.len());
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
+}
 
 /// One item as the block serves it, and the canonical JSON a watch compares across documents (a message's map fields encode in no
 /// fixed order, so its bytes are not compared).
@@ -54,16 +67,13 @@ impl Served {
     }
 }
 
-/// One verified document and its items.
+/// One document and its items.
 #[derive(Clone, Debug)]
 pub(crate) struct Document {
+    /// The revision this process counts: 1 at the start, plus 1 for each document of the kind that differs. It is not in the document.
     pub(crate) seq: u64,
+    /// The SHA-384 of the bytes.
     pub(crate) digest: [u8; 48],
-    /// The bytes as the source gave them, for `GetSignedConfig`.
-    pub(crate) signed: Vec<u8>,
-    /// The document was trusted by its source, not signed: there is no JWS to give `GetSignedConfig`, and `seq` is the revision this
-    /// process counts, not a number the document says.
-    pub(crate) plain: bool,
     /// The items, by id.
     pub(crate) items: BTreeMap<String, Served>,
 }
@@ -153,8 +163,8 @@ fn items_of(
         };
         return Ok(BTreeMap::from([(OPAQUE_ID.to_owned(), served)]));
     }
-    // The strict reader of `signed` refuses a duplicate member and a deep nesting, which serde_json would accept.
-    if atoom_signed::json::parse(payload).is_none() {
+    // The strict reader refuses a duplicate member and a deep nesting, which serde_json would accept.
+    if parse(payload).is_none() {
         return Err(fault(
             kind,
             "the payload is not one JSON object with no duplicate member",
@@ -199,30 +209,25 @@ fn items_of(
     Ok(out)
 }
 
-/// How the documents of a config source are trusted (record 0051). A host chooses explicitly; the library prefers neither mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How the documents of a config source were trusted under record 0051, kept for one minor release so that a host that moved to the
+/// source mode builds unchanged: [`Trust::Source`] is the only mode, and it is what every binding does (record 0052).
+#[deprecated(
+    note = "configuration is never signed (record 0052): every binding reads the plain document; use ConfigBinding::new and config::check_dir. Removed in the next minor release."
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Trust {
-    /// Each document is a signed JWS, verified with `atoom-signed` under the host's publishers, and its `seq` is held against the one in
-    /// force. The mode of [`ConfigBinding::new`]; it needs publishers.
-    #[default]
-    Signed,
-    /// The configuration is trusted by its delivery path: by who may write its source and by the workload identity of the reader. Each
-    /// document is the plain payload, parsed under the strict profile as a signed one is, with no publishers, no signature and no `seq`
-    /// floor. The mode of [`ConfigBinding::trusted_source`]; it refuses publishers.
+    /// The configuration is trusted by its delivery path: each document is the plain payload. The one mode.
     Source,
 }
 
-/// The refusal of a mix: a document is signed or trusted by its source, not both.
-const MIXED: &str = "trusted source: the host pins publishers, and a document is signed or trusted by its source, not both";
-
-/// The refusal of a signed document by a source-trusted config.
-const NOT_PLAIN: &str = "trusted source: not a plain document: it is a signed document (a JWS), and the source mode reads the payload itself";
+/// The refusal of a signed document.
+const NOT_PLAIN: &str =
+    "not a plain document: it is a signed document (a JWS), and the block reads the payload itself";
 
 /// Whether `bytes` are a JWS in the general serialisation: a payload string and a signatures list. An items payload holds objects only,
 /// so it has neither.
 fn looks_signed(bytes: &[u8]) -> bool {
-    use atoom_signed::json::{Json, get, parse};
     match parse(bytes) {
         Some(Json::Obj(m)) => {
             matches!(get(&m, "payload"), Some(Json::Str(_)))
@@ -232,91 +237,31 @@ fn looks_signed(bytes: &[u8]) -> bool {
     }
 }
 
-/// One document of `kind` from the bytes a source gave, under `trust`.
+/// One document of `kind` from the bytes a source gave: the bytes are the payload, its digest the SHA-384 of the bytes, and there is no
+/// `seq` to hold, so a document with the digest in force is the same (Some(the document in force)) and any other valid one replaces it,
+/// an earlier one included. The `seq` it carries is a revision this process counts (1 at the start, plus 1 for each document that
+/// differs), so that an item's version, a conditional read and a page token still tell one document from the next.
 fn document_of(
     scope: &str,
     kind: &Kind,
-    trust: Trust,
-    publishers: &[Publisher],
-    bytes: Vec<u8>,
-    in_force: Option<&Arc<Document>>,
-) -> Result<Arc<Document>, ConfigError> {
-    match trust {
-        Trust::Signed => signed_document_of(scope, kind, publishers, bytes, in_force),
-        Trust::Source => plain_document_of(scope, kind, bytes, in_force),
-    }
-}
-
-/// One document of a source-trusted config: the bytes are the payload, its digest the SHA-384 of the bytes, and there is no `seq` to hold,
-/// so a document with the digest in force is the same and any other valid one replaces it. The `seq` it carries is a revision this process
-/// counts (1 at the start, plus 1 for each document that differs), so that an item's version, a conditional read and a page token still
-/// tell one document from the next.
-fn plain_document_of(
-    scope: &str,
-    kind: &Kind,
-    bytes: Vec<u8>,
+    bytes: &[u8],
     in_force: Option<&Arc<Document>>,
 ) -> Result<Arc<Document>, ConfigError> {
     if bytes.len() > MAX_DOCUMENT {
-        return Err(fault(
-            kind,
-            "trusted source: the document is larger than the bound",
-        ));
+        return Err(fault(kind, "the document is larger than the bound"));
     }
-    if looks_signed(&bytes) {
+    if looks_signed(bytes) {
         return Err(fault(kind, NOT_PLAIN));
     }
     let mut sum = [0u8; 48];
-    sum.copy_from_slice(digest::digest(&digest::SHA384, &bytes).as_ref());
+    sum.copy_from_slice(digest::digest(&digest::SHA384, bytes).as_ref());
     if let Some(d) = in_force.filter(|d| d.digest == sum) {
         return Ok(Arc::clone(d));
     }
-    let items = items_of(scope, kind, &bytes)?;
+    let items = items_of(scope, kind, bytes)?;
     Ok(Arc::new(Document {
         seq: in_force.map_or(0, |d| d.seq).saturating_add(1),
         digest: sum,
-        signed: bytes,
-        plain: true,
-        items,
-    }))
-}
-
-/// One document of `kind`, from the bytes a source gave: verified, its `seq` held against the one in force, its items read. Some(the
-/// document in force) when it is the same.
-fn signed_document_of(
-    scope: &str,
-    kind: &Kind,
-    publishers: &[Publisher],
-    signed: Vec<u8>,
-    in_force: Option<&Arc<Document>>,
-) -> Result<Arc<Document>, ConfigError> {
-    let v = verify(&signed, &kind.name, publishers).map_err(|r| fault(kind, r.to_string()))?;
-    match sequence(in_force.map(|d| (d.seq, &d.digest)), &v) {
-        Sequence::Same => {
-            if let Some(d) = in_force {
-                return Ok(Arc::clone(d));
-            }
-        }
-        Sequence::Older => {
-            return Err(fault(
-                kind,
-                "signed document: step 5: a lower seq than the one in force",
-            ));
-        }
-        Sequence::Conflict => {
-            return Err(fault(
-                kind,
-                "signed document: step 5: the same seq with another payload",
-            ));
-        }
-        Sequence::Newer => {}
-    }
-    let items = items_of(scope, kind, &v.payload)?;
-    Ok(Arc::new(Document {
-        seq: v.seq,
-        digest: v.digest,
-        signed,
-        plain: false,
         items,
     }))
 }
@@ -331,54 +276,28 @@ fn config_kinds(registry: &Registry) -> Vec<Kind> {
         .collect()
 }
 
-/// The config binding: where the documents are read from, how they are trusted, and the keys that sign them when they are signed.
+/// The config binding: where the documents are read from. Each document is the plain payload its source serves (record 0052); trust
+/// in it is who may write the source and which workload may read it.
 #[derive(Clone)]
 pub struct ConfigBinding {
     pub(crate) source: Client,
-    pub(crate) publishers: Vec<Publisher>,
-    pub(crate) trust: Trust,
 }
 
 impl ConfigBinding {
-    /// A driver of the source port that serves the documents (each named by its kind's segment), and the keys the host pins: signed
-    /// documents ([`Trust::Signed`]).
+    /// A driver of the source port that serves the documents, each named by its kind's segment.
     #[must_use]
-    pub fn new(source: Client, publishers: Vec<Publisher>) -> Self {
-        Self {
-            source,
-            publishers,
-            trust: Trust::Signed,
-        }
+    pub fn new(source: Client) -> Self {
+        Self { source }
     }
 
-    /// A driver of the source port that serves the documents, trusted by their delivery path ([`Trust::Source`], record 0051): each
-    /// document is the plain payload, there are no publishers and no `seq` floor.
+    /// The name of [`ConfigBinding::new`] under record 0051, kept for one minor release so that a host that moved to the source mode
+    /// builds unchanged; it does exactly what `new` does.
+    #[deprecated(
+        note = "configuration is never signed (record 0052): use ConfigBinding::new. Removed in the next minor release."
+    )]
     #[must_use]
     pub fn trusted_source(source: Client) -> Self {
-        Self {
-            source,
-            publishers: Vec::new(),
-            trust: Trust::Source,
-        }
-    }
-
-    /// Sets how the documents are trusted. A [`Trust::Source`] binding that holds publishers is refused at the start.
-    #[must_use]
-    pub fn trust(mut self, trust: Trust) -> Self {
-        self.trust = trust;
-        self
-    }
-
-    /// The refusal of a mix of the source mode and publishers.
-    fn check(&self) -> Result<(), ConfigError> {
-        if self.trust == Trust::Source && !self.publishers.is_empty() {
-            return Err(ConfigError {
-                kind: None,
-                reason: MIXED.to_owned(),
-                unreachable: false,
-            });
-        }
-        Ok(())
+        Self::new(source)
     }
 }
 
@@ -399,8 +318,6 @@ pub(crate) struct Config {
     scope: String,
     kinds: Vec<Kind>,
     source: SourceServiceClient<Transport>,
-    publishers: Vec<Publisher>,
-    trust: Trust,
     check: Option<Arc<dyn ConfigSet>>,
     events: Option<Arc<dyn Events>>,
     current: watch::Sender<Arc<Snap>>,
@@ -417,13 +334,10 @@ impl Config {
         check: Option<Arc<dyn ConfigSet>>,
         events: Option<Arc<dyn Events>>,
     ) -> Result<Self, ConfigError> {
-        binding.check()?;
         let c = Self {
             scope: scope.to_owned(),
             kinds: config_kinds(registry),
             source: SourceServiceClient::new(binding.source.transport(), binding.source.config()),
-            publishers: binding.publishers.clone(),
-            trust: binding.trust,
             check,
             events,
             current: watch::channel(Arc::new(Snap::default())).0,
@@ -492,13 +406,13 @@ impl Config {
         }
     }
 
-    /// Reads, verifies and checks every document, then the set with the host's hook.
+    /// Reads and checks every document, then the set with the host's hook.
     async fn load(&self, in_force: Option<&Snap>) -> Result<Snap, ConfigError> {
         let mut snap = Snap::default();
         for kind in &self.kinds {
             let bytes = self.read(kind).await?;
             let held = in_force.and_then(|s| s.docs.get(&kind.segment));
-            let doc = document_of(&self.scope, kind, self.trust, &self.publishers, bytes, held)?;
+            let doc = document_of(&self.scope, kind, &bytes, held)?;
             snap.docs.insert(kind.segment.clone(), doc);
         }
         if let Some(check) = &self.check {
@@ -623,9 +537,9 @@ impl Config {
 pub struct Reloader(pub(crate) Arc<Config>);
 
 impl Reloader {
-    /// Reads every document again and swaps the snapshot all or nothing: a document that fails, a `seq` that goes back or repeats with
-    /// another payload, and a refusal by the host's config set check keep the snapshot in force. The events hook hears each applied and
-    /// each refused reload.
+    /// Reads every document again and swaps the snapshot all or nothing: a document that fails, a signed document, and a refusal by the
+    /// host's config set check keep the snapshot in force. There is no `seq` floor: any valid document that differs from the one in force
+    /// is applied, an earlier one included. The events hook hears each applied and each refused reload.
     pub async fn reload(&self) -> Reloaded {
         self.0.reload().await
     }
@@ -638,8 +552,8 @@ impl Reloader {
 }
 
 /// The offline check of a directory (record 0028, "What moves"): every config kind of the declarations, read from `<dir>/<segment>.jws`
-/// as the file driver lays it out, verified under `publishers`, its items read and checked as the block would, and the whole set given
-/// to `check` when there is one. Nothing is served and no source is called. It answers what a start would load.
+/// as the file driver lays it out (the file name stays; its bytes are the plain payload), its items read and checked as the block would,
+/// and the whole set given to `check` when there is one. Nothing is served and no source is called. It answers what a start would load.
 ///
 /// # Errors
 ///
@@ -647,35 +561,9 @@ impl Reloader {
 pub fn check_dir(
     scope: &str,
     declarations: &[Declaration],
-    publishers: &[Publisher],
     dir: &Path,
     check: Option<&dyn ConfigSet>,
 ) -> Result<Vec<Loaded>, ConfigError> {
-    check_dir_with_trust(scope, declarations, Trust::Signed, publishers, dir, check)
-}
-
-/// [`check_dir`] for a host that chooses how its documents are trusted: with [`Trust::Source`] each `<segment>.jws` file is the plain
-/// payload and `publishers` must be empty.
-///
-/// # Errors
-///
-/// A mix of [`Trust::Source`] and publishers, a declaration the registry refuses, or the first document or rule that fails, as a
-/// [`ConfigError`].
-pub fn check_dir_with_trust(
-    scope: &str,
-    declarations: &[Declaration],
-    trust: Trust,
-    publishers: &[Publisher],
-    dir: &Path,
-    check: Option<&dyn ConfigSet>,
-) -> Result<Vec<Loaded>, ConfigError> {
-    if trust == Trust::Source && !publishers.is_empty() {
-        return Err(ConfigError {
-            kind: None,
-            reason: MIXED.to_owned(),
-            unreachable: false,
-        });
-    }
     let registry = Registry::merge(declarations).map_err(|e: DeclarationError| ConfigError {
         kind: e.kind.clone(),
         reason: e.to_string(),
@@ -687,7 +575,7 @@ pub fn check_dir_with_trust(
         let path = dir.join(format!("{}.jws", kind.segment));
         let bytes = std::fs::read(&path)
             .map_err(|_| fault(kind, "the directory has no readable document of the kind"))?;
-        let doc = document_of(scope, kind, trust, publishers, bytes, None)?;
+        let doc = document_of(scope, kind, &bytes, None)?;
         snap.docs.insert(kind.segment.clone(), doc);
     }
     if let Some(check) = check {
@@ -698,4 +586,27 @@ pub fn check_dir_with_trust(
         })?;
     }
     Ok(snap.summary(&kinds))
+}
+
+/// The name of [`check_dir`] under record 0051, kept for one minor release so that a host that moved to the source mode builds
+/// unchanged: with [`Trust::Source`] and no publishers (the only values it can be given) it does exactly what `check_dir` does.
+///
+/// # Errors
+///
+/// As [`check_dir`].
+#[deprecated(
+    note = "configuration is never signed (record 0052): use config::check_dir(scope, declarations, dir, check). Removed in the next minor release."
+)]
+#[allow(deprecated)]
+pub fn check_dir_with_trust(
+    scope: &str,
+    declarations: &[Declaration],
+    trust: Trust,
+    publishers: &[Infallible],
+    dir: &Path,
+    check: Option<&dyn ConfigSet>,
+) -> Result<Vec<Loaded>, ConfigError> {
+    // Trust has one value, and a slice of an empty type can hold nothing: there is nothing to check.
+    let _ = (trust, publishers);
+    check_dir(scope, declarations, dir, check)
 }

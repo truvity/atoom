@@ -1,5 +1,5 @@
 //! The loading rules over a source served in-process (the Go twin is loader_test.go): the cold start, the swap, the last good set,
-//! the sequence and the refresh.
+//! the refusal of a signed document and the refresh.
 
 #![allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; a concrete type is fine
 
@@ -8,16 +8,12 @@ use std::time::Duration;
 
 use atoom_policy::cedar_policy::{Context, Entities};
 use atoom_policy::{
-    Class, DEFAULT_KIND, DEFAULT_NAME, LoadError, Loader, Options, Outcome, Pass, Publisher, uid,
+    Class, DEFAULT_NAME, LoadError, Loader, MAX_DOCUMENT, Options, Outcome, Pass, uid,
 };
 use atoom_source::atoom::source::v1alpha1::{
     CapabilitiesRequest, CapabilitiesResponse, ReadRequest, ReadResponse, SourceService,
     SourceServiceExt, SourceWatchRequest, SourceWatchResponse, Watch,
 };
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use connectrpc::error::ErrorCode;
 use connectrpc::{
     ConnectError, RequestContext, Response, Router, ServiceRequest, ServiceResult, ServiceStream,
@@ -149,48 +145,10 @@ impl SourceService for Fake {
     }
 }
 
-/// Signs documents with a key made for the test and thrown away after it.
-struct Signer {
-    kid: String,
-    key: EcdsaKeyPair,
-}
-
-impl Signer {
-    fn new(kid: &str) -> Self {
-        Self {
-            kid: kid.to_owned(),
-            key: EcdsaKeyPair::generate(&ECDSA_P384_SHA384_FIXED_SIGNING).unwrap(),
-        }
-    }
-
-    fn publisher(&self, co_signs: &[&str]) -> Publisher {
-        Publisher::from_point(
-            &self.kid,
-            self.key.public_key().as_ref(),
-            co_signs.iter().map(|s| (*s).to_owned()).collect(),
-        )
-        .unwrap()
-    }
-
-    fn signature(&self, seq: u64, payload64: &str) -> serde_json::Value {
-        let header =
-            serde_json::json!({"alg": "ES384", "kid": self.kid, "seq": seq, "kind": DEFAULT_KIND});
-        let protected = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
-        let sig = self
-            .key
-            .sign(
-                &SystemRandom::new(),
-                format!("{protected}.{payload64}").as_bytes(),
-            )
-            .unwrap();
-        serde_json::json!({"protected": protected, "signature": URL_SAFE_NO_PAD.encode(sig.as_ref())})
-    }
-}
-
-fn sign(seq: u64, payload: &[u8], by: &[&Signer]) -> Vec<u8> {
-    let p64 = URL_SAFE_NO_PAD.encode(payload);
-    let sigs: Vec<_> = by.iter().map(|s| s.signature(seq, &p64)).collect();
-    serde_json::to_vec(&serde_json::json!({"payload": p64, "signatures": sigs})).unwrap()
+/// The shape of a JWS in the general serialisation, as a source that still serves a signed document would: the signature is not one,
+/// since the loader refuses the shape before anything else.
+fn jws() -> Vec<u8> {
+    br#"{"payload":"eyJzY2hlbWEiOiIifQ","signatures":[{"protected":"eyJhbGciOiJFUzM4NCJ9","signature":"AAAA"}]}"#.to_vec()
 }
 
 const SCHEMA: &str = r#"entity User; entity Route; action "GET" appliesTo { principal: [User], resource: [Route] };"#;
@@ -210,7 +168,13 @@ const PERMIT: &[(&str, &str)] = &[("all", "permit (principal, action, resource);
 const FORBID: &[(&str, &str)] = &[("none", "forbid (principal, action, resource);")];
 
 fn sha384(b: &[u8]) -> String {
-    atoom_policy::hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, b).as_ref())
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, b)
+        .as_ref()
+        .iter()
+        .fold(String::new(), |mut s, x| {
+            s.push_str(&format!("{x:02x}"));
+            s
+        })
 }
 
 fn allowed(l: &Loader) -> bool {
@@ -228,90 +192,119 @@ fn allowed(l: &Loader) -> bool {
     d.allow
 }
 
-fn options(f: &Fake, publishers: Vec<Publisher>) -> Options {
-    Options::new(f.client(), publishers)
+#[tokio::test]
+async fn a_plain_document_is_loaded() {
+    let f = Fake::new(Watch::NONE);
+    let doc = bundle(PERMIT);
+    f.set(doc.clone());
+    let l = Loader::start(Options::new(f.client())).await.unwrap();
+    assert!(allowed(&l), "the plain bundle does not permit");
+    assert_eq!(
+        l.current().digest(),
+        sha384(&doc),
+        "the digest is the SHA-384 of the bytes"
+    );
 }
 
 #[tokio::test]
 async fn a_cold_start_without_a_valid_set_is_refused() {
-    let publisher = Signer::new("publisher-1");
-    let stranger = Signer::new("publisher-1");
-    let cases: Vec<(&str, Option<Vec<u8>>)> = vec![
-        ("no document", None),
-        (
-            "a key that is not pinned",
-            Some(sign(1, &bundle(PERMIT), &[&stranger])),
-        ),
+    let cases: Vec<(&str, Option<Vec<u8>>, Check)> = vec![
+        ("no document", None, |e| {
+            matches!(e, LoadError::Unavailable(_))
+        }),
+        ("a signed document", Some(jws()), |e| {
+            *e == LoadError::NotPlain
+        }),
         (
             "a bundle that does not compile",
-            Some(sign(1, &bundle(&[("bad", "permit (")]), &[&publisher])),
+            Some(bundle(&[("bad", "permit (")])),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Policy),
         ),
-        ("not a signed document", Some(bundle(PERMIT))),
+        (
+            "not an object",
+            Some(br#"["a"]"#.to_vec()),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Payload),
+        ),
+        (
+            "not JSON",
+            Some(b"not json".to_vec()),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Payload),
+        ),
+        (
+            "an unknown member",
+            Some(br#"{"schema":"x","policies":{},"extra":1}"#.to_vec()),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Payload),
+        ),
+        (
+            "a duplicate member",
+            Some(br#"{"schema":"x","policies":{},"policies":{}}"#.to_vec()),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Payload),
+        ),
+        ("too large", Some(vec![b' '; MAX_DOCUMENT + 1]), |e| {
+            *e == LoadError::TooLarge
+        }),
     ];
-    for (name, doc) in cases {
+    for (name, doc, want) in cases {
         let f = Fake::new(Watch::NONE);
         if let Some(d) = doc {
             f.set(d);
         }
-        let got = Loader::start(options(&f, vec![publisher.publisher(&[])])).await;
-        assert!(got.is_err(), "{name}: started");
+        match Loader::start(Options::new(f.client())).await {
+            Ok(_) => panic!("{name}: started"),
+            Err(e) => assert!(want(&e), "{name}: {e:?}"),
+        }
     }
+    assert!(
+        LoadError::NotPlain
+            .to_string()
+            .contains("not a plain document")
+    );
 }
 
 #[tokio::test]
 async fn the_reload_rules() {
-    let publisher = Signer::new("publisher-1");
     let f = Fake::new(Watch::NONE);
     let first = bundle(PERMIT);
-    f.set(sign(1, &first, &[&publisher]));
+    f.set(first.clone());
     let seen: Arc<Mutex<Vec<Outcome>>> = Arc::default();
-    let mut opts = options(&f, vec![publisher.publisher(&[])]);
+    let mut opts = Options::new(f.client());
     let s2 = seen.clone();
     opts.on_reload = Some(Arc::new(move |o: &Outcome| {
         s2.lock().unwrap().push(o.clone())
     }));
     let l = Loader::start(opts).await.unwrap();
     assert_eq!(l.current().digest(), sha384(&first));
-    assert_eq!(l.current().seq(), 1);
     assert!(allowed(&l));
 
     assert_eq!(l.reload().await.pass, Pass::Unchanged, "the same version");
 
     let second = bundle(FORBID);
-    f.set(sign(2, &second, &[&publisher]));
+    f.set(second.clone());
     let out = l.reload().await;
     assert_eq!(
-        (out.pass, out.seq, out.digest.as_str()),
-        (Pass::Applied, 2, sha384(&second).as_str())
+        (out.pass, out.digest.as_str()),
+        (Pass::Applied, sha384(&second).as_str())
     );
     assert!(!allowed(&l));
 
     let refused: Vec<(&str, Vec<u8>, Check)> = vec![
-        ("an older seq", sign(1, &first, &[&publisher]), |e| {
-            *e == LoadError::Older
-        }),
+        ("a signed document", jws(), |e| *e == LoadError::NotPlain),
         (
-            "the same seq with another payload",
-            sign(2, &first, &[&publisher]),
-            |e| *e == LoadError::Conflict,
-        ),
-        (
-            "a signature by another key",
-            sign(3, &first, &[&Signer::new("publisher-1")]),
-            |e| matches!(e, LoadError::Document(r) if r.step == 4),
+            "not JSON",
+            b"not json".to_vec(),
+            |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Payload),
         ),
         (
             "a bundle that fails validation",
-            sign(
-                3,
-                &bundle(&[(
-                    "x",
-                    "permit (principal, action, resource) when { principal.nope };",
-                )]),
-                &[&publisher],
-            ),
+            bundle(&[(
+                "x",
+                "permit (principal, action, resource) when { principal.nope };",
+            )]),
             |e| matches!(e, LoadError::Bundle(f) if f.class == Class::Validation && f.id == "x"),
         ),
+        ("too large", vec![b' '; MAX_DOCUMENT + 1], |e| {
+            *e == LoadError::TooLarge
+        }),
     ];
     for (name, doc, want) in refused {
         f.set(doc);
@@ -319,24 +312,36 @@ async fn the_reload_rules() {
         assert_eq!(out.pass, Pass::Rejected, "{name}");
         assert!(want(out.error.as_ref().unwrap()), "{name}: {:?}", out.error);
         assert_eq!(
-            (out.seq, out.digest.as_str()),
-            (2, sha384(&second).as_str()),
+            out.digest,
+            sha384(&second),
             "{name}: the set in force changed"
         );
         assert!(!allowed(&l));
     }
 
-    f.set(sign(2, &second, &[&publisher]));
+    f.set(second.clone());
     assert_eq!(
         l.reload().await.pass,
         Pass::Unchanged,
-        "the same document again"
+        "the same bytes under a new version label"
     );
 
     f.down(true);
     let out = l.reload().await;
-    assert_eq!((out.pass, out.seq), (Pass::Unavailable, 2));
+    assert_eq!(
+        (out.pass, out.digest.as_str()),
+        (Pass::Unavailable, sha384(&second).as_str())
+    );
     f.down(false);
+
+    // No seq floor: the document before replaces the set again.
+    f.set(first.clone());
+    let out = l.reload().await;
+    assert_eq!(
+        (out.pass, out.digest.as_str()),
+        (Pass::Applied, sha384(&first).as_str())
+    );
+    assert!(allowed(&l));
 
     let got: Vec<Pass> = seen.lock().unwrap().iter().map(|o| o.pass).collect();
     assert_eq!(
@@ -348,21 +353,10 @@ async fn the_reload_rules() {
             Pass::Rejected,
             Pass::Rejected,
             Pass::Rejected,
-            Pass::Unavailable
+            Pass::Unavailable,
+            Pass::Applied
         ]
     );
-}
-
-#[tokio::test]
-async fn a_co_signer_must_sign() {
-    let publisher = Signer::new("publisher-1");
-    let party = Signer::new("party-1");
-    let pins = vec![publisher.publisher(&[]), party.publisher(&[DEFAULT_KIND])];
-    let f = Fake::new(Watch::NONE);
-    f.set(sign(1, &bundle(PERMIT), &[&publisher]));
-    assert!(Loader::start(options(&f, pins.clone())).await.is_err());
-    f.set(sign(1, &bundle(PERMIT), &[&publisher, &party]));
-    assert!(Loader::start(options(&f, pins)).await.is_ok());
 }
 
 async fn wait_for(what: &str, cond: impl Fn() -> bool) {
@@ -378,11 +372,10 @@ async fn wait_for(what: &str, cond: impl Fn() -> bool) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_follows_the_source() {
     for watch in [Watch::NOTIFY, Watch::POLL] {
-        let publisher = Signer::new("publisher-1");
         let mut f = Fake::new(watch);
         f.poll_after = Some(Duration::from_millis(10));
-        f.set(sign(1, &bundle(PERMIT), &[&publisher]));
-        let mut opts = options(&f, vec![publisher.publisher(&[])]);
+        f.set(bundle(PERMIT));
+        let mut opts = Options::new(f.client());
         opts.min_interval = Duration::from_millis(10);
         let l = Arc::new(Loader::start(opts).await.unwrap());
         let runner = {
@@ -398,11 +391,17 @@ async fn run_follows_the_source() {
                 }
             })
         };
-        f.set(sign(2, &bundle(FORBID), &[&publisher]));
-        wait_for("the newer set", || l.current().seq() == 2).await;
-        f.set(sign(3, &bundle(&[("bad", "permit (")]), &[&publisher]));
-        f.set(sign(4, &bundle(PERMIT), &[&publisher]));
-        wait_for("the set after a refused one", || l.current().seq() == 4).await;
+        let second = sha384(&bundle(FORBID));
+        f.set(bundle(FORBID));
+        wait_for("the new set", || l.current().digest() == second).await;
+        f.set(bundle(&[("bad", "permit (")]));
+        let again = &[("again", "permit (principal, action, resource);")];
+        let fourth = sha384(&bundle(again));
+        f.set(bundle(again));
+        wait_for("the set after a refused one", || {
+            l.current().digest() == fourth
+        })
+        .await;
         decider.await.unwrap();
         runner.abort();
     }
@@ -410,10 +409,9 @@ async fn run_follows_the_source() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn run_keeps_the_minimum_interval() {
-    let publisher = Signer::new("publisher-1");
     let f = Fake::new(Watch::NOTIFY);
-    f.set(sign(1, &bundle(PERMIT), &[&publisher]));
-    let mut opts = options(&f, vec![publisher.publisher(&[])]);
+    f.set(bundle(PERMIT));
+    let mut opts = Options::new(f.client());
     opts.min_interval = Duration::from_millis(200);
     let l = Arc::new(Loader::start(opts).await.unwrap());
     let runner = {
@@ -423,7 +421,8 @@ async fn run_keeps_the_minimum_interval() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     let before = f.reads();
     for i in 0..10 {
-        f.set(sign(2 + i, &bundle(PERMIT), &[&publisher]));
+        let id = format!("p{i}");
+        f.set(bundle(&[(&id, "permit (principal, action, resource);")]));
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let n = f.reads() - before;
@@ -436,12 +435,9 @@ async fn run_keeps_the_minimum_interval() {
 
 #[tokio::test]
 async fn run_returns_for_a_source_that_never_changes() {
-    let publisher = Signer::new("publisher-1");
     let f = Fake::new(Watch::NONE);
-    f.set(sign(1, &bundle(PERMIT), &[&publisher]));
-    let l = Loader::start(options(&f, vec![publisher.publisher(&[])]))
-        .await
-        .unwrap();
+    f.set(bundle(PERMIT));
+    let l = Loader::start(Options::new(f.client())).await.unwrap();
     l.run().await.unwrap();
 }
 

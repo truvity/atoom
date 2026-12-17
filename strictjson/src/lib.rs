@@ -1,6 +1,9 @@
-//! JSON with the two rules `serde_json` does not have, as the Go loader reads it: a duplicate member is an error at any depth, and a
-//! value nested deeper than [`MAX_DEPTH`] is an error. Bytes that are not UTF-8 and a lone surrogate escape are refused by
-//! `serde_json` itself.
+//! JSON read under the strict profile of a configuration document (records 0019, 0032 and 0052), with the two rules `serde_json` does
+//! not have, as the Go reader reads it: a duplicate member is an error at any depth, and a value nested deeper than [`MAX_DEPTH`] is an
+//! error. Bytes that are not UTF-8, a lone surrogate escape and anything after the object are refused by `serde_json` itself.
+//!
+//! It moved out of `atoom-signed` when the signed mode was removed (record 0052), so that a payload reader keeps the profile without a
+//! library named for signatures. The Go twin is the module `github.com/truvity/atoom/strictjson`; both run the vectors in `testdata/`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -8,7 +11,7 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 /// The deepest nesting that is read: the top object is at depth 0 (the bound of the Go reader).
-const MAX_DEPTH: usize = 64;
+pub const MAX_DEPTH: usize = 64;
 
 /// A JSON value. Objects keep their members in order.
 pub enum Json {
@@ -86,12 +89,14 @@ fn depth_ok(j: &Json, depth: usize) -> bool {
 }
 
 /// One JSON object and nothing after it, or nothing.
+#[must_use]
 pub fn parse(bytes: &[u8]) -> Option<Json> {
     let j: Json = serde_json::from_slice(bytes).ok()?;
     (matches!(j, Json::Obj(_)) && depth_ok(&j, 0)).then_some(j)
 }
 
 /// The members of an object, when its keys are exactly `keys` (any order).
+#[must_use]
 pub fn exactly<'a>(j: &'a Json, keys: &[&str]) -> Option<Vec<&'a Json>> {
     let Json::Obj(m) = j else { return None };
     if m.len() != keys.len() {
@@ -103,6 +108,7 @@ pub fn exactly<'a>(j: &'a Json, keys: &[&str]) -> Option<Vec<&'a Json>> {
 }
 
 /// The member `key` of an object.
+#[must_use]
 pub fn get<'a>(m: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
     m.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }

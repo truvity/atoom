@@ -22,7 +22,7 @@ use crate::registry::Kind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Verb {
-    /// `Get`, and `GetSignedConfig` (which reads the whole document of a config kind, with no id).
+    /// `Get`.
     Get,
     /// `List`.
     List,
@@ -81,7 +81,7 @@ pub struct Call<'a> {
     pub kind: Option<&'a Kind>,
     /// The tenant of the address (or of the listing); empty for none.
     pub tenant: &'a str,
-    /// The id of the address; None for a call that names none (`List`, `Watch`, `GetSignedConfig`, `Describe`).
+    /// The id of the address; None for a call that names none (`List`, `Watch`, `Describe`).
     pub id: Option<&'a str>,
     /// `WriteRequest.authorization` or `CountRequest.authorization`, as the caller sent it; empty for every other call. The block never
     /// reads it.
@@ -241,9 +241,10 @@ pub enum Event {
 pub struct Loaded {
     /// The kind's name.
     pub kind: String,
-    /// The document's `seq`.
+    /// The document's revision, which this process counts: 1 at the start, plus 1 for each document of the kind that differs (record
+    /// 0052). It is not in the document.
     pub seq: u64,
-    /// The SHA-384 of the payload in lower-case hex: `sha384sum` of the reviewed file.
+    /// The SHA-384 of the document in lower-case hex: `sha384sum` of the reviewed file.
     pub sha384: String,
 }
 

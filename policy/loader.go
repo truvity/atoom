@@ -16,10 +16,9 @@ import (
 
 // The defaults of Options.
 const (
-	// DefaultName is the name the bundle is read by through the source port (the file driver serves it from policy-bundle.jws).
+	// DefaultName is the name the bundle is read by through the source port (the file driver serves it from policy-bundle.jws, a file
+	// name it keeps; the bytes are the plain bundle).
 	DefaultName = "policy-bundle"
-	// DefaultKind is the kind the protected header must name.
-	DefaultKind = "PolicyBundle"
 	// DefaultMinInterval is the least time between two reads of the source by Run.
 	DefaultMinInterval = time.Second
 	// DefaultPollEvery is how often Run reads a POLL source that gives no poll_after, and how often it reads a NOTIFY source while its
@@ -29,19 +28,13 @@ const (
 	readTimeout = 10 * time.Second
 )
 
-// Options are what a host gives the loader.
+// Options are what a host gives the loader. The document is the plain bundle its source serves (record 0052): a host names no keys,
+// and trusts the document by who may write the source and which workload may read it.
 type Options struct {
 	// Source is the client of the source port that serves the bundle. Required.
 	Source sourcev1alpha1connect.SourceServiceClient
 	// Name is the name the bundle is read by; DefaultName when empty.
 	Name string
-	// Kind is the kind the protected header must name; DefaultKind when empty. A host whose bundles a second party co-signs names the
-	// kind that party's key co-signs. A TrustSource loader reads no header and ignores it.
-	Kind string
-	// Trust is how the host trusts the document: TrustSigned (the zero value) or TrustSource. A host chooses; see Trust.
-	Trust Trust
-	// Publishers are the pinned keys. At least one has no CoSigns. Required with TrustSigned; refused with TrustSource.
-	Publishers []Publisher
 	// MinInterval is the least time between two reads by Run; DefaultMinInterval when zero.
 	MinInterval time.Duration
 	// PollEvery: see DefaultPollEvery; used when zero.
@@ -57,9 +50,9 @@ type Result int
 const (
 	// Applied: a new set is in force.
 	Applied Result = iota
-	// Unchanged: the source has the version in force, or a document with the seq and digest in force.
+	// Unchanged: the source has the version in force, or a document with the digest in force.
 	Unchanged
-	// Rejected: the document or the bundle was refused (a *Refused, a *Fault, or a sequence error); the set in force stays.
+	// Rejected: the document or the bundle was refused (ErrNotPlain, ErrTooLarge or a *Fault); the set in force stays.
 	Rejected
 	// Unavailable: the source could not be read; the set in force stays.
 	Unavailable
@@ -79,19 +72,12 @@ func (r Result) String() string {
 	return "unknown"
 }
 
-// Outcome is the result of one pass, the digest and seq of the set in force after it, and the error of a Rejected or Unavailable pass.
+// Outcome is the result of one pass, the digest of the set in force after it, and the error of a Rejected or Unavailable pass.
 type Outcome struct {
 	Result Result
 	Digest string
-	Seq    uint64
 	Err    error
 }
-
-// ErrOlder and ErrConflict are the sequence refusals of a reload (step 5).
-var (
-	ErrOlder    = errors.New("policy: signed document: step 5: a lower seq than the one in force")
-	ErrConflict = errors.New("policy: signed document: step 5: the same seq with another payload")
-)
 
 // Loader keeps the set of one bundle in force, by the loading rules of record 0019.
 type Loader struct {
@@ -105,29 +91,14 @@ type Loader struct {
 	pollAfter time.Duration
 }
 
-// New reads, verifies and compiles the bundle once: the cold start. It returns an error, and no loader, when there is no valid set: a
-// host does not start without one.
+// New reads and compiles the bundle once: the cold start. It returns an error, and no loader, when there is no valid set: a host does
+// not start without one.
 func New(ctx context.Context, opts Options) (*Loader, error) {
 	if opts.Source == nil {
 		return nil, errors.New("policy: Options.Source is required")
 	}
-	switch opts.Trust {
-	case TrustSigned:
-		if len(opts.Publishers) == 0 {
-			return nil, errors.New("policy: Options.Publishers is required")
-		}
-	case TrustSource:
-		if len(opts.Publishers) != 0 {
-			return nil, errors.New("policy: Options.Trust is TrustSource: Options.Publishers must be empty, a document is signed or trusted by its source, not both")
-		}
-	default:
-		return nil, errors.New("policy: Options.Trust is neither TrustSigned nor TrustSource")
-	}
 	if opts.Name == "" {
 		opts.Name = DefaultName
-	}
-	if opts.Kind == "" {
-		opts.Kind = DefaultKind
 	}
 	if opts.MinInterval <= 0 {
 		opts.MinInterval = DefaultMinInterval
@@ -149,14 +120,15 @@ func (l *Loader) Current() *Set { return l.current.Load() }
 // Decide decides r with the set in force (Set.Decide). It does no I/O.
 func (l *Loader) Decide(r Request) (Decision, error) { return l.Current().Decide(r) }
 
-// Reload is one pass: read the source with the version label in force, verify, compare the seq, compile, and swap the set in, or keep
-// the set in force. It is safe to call at any time; Run calls it.
+// Reload is one pass: read the source with the version label in force, read the document, compile, and swap the set in, or keep the set
+// in force. There is no seq floor (record 0052): a document with the digest in force is the same, and any other valid document replaces
+// the set, an earlier one included. It is safe to call at any time; Run calls it.
 func (l *Loader) Reload(ctx context.Context) Outcome {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	out := l.pass(ctx)
 	if cur := l.current.Load(); cur != nil {
-		out.Digest, out.Seq = cur.Digest(), cur.Seq()
+		out.Digest = cur.Digest()
 	}
 	if out.Result != Unchanged && l.opts.OnReload != nil {
 		l.opts.OnReload(out)
@@ -182,52 +154,21 @@ func (l *Loader) pass(ctx context.Context) Outcome {
 	if m.GetUnchanged() {
 		return Outcome{Result: Unavailable, Err: errors.New("policy: the source answered unchanged with nothing in force")}
 	}
-	if l.opts.Trust == TrustSource {
-		return l.passSource(m, cur)
-	}
-	v, err := VerifyDocument(m.GetData(), l.opts.Kind, l.opts.Publishers)
+	doc := m.GetData()
+	digest, err := readDocument(doc)
 	if err != nil {
 		return Outcome{Result: Rejected, Err: err}
 	}
-	var seq uint64
-	if cur != nil {
-		seq = cur.Seq()
-	}
-	switch Compare(cur != nil, seq, l.digest, v) {
-	case Same:
-		l.version = m.GetVersion()
-		return Outcome{Result: Unchanged}
-	case Older:
-		return Outcome{Result: Rejected, Err: ErrOlder}
-	case Conflict:
-		return Outcome{Result: Rejected, Err: ErrConflict}
-	case Newer:
-	}
-	return l.apply(m.GetVersion(), v)
-}
-
-// passSource is the pass of a TrustSource loader: the bytes are the payload, there is no seq to hold, so a document with the digest in
-// force is the same and any other valid document replaces the set, an older one included (record 0051).
-func (l *Loader) passSource(m *sourcev1alpha1.ReadResponse, cur *Set) Outcome {
-	v, err := PlainDocument(m.GetData())
-	if err != nil {
-		return Outcome{Result: Rejected, Err: err}
-	}
-	if cur != nil && v.Digest == l.digest {
+	if cur != nil && digest == l.digest {
 		l.version = m.GetVersion()
 		return Outcome{Result: Unchanged}
 	}
-	return l.apply(m.GetVersion(), v)
-}
-
-// apply compiles v and swaps it in, or keeps the set in force.
-func (l *Loader) apply(version string, v *Verified) Outcome {
-	set, err := CompileVerified(v)
+	set, err := compileDocument(doc, digest)
 	if err != nil {
 		return Outcome{Result: Rejected, Err: err}
 	}
 	l.current.Store(set)
-	l.version, l.digest = version, v.Digest
+	l.version, l.digest = m.GetVersion(), digest
 	return Outcome{Result: Applied}
 }
 

@@ -13,9 +13,8 @@ use std::time::{Duration, Instant};
 use atoom_blocks_state::atoom::state::v1alpha1::Address;
 use atoom_blocks_state::atoom::state::v1alpha1::{
     ChangeType, CountRequest, CountResponse, DescribeRequest, DescribeResponse, GetRequest,
-    GetResponse, GetSignedConfigRequest, GetSignedConfigResponse, Item as WireItem, ListRequest,
-    ListResponse, Provenance, StateService, StateServiceExt, WatchRequest, WatchResponse,
-    WriteRequest, WriteResponse,
+    GetResponse, Item as WireItem, ListRequest, ListResponse, Provenance, StateService,
+    StateServiceExt, WatchRequest, WatchResponse, WriteRequest, WriteResponse,
 };
 use atoom_blocks_state::client::{
     Backoff, Error, Event, Kind, ResumePoint, ResyncCause, State, Watch, WatchOpts,
@@ -251,14 +250,6 @@ impl StateService for Script {
         _ctx: RequestContext,
         _request: ServiceRequest<'_, WriteRequest>,
     ) -> ServiceResult<WriteResponse> {
-        Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
-    }
-
-    async fn get_signed_config(
-        &self,
-        _ctx: RequestContext,
-        _request: ServiceRequest<'_, GetSignedConfigRequest>,
-    ) -> ServiceResult<GetSignedConfigResponse> {
         Err(refusal(ErrorCode::Unimplemented, "unsupported", ""))
     }
 

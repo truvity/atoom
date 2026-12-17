@@ -1,6 +1,6 @@
 //! The kit's cases of the thin main `block-state` (record 0028, "The Rust crate and the Go client"; docs/state-block.md, "The thin
 //! main"): the executable is started over the store driver the kit is given and over a source the kit serves on a socket of its own,
-//! with the kit's declaration, publishers and rules written as files, and called through its socket as the caller this process is. The
+//! with the kit's declaration and rules written as files, and called through its socket as the caller this process is. The
 //! cases are what the thin main adds to the block: its files, the caller named by the uid the socket guard reports, the rules file,
 //! the bindings by socket, a watch over a real socket, the refusals of its start, and `check`.
 
@@ -11,8 +11,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use atoom_socket::{ServerConfig, Transport};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use connectrpc::error::ErrorCode;
 
 use super::cases::{addr, declaration, get, new_scope, op, refused, write};
@@ -20,8 +18,7 @@ use super::config_secrets::{KitConfig, RATE_BYTES, SECRET};
 use super::list_watch::{id_of, kind_of, list, listing, watch_in};
 use super::{Case, run_case};
 use crate::atoom::state::v1alpha1::{
-    ChangeType, CountRequest, DescribeRequest, GetSignedConfigRequest, StateServiceClient,
-    Verb as WireVerb,
+    ChangeType, CountRequest, DescribeRequest, StateServiceClient, Verb as WireVerb,
 };
 use crate::files::RULE;
 
@@ -147,11 +144,6 @@ impl Rig {
             &rig.dir.join("declaration.json"),
             &serde_json::to_value(declaration())?,
         )?;
-        let signer = &rig.config.signer;
-        write_json(
-            &rig.dir.join("publishers.json"),
-            &serde_json::json!({"publishers": [{"kid": signer.kid(), "spki": STANDARD.encode(signer.spki())}]}),
-        )?;
         write_json(&rig.dir.join("rules.json"), &rules(CALLER, uid))?;
         for segment in ["plan", "rate", "notice"] {
             let doc = rig
@@ -188,8 +180,6 @@ impl Rig {
             store,
             "--config-socket".into(),
             p("c"),
-            "--publishers".into(),
-            p("publishers.json"),
             "--secrets-socket".into(),
             p("c"),
         ];
@@ -282,11 +272,7 @@ pub async fn thin_main(binary: &Path, store: &Path) -> Vec<Case> {
         run_case("thin_main_count", count(&served)).await,
         run_case("thin_main_lease", lease(&served)).await,
         run_case("thin_main_watch_over_its_socket", Box::pin(watch(&served))).await,
-        run_case(
-            "thin_main_config_and_secrets",
-            config_and_secrets(&served, &rig),
-        )
-        .await,
+        run_case("thin_main_config_and_secrets", config_and_secrets(&served)).await,
         run_case("thin_main_unnamed_uid", unnamed_uid(&rig)).await,
         run_case("thin_main_start_refusals", start_refusals(&rig)).await,
         run_case("thin_main_check", check(&rig)).await,
@@ -497,24 +483,18 @@ async fn watch(s: &Served) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The config class over the source on its socket and the pinned key from the publishers file, and the secret class.
-async fn config_and_secrets(s: &Served, rig: &Rig) -> anyhow::Result<()> {
+/// The config class over the source on its socket, its documents plain (record 0052), and the secret class.
+async fn config_and_secrets(s: &Served) -> anyhow::Result<()> {
     let c = s.rpc();
     let rate = get(&c, addr("", "rate", "default")).await?;
     ensure!(
         rate.item.as_option().map(|i| i.value.as_slice()) == Some(RATE_BYTES),
         "the typed item's bytes"
     );
-    let doc = c
-        .get_signed_config(GetSignedConfigRequest {
-            kind: "plan".into(),
-            ..GetSignedConfigRequest::default()
-        })
-        .await?
-        .into_owned();
+    let plan = get(&c, addr("", "plan", "basic")).await?;
     ensure!(
-        Some(doc.document) == rig.config.source.value("plan"),
-        "the signed bytes changed"
+        plan.item.as_option().map(|i| i.value.as_slice()) == Some(br#"{"name":"b","seats":5}"#),
+        "the untyped item is not canonical JSON"
     );
     let secret = get(&c, addr("", "token", "api")).await?;
     ensure!(
@@ -583,7 +563,7 @@ async fn start_refusals(rig: &Rig) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `check` passes the kit's files and documents (exit 0), and refuses a document that does not verify and a rule of a kind that is not
+/// `check` passes the kit's files and documents (exit 0), and refuses a signed document (record 0052) and a rule of a kind that is not
 /// declared (exit 3).
 async fn check(rig: &Rig) -> anyhow::Result<()> {
     let p = |n: &str| rig.path(n).display().to_string();
@@ -596,8 +576,6 @@ async fn check(rig: &Rig) -> anyhow::Result<()> {
             p("declaration.json"),
             "--rules".into(),
             p(rules),
-            "--publishers".into(),
-            p("publishers.json"),
             "--config-dir".into(),
             p(docs),
         ]
@@ -623,15 +601,11 @@ async fn check(rig: &Rig) -> anyhow::Result<()> {
             rig.path("spoiled").join(format!("{segment}.jws")),
         )?;
     }
-    let other = super::config_secrets::Signer::new("not-pinned")?;
     std::fs::write(
         rig.path("spoiled").join("plan.jws"),
-        other.sign("Plan", 1, b"{}")?,
+        super::config_secrets::jws(&super::config_secrets::plan_payload(20)),
     )?;
     let code = rig.exit_code(&args("rules.json", "spoiled")).await?;
-    ensure!(
-        code == 3,
-        "a document of a key not pinned: exit {code}; want 3"
-    );
+    ensure!(code == 3, "a signed document: exit {code}; want 3");
     Ok(())
 }

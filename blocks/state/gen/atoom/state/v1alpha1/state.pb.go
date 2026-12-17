@@ -88,7 +88,7 @@ type Layer int32
 const (
 	Layer_LAYER_UNSPECIFIED Layer = 0 // not set
 	Layer_BUILT_IN          Layer = 1 // the built-in layer
-	Layer_CONFIG            Layer = 2 // the signed config
+	Layer_CONFIG            Layer = 2 // the config documents
 	Layer_OPERATOR          Layer = 3 // the operator's items
 	Layer_TENANT            Layer = 4 // the tenant's items
 )
@@ -252,7 +252,7 @@ type Class int32
 
 const (
 	Class_CLASS_UNSPECIFIED Class = 0 // not set: refused
-	Class_CLASS_CONFIG      Class = 1 // signed config documents from the source port, read only: one document per kind, named by its segment
+	Class_CLASS_CONFIG      Class = 1 // config documents from the source port, each the plain payload, read only: one document per kind, named by its segment
 	Class_CLASS_SECRET      Class = 2 // values of a secret source, read only: the item <id> of a kind is the source name <segment>--<id> (record 0032)
 	Class_CLASS_DURABLE     Class = 3 // items of the durable store: a binding that declares strict durability
 	Class_CLASS_TEMP        Class = 4 // items of the temp store, each with a lifetime
@@ -414,7 +414,7 @@ func (Treatment) EnumDescriptor() ([]byte, []int) {
 	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{6}
 }
 
-// PayloadForm is the form of the payload of a config kind's signed document.
+// PayloadForm is the form of the payload of a config kind's document.
 type PayloadForm int32
 
 const (
@@ -530,7 +530,7 @@ func (x *Address) GetId() string {
 type Item struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Address *Address               `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`  // where the item lives
-	Version uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 1 at create, plus 1 at each change; set by the store. A config item: its document's seq; a secret: 1
+	Version uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 1 at create, plus 1 at each change; set by the store. A config item: its document's revision; a secret: 1
 	// The kind's Protobuf message; for a sealed kind, the envelope. For a config kind (record 0032): the item's binary Protobuf
 	// encoding when the kind declares a message, its canonical JSON when it does not, the payload as it is for an opaque kind. For a
 	// secret kind: the secret's bytes.
@@ -810,7 +810,7 @@ type ListRequest struct {
 	// linearizable: UNSPECIFIED and FOLLOWER both mean that read (the leader answers without confirming that it still leads).
 	// LINEARIZABLE asks for a read that sees every write acknowledged before it; a store that cannot provide it refuses the call and
 	// never answers a weaker one. A reader that decides on what it lists, such as a revocation check, asks for LINEARIZABLE. A config
-	// kind is served from the signed documents the block holds, and this field does not change it.
+	// kind is served from the config documents the block holds, and this field does not change it.
 	Consistency   Consistency `protobuf:"varint,7,opt,name=consistency,proto3,enum=atoom.state.v1alpha1.Consistency" json:"consistency,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1456,96 +1456,6 @@ func (x *CountResponse) GetReplayed() bool {
 	return false
 }
 
-// GetSignedConfigRequest asks for the signed document of one config kind.
-type GetSignedConfigRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          string                 `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"` // the kind's segment; a config kind the caller may read
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetSignedConfigRequest) Reset() {
-	*x = GetSignedConfigRequest{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[14]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetSignedConfigRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetSignedConfigRequest) ProtoMessage() {}
-
-func (x *GetSignedConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[14]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetSignedConfigRequest.ProtoReflect.Descriptor instead.
-func (*GetSignedConfigRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{14}
-}
-
-func (x *GetSignedConfigRequest) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-// GetSignedConfigResponse is the signed document in force, so that the caller verifies it itself.
-type GetSignedConfigResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Document      []byte                 `protobuf:"bytes,1,opt,name=document,proto3" json:"document,omitempty"` // the JWS bytes exactly as the config source gave them; the block vouches for nothing in them
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetSignedConfigResponse) Reset() {
-	*x = GetSignedConfigResponse{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetSignedConfigResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetSignedConfigResponse) ProtoMessage() {}
-
-func (x *GetSignedConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetSignedConfigResponse.ProtoReflect.Descriptor instead.
-func (*GetSignedConfigResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *GetSignedConfigResponse) GetDocument() []byte {
-	if x != nil {
-		return x.Document
-	}
-	return nil
-}
-
 // DescribeRequest asks for the registry in force.
 type DescribeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1555,7 +1465,7 @@ type DescribeRequest struct {
 
 func (x *DescribeRequest) Reset() {
 	*x = DescribeRequest{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[16]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1567,7 +1477,7 @@ func (x *DescribeRequest) String() string {
 func (*DescribeRequest) ProtoMessage() {}
 
 func (x *DescribeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[16]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1580,7 +1490,7 @@ func (x *DescribeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DescribeRequest.ProtoReflect.Descriptor instead.
 func (*DescribeRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{16}
+	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{14}
 }
 
 // DescribeResponse is the registry in force: every kind of every declaration the host merged, in the order of the declarations and of
@@ -1594,7 +1504,7 @@ type DescribeResponse struct {
 
 func (x *DescribeResponse) Reset() {
 	*x = DescribeResponse{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[17]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1606,7 +1516,7 @@ func (x *DescribeResponse) String() string {
 func (*DescribeResponse) ProtoMessage() {}
 
 func (x *DescribeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[17]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1619,7 +1529,7 @@ func (x *DescribeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DescribeResponse.ProtoReflect.Descriptor instead.
 func (*DescribeResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{17}
+	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *DescribeResponse) GetKinds() []*DescribedKind {
@@ -1640,7 +1550,7 @@ type DescribedKind struct {
 
 func (x *DescribedKind) Reset() {
 	*x = DescribedKind{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[18]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1652,7 +1562,7 @@ func (x *DescribedKind) String() string {
 func (*DescribedKind) ProtoMessage() {}
 
 func (x *DescribedKind) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[18]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1665,7 +1575,7 @@ func (x *DescribedKind) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DescribedKind.ProtoReflect.Descriptor instead.
 func (*DescribedKind) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{18}
+	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *DescribedKind) GetKind() *KindDeclaration {
@@ -1695,7 +1605,7 @@ type Declaration struct {
 
 func (x *Declaration) Reset() {
 	*x = Declaration{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[19]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1707,7 +1617,7 @@ func (x *Declaration) String() string {
 func (*Declaration) ProtoMessage() {}
 
 func (x *Declaration) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[19]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1720,7 +1630,7 @@ func (x *Declaration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Declaration.ProtoReflect.Descriptor instead.
 func (*Declaration) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{19}
+	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Declaration) GetName() string {
@@ -1751,7 +1661,7 @@ type KindDeclaration struct {
 	Indexes    []string               `protobuf:"bytes,8,rep,name=indexes,proto3" json:"indexes,omitempty"`                                          // the names of the declared indexes, each a part of an address; none for a counter kind
 	Watchable  bool                   `protobuf:"varint,9,opt,name=watchable,proto3" json:"watchable,omitempty"`                                     // the kind may be watched: its writes go to the store's change log; never a counter kind
 	SelfScoped bool                   `protobuf:"varint,10,opt,name=self_scoped,json=selfScoped,proto3" json:"self_scoped,omitempty"`                // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
-	Payload    PayloadForm            `protobuf:"varint,11,opt,name=payload,proto3,enum=atoom.state.v1alpha1.PayloadForm" json:"payload,omitempty"`  // a config kind: the form of its signed document's payload
+	Payload    PayloadForm            `protobuf:"varint,11,opt,name=payload,proto3,enum=atoom.state.v1alpha1.PayloadForm" json:"payload,omitempty"`  // a config kind: the form of its document's payload
 	// Retired by record 0032: a config kind declares its Protobuf message (message_descriptors, message), and a declaration that sets
 	// this is refused. Kept so that the contract does not break.
 	//
@@ -1774,7 +1684,7 @@ type KindDeclaration struct {
 
 func (x *KindDeclaration) Reset() {
 	*x = KindDeclaration{}
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[20]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1786,7 +1696,7 @@ func (x *KindDeclaration) String() string {
 func (*KindDeclaration) ProtoMessage() {}
 
 func (x *KindDeclaration) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[20]
+	mi := &file_atoom_state_v1alpha1_state_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1799,7 +1709,7 @@ func (x *KindDeclaration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KindDeclaration.ProtoReflect.Descriptor instead.
 func (*KindDeclaration) Descriptor() ([]byte, []int) {
-	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{20}
+	return file_atoom_state_v1alpha1_state_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *KindDeclaration) GetName() string {
@@ -1993,11 +1903,7 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\rCountResponse\x12\x18\n" +
 	"\acounter\x18\x01 \x01(\x03R\acounter\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x04R\aversion\x12\x1a\n" +
-	"\breplayed\x18\x03 \x01(\bR\breplayed\",\n" +
-	"\x16GetSignedConfigRequest\x12\x12\n" +
-	"\x04kind\x18\x01 \x01(\tR\x04kind\"5\n" +
-	"\x17GetSignedConfigResponse\x12\x1a\n" +
-	"\bdocument\x18\x01 \x01(\fR\bdocument\"\x11\n" +
+	"\breplayed\x18\x03 \x01(\bR\breplayed\"\x11\n" +
 	"\x0fDescribeRequest\"M\n" +
 	"\x10DescribeResponse\x129\n" +
 	"\x05kinds\x18\x01 \x03(\v2#.atoom.state.v1alpha1.DescribedKindR\x05kinds\"k\n" +
@@ -2076,13 +1982,12 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\vPayloadForm\x12\x1c\n" +
 	"\x18PAYLOAD_FORM_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PAYLOAD_FORM_ITEMS\x10\x01\x12\x17\n" +
-	"\x13PAYLOAD_FORM_OPAQUE\x10\x022\xec\x04\n" +
+	"\x13PAYLOAD_FORM_OPAQUE\x10\x022\xfc\x03\n" +
 	"\fStateService\x12J\n" +
 	"\x03Get\x12 .atoom.state.v1alpha1.GetRequest\x1a!.atoom.state.v1alpha1.GetResponse\x12M\n" +
 	"\x04List\x12!.atoom.state.v1alpha1.ListRequest\x1a\".atoom.state.v1alpha1.ListResponse\x12P\n" +
 	"\x05Write\x12\".atoom.state.v1alpha1.WriteRequest\x1a#.atoom.state.v1alpha1.WriteResponse\x12R\n" +
-	"\x05Watch\x12\".atoom.state.v1alpha1.WatchRequest\x1a#.atoom.state.v1alpha1.WatchResponse0\x01\x12n\n" +
-	"\x0fGetSignedConfig\x12,.atoom.state.v1alpha1.GetSignedConfigRequest\x1a-.atoom.state.v1alpha1.GetSignedConfigResponse\x12Y\n" +
+	"\x05Watch\x12\".atoom.state.v1alpha1.WatchRequest\x1a#.atoom.state.v1alpha1.WatchResponse0\x01\x12Y\n" +
 	"\bDescribe\x12%.atoom.state.v1alpha1.DescribeRequest\x1a&.atoom.state.v1alpha1.DescribeResponse\x12P\n" +
 	"\x05Count\x12\".atoom.state.v1alpha1.CountRequest\x1a#.atoom.state.v1alpha1.CountResponseB\xe6\x01\n" +
 	"\x18com.atoom.state.v1alpha1B\n" +
@@ -2101,45 +2006,43 @@ func file_atoom_state_v1alpha1_state_proto_rawDescGZIP() []byte {
 }
 
 var file_atoom_state_v1alpha1_state_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
-var file_atoom_state_v1alpha1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_atoom_state_v1alpha1_state_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_atoom_state_v1alpha1_state_proto_goTypes = []any{
-	(Consistency)(0),                // 0: atoom.state.v1alpha1.Consistency
-	(Layer)(0),                      // 1: atoom.state.v1alpha1.Layer
-	(Verb)(0),                       // 2: atoom.state.v1alpha1.Verb
-	(ChangeType)(0),                 // 3: atoom.state.v1alpha1.ChangeType
-	(Class)(0),                      // 4: atoom.state.v1alpha1.Class
-	(Scope)(0),                      // 5: atoom.state.v1alpha1.Scope
-	(Treatment)(0),                  // 6: atoom.state.v1alpha1.Treatment
-	(PayloadForm)(0),                // 7: atoom.state.v1alpha1.PayloadForm
-	(*Address)(nil),                 // 8: atoom.state.v1alpha1.Address
-	(*Item)(nil),                    // 9: atoom.state.v1alpha1.Item
-	(*Provenance)(nil),              // 10: atoom.state.v1alpha1.Provenance
-	(*GetRequest)(nil),              // 11: atoom.state.v1alpha1.GetRequest
-	(*GetResponse)(nil),             // 12: atoom.state.v1alpha1.GetResponse
-	(*ListRequest)(nil),             // 13: atoom.state.v1alpha1.ListRequest
-	(*ListResponse)(nil),            // 14: atoom.state.v1alpha1.ListResponse
-	(*WriteRequest)(nil),            // 15: atoom.state.v1alpha1.WriteRequest
-	(*Operation)(nil),               // 16: atoom.state.v1alpha1.Operation
-	(*WriteResponse)(nil),           // 17: atoom.state.v1alpha1.WriteResponse
-	(*WatchRequest)(nil),            // 18: atoom.state.v1alpha1.WatchRequest
-	(*WatchResponse)(nil),           // 19: atoom.state.v1alpha1.WatchResponse
-	(*CountRequest)(nil),            // 20: atoom.state.v1alpha1.CountRequest
-	(*CountResponse)(nil),           // 21: atoom.state.v1alpha1.CountResponse
-	(*GetSignedConfigRequest)(nil),  // 22: atoom.state.v1alpha1.GetSignedConfigRequest
-	(*GetSignedConfigResponse)(nil), // 23: atoom.state.v1alpha1.GetSignedConfigResponse
-	(*DescribeRequest)(nil),         // 24: atoom.state.v1alpha1.DescribeRequest
-	(*DescribeResponse)(nil),        // 25: atoom.state.v1alpha1.DescribeResponse
-	(*DescribedKind)(nil),           // 26: atoom.state.v1alpha1.DescribedKind
-	(*Declaration)(nil),             // 27: atoom.state.v1alpha1.Declaration
-	(*KindDeclaration)(nil),         // 28: atoom.state.v1alpha1.KindDeclaration
-	(*timestamppb.Timestamp)(nil),   // 29: google.protobuf.Timestamp
-	(*v1alpha1.IndexEntry)(nil),     // 30: atoom.common.v1alpha1.IndexEntry
-	(*durationpb.Duration)(nil),     // 31: google.protobuf.Duration
+	(Consistency)(0),              // 0: atoom.state.v1alpha1.Consistency
+	(Layer)(0),                    // 1: atoom.state.v1alpha1.Layer
+	(Verb)(0),                     // 2: atoom.state.v1alpha1.Verb
+	(ChangeType)(0),               // 3: atoom.state.v1alpha1.ChangeType
+	(Class)(0),                    // 4: atoom.state.v1alpha1.Class
+	(Scope)(0),                    // 5: atoom.state.v1alpha1.Scope
+	(Treatment)(0),                // 6: atoom.state.v1alpha1.Treatment
+	(PayloadForm)(0),              // 7: atoom.state.v1alpha1.PayloadForm
+	(*Address)(nil),               // 8: atoom.state.v1alpha1.Address
+	(*Item)(nil),                  // 9: atoom.state.v1alpha1.Item
+	(*Provenance)(nil),            // 10: atoom.state.v1alpha1.Provenance
+	(*GetRequest)(nil),            // 11: atoom.state.v1alpha1.GetRequest
+	(*GetResponse)(nil),           // 12: atoom.state.v1alpha1.GetResponse
+	(*ListRequest)(nil),           // 13: atoom.state.v1alpha1.ListRequest
+	(*ListResponse)(nil),          // 14: atoom.state.v1alpha1.ListResponse
+	(*WriteRequest)(nil),          // 15: atoom.state.v1alpha1.WriteRequest
+	(*Operation)(nil),             // 16: atoom.state.v1alpha1.Operation
+	(*WriteResponse)(nil),         // 17: atoom.state.v1alpha1.WriteResponse
+	(*WatchRequest)(nil),          // 18: atoom.state.v1alpha1.WatchRequest
+	(*WatchResponse)(nil),         // 19: atoom.state.v1alpha1.WatchResponse
+	(*CountRequest)(nil),          // 20: atoom.state.v1alpha1.CountRequest
+	(*CountResponse)(nil),         // 21: atoom.state.v1alpha1.CountResponse
+	(*DescribeRequest)(nil),       // 22: atoom.state.v1alpha1.DescribeRequest
+	(*DescribeResponse)(nil),      // 23: atoom.state.v1alpha1.DescribeResponse
+	(*DescribedKind)(nil),         // 24: atoom.state.v1alpha1.DescribedKind
+	(*Declaration)(nil),           // 25: atoom.state.v1alpha1.Declaration
+	(*KindDeclaration)(nil),       // 26: atoom.state.v1alpha1.KindDeclaration
+	(*timestamppb.Timestamp)(nil), // 27: google.protobuf.Timestamp
+	(*v1alpha1.IndexEntry)(nil),   // 28: atoom.common.v1alpha1.IndexEntry
+	(*durationpb.Duration)(nil),   // 29: google.protobuf.Duration
 }
 var file_atoom_state_v1alpha1_state_proto_depIdxs = []int32{
 	8,  // 0: atoom.state.v1alpha1.Item.address:type_name -> atoom.state.v1alpha1.Address
-	29, // 1: atoom.state.v1alpha1.Item.expires_at:type_name -> google.protobuf.Timestamp
-	30, // 2: atoom.state.v1alpha1.Item.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
+	27, // 1: atoom.state.v1alpha1.Item.expires_at:type_name -> google.protobuf.Timestamp
+	28, // 2: atoom.state.v1alpha1.Item.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
 	1,  // 3: atoom.state.v1alpha1.Provenance.layer:type_name -> atoom.state.v1alpha1.Layer
 	8,  // 4: atoom.state.v1alpha1.GetRequest.address:type_name -> atoom.state.v1alpha1.Address
 	0,  // 5: atoom.state.v1alpha1.GetRequest.consistency:type_name -> atoom.state.v1alpha1.Consistency
@@ -2150,39 +2053,37 @@ var file_atoom_state_v1alpha1_state_proto_depIdxs = []int32{
 	16, // 10: atoom.state.v1alpha1.WriteRequest.operations:type_name -> atoom.state.v1alpha1.Operation
 	2,  // 11: atoom.state.v1alpha1.Operation.verb:type_name -> atoom.state.v1alpha1.Verb
 	8,  // 12: atoom.state.v1alpha1.Operation.address:type_name -> atoom.state.v1alpha1.Address
-	31, // 13: atoom.state.v1alpha1.Operation.ttl:type_name -> google.protobuf.Duration
-	30, // 14: atoom.state.v1alpha1.Operation.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
+	29, // 13: atoom.state.v1alpha1.Operation.ttl:type_name -> google.protobuf.Duration
+	28, // 14: atoom.state.v1alpha1.Operation.indexes:type_name -> atoom.common.v1alpha1.IndexEntry
 	9,  // 15: atoom.state.v1alpha1.WriteResponse.items:type_name -> atoom.state.v1alpha1.Item
 	3,  // 16: atoom.state.v1alpha1.WatchResponse.type:type_name -> atoom.state.v1alpha1.ChangeType
 	9,  // 17: atoom.state.v1alpha1.WatchResponse.item:type_name -> atoom.state.v1alpha1.Item
 	8,  // 18: atoom.state.v1alpha1.CountRequest.address:type_name -> atoom.state.v1alpha1.Address
-	31, // 19: atoom.state.v1alpha1.CountRequest.ttl:type_name -> google.protobuf.Duration
-	26, // 20: atoom.state.v1alpha1.DescribeResponse.kinds:type_name -> atoom.state.v1alpha1.DescribedKind
-	28, // 21: atoom.state.v1alpha1.DescribedKind.kind:type_name -> atoom.state.v1alpha1.KindDeclaration
-	28, // 22: atoom.state.v1alpha1.Declaration.kinds:type_name -> atoom.state.v1alpha1.KindDeclaration
+	29, // 19: atoom.state.v1alpha1.CountRequest.ttl:type_name -> google.protobuf.Duration
+	24, // 20: atoom.state.v1alpha1.DescribeResponse.kinds:type_name -> atoom.state.v1alpha1.DescribedKind
+	26, // 21: atoom.state.v1alpha1.DescribedKind.kind:type_name -> atoom.state.v1alpha1.KindDeclaration
+	26, // 22: atoom.state.v1alpha1.Declaration.kinds:type_name -> atoom.state.v1alpha1.KindDeclaration
 	4,  // 23: atoom.state.v1alpha1.KindDeclaration.class:type_name -> atoom.state.v1alpha1.Class
 	5,  // 24: atoom.state.v1alpha1.KindDeclaration.scope:type_name -> atoom.state.v1alpha1.Scope
 	6,  // 25: atoom.state.v1alpha1.KindDeclaration.treatment:type_name -> atoom.state.v1alpha1.Treatment
-	31, // 26: atoom.state.v1alpha1.KindDeclaration.ttl_default:type_name -> google.protobuf.Duration
-	31, // 27: atoom.state.v1alpha1.KindDeclaration.ttl_max:type_name -> google.protobuf.Duration
+	29, // 26: atoom.state.v1alpha1.KindDeclaration.ttl_default:type_name -> google.protobuf.Duration
+	29, // 27: atoom.state.v1alpha1.KindDeclaration.ttl_max:type_name -> google.protobuf.Duration
 	7,  // 28: atoom.state.v1alpha1.KindDeclaration.payload:type_name -> atoom.state.v1alpha1.PayloadForm
-	31, // 29: atoom.state.v1alpha1.KindDeclaration.lease_hold:type_name -> google.protobuf.Duration
+	29, // 29: atoom.state.v1alpha1.KindDeclaration.lease_hold:type_name -> google.protobuf.Duration
 	11, // 30: atoom.state.v1alpha1.StateService.Get:input_type -> atoom.state.v1alpha1.GetRequest
 	13, // 31: atoom.state.v1alpha1.StateService.List:input_type -> atoom.state.v1alpha1.ListRequest
 	15, // 32: atoom.state.v1alpha1.StateService.Write:input_type -> atoom.state.v1alpha1.WriteRequest
 	18, // 33: atoom.state.v1alpha1.StateService.Watch:input_type -> atoom.state.v1alpha1.WatchRequest
-	22, // 34: atoom.state.v1alpha1.StateService.GetSignedConfig:input_type -> atoom.state.v1alpha1.GetSignedConfigRequest
-	24, // 35: atoom.state.v1alpha1.StateService.Describe:input_type -> atoom.state.v1alpha1.DescribeRequest
-	20, // 36: atoom.state.v1alpha1.StateService.Count:input_type -> atoom.state.v1alpha1.CountRequest
-	12, // 37: atoom.state.v1alpha1.StateService.Get:output_type -> atoom.state.v1alpha1.GetResponse
-	14, // 38: atoom.state.v1alpha1.StateService.List:output_type -> atoom.state.v1alpha1.ListResponse
-	17, // 39: atoom.state.v1alpha1.StateService.Write:output_type -> atoom.state.v1alpha1.WriteResponse
-	19, // 40: atoom.state.v1alpha1.StateService.Watch:output_type -> atoom.state.v1alpha1.WatchResponse
-	23, // 41: atoom.state.v1alpha1.StateService.GetSignedConfig:output_type -> atoom.state.v1alpha1.GetSignedConfigResponse
-	25, // 42: atoom.state.v1alpha1.StateService.Describe:output_type -> atoom.state.v1alpha1.DescribeResponse
-	21, // 43: atoom.state.v1alpha1.StateService.Count:output_type -> atoom.state.v1alpha1.CountResponse
-	37, // [37:44] is the sub-list for method output_type
-	30, // [30:37] is the sub-list for method input_type
+	22, // 34: atoom.state.v1alpha1.StateService.Describe:input_type -> atoom.state.v1alpha1.DescribeRequest
+	20, // 35: atoom.state.v1alpha1.StateService.Count:input_type -> atoom.state.v1alpha1.CountRequest
+	12, // 36: atoom.state.v1alpha1.StateService.Get:output_type -> atoom.state.v1alpha1.GetResponse
+	14, // 37: atoom.state.v1alpha1.StateService.List:output_type -> atoom.state.v1alpha1.ListResponse
+	17, // 38: atoom.state.v1alpha1.StateService.Write:output_type -> atoom.state.v1alpha1.WriteResponse
+	19, // 39: atoom.state.v1alpha1.StateService.Watch:output_type -> atoom.state.v1alpha1.WatchResponse
+	23, // 40: atoom.state.v1alpha1.StateService.Describe:output_type -> atoom.state.v1alpha1.DescribeResponse
+	21, // 41: atoom.state.v1alpha1.StateService.Count:output_type -> atoom.state.v1alpha1.CountResponse
+	36, // [36:42] is the sub-list for method output_type
+	30, // [30:36] is the sub-list for method input_type
 	30, // [30:30] is the sub-list for extension type_name
 	30, // [30:30] is the sub-list for extension extendee
 	0,  // [0:30] is the sub-list for field type_name
@@ -2199,7 +2100,7 @@ func file_atoom_state_v1alpha1_state_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_state_v1alpha1_state_proto_rawDesc), len(file_atoom_state_v1alpha1_state_proto_rawDesc)),
 			NumEnums:      8,
-			NumMessages:   21,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

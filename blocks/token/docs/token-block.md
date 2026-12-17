@@ -337,4 +337,4 @@ The block's own tests cover what the kit cannot:
 - **The claims rules**: issuers, audiences, lifetimes, a closed set of claims, `jti`. They belong to each host.
 - **Reuse of a signed token** (session's identity header for half its life): the host's, because its safety rests on the host's own reads.
 - **Publishing over HTTP**: the host's path, `Cache-Control` and edge.
-- **The JSON serialisations of JWS** (general and flattened), and unprotected headers. sluis's signed config is read by [`policy`](../../../policy/README.md), not by this block.
+- **The JSON serialisations of JWS** (general and flattened), and unprotected headers. No configuration is signed ([record 0052](../../../docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)), so no loader reads one either.

@@ -1,43 +1,38 @@
 package policy
 
-import "github.com/truvity/atoom/signed"
+import (
+	"crypto/sha512"
+	"errors"
 
-// The signed document is verified by the module signed (record 0032), which links no Cedar so that a reader of signed config without
-// it verifies the same way. The names below stay so that a caller of this package does not change.
-
-// MaxDocument is the largest signed document a loader reads: 3 MiB (record 0019).
-const MaxDocument = signed.MaxDocument
-
-type (
-	// Publisher is a key the host pins: signed.Publisher.
-	Publisher = signed.Publisher
-	// Refused is a document refused at a step of the signature layer: signed.Refused.
-	Refused = signed.Refused
-	// Verified is a document whose signatures verified: signed.Verified.
-	Verified = signed.Verified
-	// Sequence is what the sequence number says about a verified document: signed.Sequence.
-	Sequence = signed.Sequence
+	"github.com/truvity/atoom/strictjson"
 )
 
-// The verdicts of step 5: signed.Newer, signed.Same, signed.Conflict and signed.Older.
-const (
-	Newer    = signed.Newer
-	Same     = signed.Same
-	Conflict = signed.Conflict
-	Older    = signed.Older
-)
+// The document is the plain bundle payload its source serves (record 0052): there is no signature, no publisher and no seq. Trust in it
+// is who may write the source and which workload may read it.
 
-// PublisherFromSPKI is a Publisher from the DER of a SubjectPublicKeyInfo of a P-384 key: signed.PublisherFromSPKI.
-func PublisherFromSPKI(kid string, spkiDER []byte, coSigns ...string) (Publisher, error) {
-	return signed.PublisherFromSPKI(kid, spkiDER, coSigns...)
-}
+// MaxDocument is the largest document a loader reads: 3 MiB (record 0019).
+const MaxDocument = 3 << 20
 
-// VerifyDocument takes steps 1 to 4 of record 0019: signed.VerifyDocument. The payload is ParseBundle's.
-func VerifyDocument(doc []byte, kind string, publishers []Publisher) (*Verified, error) {
-	return signed.VerifyDocument(doc, kind, publishers)
-}
+// ErrNotPlain is the refusal of a signed document: it has the members of a JWS, and the document is the bundle payload itself. A source
+// that still serves a JWS is found at the first read (record 0052).
+var ErrNotPlain = errors.New("policy: not a plain document: it is a signed document (a JWS), and the loader reads the bundle payload itself")
 
-// Compare is step 5: signed.Compare.
-func Compare(inForce bool, seq uint64, digest [48]byte, v *Verified) Sequence {
-	return signed.Compare(inForce, seq, digest, v)
+// ErrTooLarge is the refusal of a document larger than MaxDocument.
+var ErrTooLarge = errors.New("policy: the document is larger than the bound")
+
+// readDocument checks the bound and refuses a JWS, and gives the digest of the bytes: the SHA-384 that sha384sum gives, which every
+// decision and reload carries. The bytes are ParseBundle's.
+func readDocument(doc []byte) ([48]byte, error) {
+	if len(doc) > MaxDocument {
+		return [48]byte{}, ErrTooLarge
+	}
+	// A JWS in the general serialisation has a payload string and a signatures list; a bundle has neither member.
+	if top, ok := strictjson.ParseObject(doc); ok {
+		_, isPayload := top.Str("payload")
+		_, isSignatures := top.Arr("signatures")
+		if isPayload && isSignatures {
+			return [48]byte{}, ErrNotPlain
+		}
+	}
+	return sha512.Sum384(doc), nil
 }

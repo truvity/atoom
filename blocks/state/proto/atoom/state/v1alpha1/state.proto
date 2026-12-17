@@ -17,7 +17,6 @@ service StateService {
   rpc List(ListRequest) returns (ListResponse);             // a tenant's items of a kind, or by a declared index
   rpc Write(WriteRequest) returns (WriteResponse);          // create, update, delete or apply, all or none (at most 64)
   rpc Watch(WatchRequest) returns (stream WatchResponse);   // the changes of a kind from a resume point
-  rpc GetSignedConfig(GetSignedConfigRequest) returns (GetSignedConfigResponse);  // the signed bytes of a config kind
   rpc Describe(DescribeRequest) returns (DescribeResponse); // the registry in force: its kinds and who declared each
   rpc Count(CountRequest) returns (CountResponse);          // adds to a counter of a counter kind, up to a ceiling, in one conditional write
 }
@@ -33,7 +32,7 @@ message Address {
 // Item is a stored item as the block returns it.
 message Item {
   Address address = 1;                                     // where the item lives
-  uint64 version = 2;                                      // 1 at create, plus 1 at each change; set by the store. A config item: its document's seq; a secret: 1
+  uint64 version = 2;                                      // 1 at create, plus 1 at each change; set by the store. A config item: its document's revision; a secret: 1
   // The kind's Protobuf message; for a sealed kind, the envelope. For a config kind (record 0032): the item's binary Protobuf
   // encoding when the kind declares a message, its canonical JSON when it does not, the payload as it is for an opaque kind. For a
   // secret kind: the secret's bytes.
@@ -56,7 +55,7 @@ enum Consistency {
 enum Layer {
   LAYER_UNSPECIFIED = 0;  // not set
   BUILT_IN = 1;           // the built-in layer
-  CONFIG = 2;             // the signed config
+  CONFIG = 2;             // the config documents
   OPERATOR = 3;           // the operator's items
   TENANT = 4;             // the tenant's items
 }
@@ -111,7 +110,7 @@ message ListRequest {
   // linearizable: UNSPECIFIED and FOLLOWER both mean that read (the leader answers without confirming that it still leads).
   // LINEARIZABLE asks for a read that sees every write acknowledged before it; a store that cannot provide it refuses the call and
   // never answers a weaker one. A reader that decides on what it lists, such as a revocation check, asks for LINEARIZABLE. A config
-  // kind is served from the signed documents the block holds, and this field does not change it.
+  // kind is served from the config documents the block holds, and this field does not change it.
   Consistency consistency = 7;
 }
 
@@ -195,16 +194,6 @@ message CountResponse {
   bool replayed = 3;
 }
 
-// GetSignedConfigRequest asks for the signed document of one config kind.
-message GetSignedConfigRequest {
-  string kind = 1;  // the kind's segment; a config kind the caller may read
-}
-
-// GetSignedConfigResponse is the signed document in force, so that the caller verifies it itself.
-message GetSignedConfigResponse {
-  bytes document = 1;  // the JWS bytes exactly as the config source gave them; the block vouches for nothing in them
-}
-
 // DescribeRequest asks for the registry in force.
 message DescribeRequest {}
 
@@ -241,7 +230,7 @@ message KindDeclaration {
   repeated string indexes = 8;                    // the names of the declared indexes, each a part of an address; none for a counter kind
   bool watchable = 9;                             // the kind may be watched: its writes go to the store's change log; never a counter kind
   bool self_scoped = 10;                          // the ids of the kind start with the name of an owner (the rules hook checks whose); a List or a Watch sees the caller's own ids only
-  PayloadForm payload = 11;                       // a config kind: the form of its signed document's payload
+  PayloadForm payload = 11;                       // a config kind: the form of its document's payload
   // Retired by record 0032: a config kind declares its Protobuf message (message_descriptors, message), and a declaration that sets
   // this is refused. Kept so that the contract does not break.
   string schema = 12 [deprecated = true];
@@ -261,7 +250,7 @@ message KindDeclaration {
 // Class is the storage class of a kind: which binding of the instance holds it.
 enum Class {
   CLASS_UNSPECIFIED = 0;  // not set: refused
-  CLASS_CONFIG = 1;       // signed config documents from the source port, read only: one document per kind, named by its segment
+  CLASS_CONFIG = 1;       // config documents from the source port, each the plain payload, read only: one document per kind, named by its segment
   CLASS_SECRET = 2;       // values of a secret source, read only: the item <id> of a kind is the source name <segment>--<id> (record 0032)
   CLASS_DURABLE = 3;      // items of the durable store: a binding that declares strict durability
   CLASS_TEMP = 4;         // items of the temp store, each with a lifetime
@@ -286,7 +275,7 @@ enum Treatment {
   TREATMENT_SEALED = 3;       // the value is an envelope of the seal block, which the block checks for its form and never opens
 }
 
-// PayloadForm is the form of the payload of a config kind's signed document.
+// PayloadForm is the form of the payload of a config kind's document.
 enum PayloadForm {
   PAYLOAD_FORM_UNSPECIFIED = 0;  // not set: refused for a config kind, the only value for any other
   PAYLOAD_FORM_ITEMS = 1;        // a mapping from id to item

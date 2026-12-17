@@ -1,0 +1,22 @@
+[package]
+name = "atoom-strictjson"
+description = "The strict JSON reader of a configuration document (records 0019, 0032 and 0052): one JSON object, a duplicate member refused at any depth and a nesting deeper than 64 refused, which serde_json alone accepts. The policy loader and the state block read their payloads with it. The Go twin is the module github.com/truvity/atoom/strictjson, and both run the vectors in testdata/."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "atoom_strictjson"
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+base64 = "0.22"

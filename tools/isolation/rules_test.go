@@ -35,16 +35,18 @@ func TestAllowedDependencies(t *testing.T) {
 		goLib("policy", []string{"source", "socket", "common"}, []string{"github.com/cedar-policy/cedar-go"}),
 		{Dir: "source", Lang: "rust", Name: "atoom-source", External: []string{"connectrpc"}},
 		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"source", "socket"}, External: []string{"cedar-policy", "tokio"}},
-		// The signed document is shared (record 0032): the library around an engine and a block both require it.
-		{Dir: "signed", Lang: "rust", Name: "atoom-signed", External: []string{"aws-lc-rs", "base64", "serde_json"}},
-		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"signed", "source", "socket"}, External: []string{"cedar-policy"}},
-		{Dir: "blocks/state", Lang: "rust", Name: "atoom-blocks-state", Atoom: []string{"common", "signed", "socket", "source", "store"}, External: []string{"prost-reflect"}},
+		// The strict JSON reader is shared (record 0052): the library around an engine and a block both require it.
+		{Dir: "strictjson", Lang: "rust", Name: "atoom-strictjson", External: []string{"serde", "serde_json"}},
+		goLib("strictjson", nil, nil),
+		goLib("policy", []string{"strictjson", "source", "socket"}, []string{"github.com/cedar-policy/cedar-go"}),
+		{Dir: "policy", Lang: "rust", Name: "atoom-policy", Atoom: []string{"strictjson", "source", "socket"}, External: []string{"cedar-policy"}},
+		{Dir: "blocks/state", Lang: "rust", Name: "atoom-blocks-state", Atoom: []string{"common", "strictjson", "socket", "source", "store"}, External: []string{"prost-reflect"}},
 		// The registry reads the Capabilities of the ports (record 0037); each driver requires it for its Entry.
 		goLib("driver", []string{"common", "key", "source", "store", "socket"}, []string{"connectrpc.com/connect", "google.golang.org/protobuf"}),
 		goLib("key/awskms", []string{"key", "driver", "common"}, []string{"github.com/some/sdk"}),
 		goLib("store/dynamodb", []string{"store", "driver", "socket"}, []string{"github.com/some/sdk"}),
 	}
-	s["signed"] = true
+	s["strictjson"] = true
 	if got := checkAll(libs, s); len(got) != 0 {
 		t.Fatalf("a valid tree has problems:\n%s", strings.Join(got, "\n"))
 	}
@@ -174,7 +176,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires policy: a library around an engine is linked by a consumer",
 		},
 		{
-			name: "the state block requires policy, not the signed document",
+			name: "the state block requires policy, not the strict JSON reader",
 			libs: []lib{
 				goLib("policy", nil, nil),
 				goLib("blocks/state", []string{"policy"}, nil),
