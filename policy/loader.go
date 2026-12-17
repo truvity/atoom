@@ -36,9 +36,11 @@ type Options struct {
 	// Name is the name the bundle is read by; DefaultName when empty.
 	Name string
 	// Kind is the kind the protected header must name; DefaultKind when empty. A host whose bundles a second party co-signs names the
-	// kind that party's key co-signs.
+	// kind that party's key co-signs. A TrustSource loader reads no header and ignores it.
 	Kind string
-	// Publishers are the pinned keys. At least one has no CoSigns. Required.
+	// Trust is how the host trusts the document: TrustSigned (the zero value) or TrustSource. A host chooses; see Trust.
+	Trust Trust
+	// Publishers are the pinned keys. At least one has no CoSigns. Required with TrustSigned; refused with TrustSource.
 	Publishers []Publisher
 	// MinInterval is the least time between two reads by Run; DefaultMinInterval when zero.
 	MinInterval time.Duration
@@ -109,8 +111,17 @@ func New(ctx context.Context, opts Options) (*Loader, error) {
 	if opts.Source == nil {
 		return nil, errors.New("policy: Options.Source is required")
 	}
-	if len(opts.Publishers) == 0 {
-		return nil, errors.New("policy: Options.Publishers is required")
+	switch opts.Trust {
+	case TrustSigned:
+		if len(opts.Publishers) == 0 {
+			return nil, errors.New("policy: Options.Publishers is required")
+		}
+	case TrustSource:
+		if len(opts.Publishers) != 0 {
+			return nil, errors.New("policy: Options.Trust is TrustSource: Options.Publishers must be empty, a document is signed or trusted by its source, not both")
+		}
+	default:
+		return nil, errors.New("policy: Options.Trust is neither TrustSigned nor TrustSource")
 	}
 	if opts.Name == "" {
 		opts.Name = DefaultName
@@ -171,6 +182,9 @@ func (l *Loader) pass(ctx context.Context) Outcome {
 	if m.GetUnchanged() {
 		return Outcome{Result: Unavailable, Err: errors.New("policy: the source answered unchanged with nothing in force")}
 	}
+	if l.opts.Trust == TrustSource {
+		return l.passSource(m, cur)
+	}
 	v, err := VerifyDocument(m.GetData(), l.opts.Kind, l.opts.Publishers)
 	if err != nil {
 		return Outcome{Result: Rejected, Err: err}
@@ -189,12 +203,31 @@ func (l *Loader) pass(ctx context.Context) Outcome {
 		return Outcome{Result: Rejected, Err: ErrConflict}
 	case Newer:
 	}
+	return l.apply(m.GetVersion(), v)
+}
+
+// passSource is the pass of a TrustSource loader: the bytes are the payload, there is no seq to hold, so a document with the digest in
+// force is the same and any other valid document replaces the set, an older one included (record 0051).
+func (l *Loader) passSource(m *sourcev1alpha1.ReadResponse, cur *Set) Outcome {
+	v, err := PlainDocument(m.GetData())
+	if err != nil {
+		return Outcome{Result: Rejected, Err: err}
+	}
+	if cur != nil && v.Digest == l.digest {
+		l.version = m.GetVersion()
+		return Outcome{Result: Unchanged}
+	}
+	return l.apply(m.GetVersion(), v)
+}
+
+// apply compiles v and swaps it in, or keeps the set in force.
+func (l *Loader) apply(version string, v *Verified) Outcome {
 	set, err := CompileVerified(v)
 	if err != nil {
 		return Outcome{Result: Rejected, Err: err}
 	}
 	l.current.Store(set)
-	l.version, l.digest = m.GetVersion(), v.Digest
+	l.version, l.digest = version, v.Digest
 	return Outcome{Result: Applied}
 }
 

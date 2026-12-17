@@ -59,6 +59,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0048](0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md) | A root layer: `Encrypt` and `Decrypt` with an encryption context (domain, installation, scope, purpose, generation), one root key per installation; a data key is one blob under the root, and card-direct stays for tier-0 hosts; a root never leaves its store (accepted; partly supersedes 0040) | 2026-12-16 |
 | [0049](0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md) | Keys that never leave a store: anchor purposes sign only with non-extractable keys, by rule; where each root runs; hardening of every process that holds opened keys; a minter that cannot `Decrypt` and a server that cannot `Encrypt`; alerts on the root (accepted) | 2026-12-16 |
 | [0050](0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md) | Working keys are wrapped under the root; the token block's ring gets a "wrapped pair" source and mints a generation daily; the kid is the RFC 7638 thumbprint (accepted; amends 0020 and 0024) | 2026-12-16 |
+| [0051](0051-configuration-trusted-by-its-delivery-path.md) | Configuration trusted by its delivery path: a host may load a plain document with no publishers and no signature (`TrustSource`), or keep the signed mode; hosts choose, and the signed mode stays (accepted; amends 0019 and 0032) | 2026-12-17 |
 
 0039 is not used.
 

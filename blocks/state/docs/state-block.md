@@ -46,6 +46,16 @@ The host binds the config class to a source driver and the keys it pins (`Option
 - **A secret** is read by the name derived from its kind and id, `<segment>--<id>` (an id of one kebab-case part, the whole at most 63 characters), on first use, and held in memory for the life of the instance; `Get` answers its bytes at version 1. An id that cannot name a secret is `invalid_argument`/`address` at `address.id`, an absent secret `not_found`/`absent`, a source that does not answer `unavailable`/`engine`. A `List` or `Watch` of a secret kind is `invalid_argument`/`address` at `kind`.
 - **The offline check**, `config::check_dir(scope, declarations, publishers, dir, check)`, runs the same steps over a directory laid out as the file driver reads it (`<segment>.jws`), and answers what a start would load.
 
+### A source the host trusts
+
+A host chooses how its documents are trusted ([record 0051](../../../docs/decisions/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. `ConfigBinding::new(source, publishers)` is the signed mode above (`Trust::Signed`). `ConfigBinding::trusted_source(source)` is `Trust::Source`: the configuration is trusted by its delivery path, that is by who may write the source and by the workload identity of the reader.
+
+- **Each document is the plain payload** (the items object, or the opaque text), read under the same strict profile and with the same typing and validation of its items. There is no JWS, no publisher, no `seq` floor: any valid document that differs from the one in force replaces it, an earlier one included, and the same bytes are `Unchanged`. The SHA-384 that `Loaded` reports is that of the bytes.
+- **The `seq` of such a document** (an item's version, the token of a page, the `seq` of `Loaded`) is a revision this process counts: 1 at the start, plus 1 for each document of the kind that differs. It is not in the document.
+- **Refusals.** The mode with publishers (`ConfigBinding::new(..).trust(Trust::Source)`) refuses the start: "config: trusted source: the host pins publishers, and a document is signed or trusted by its source, not both". A signed document is refused for its kind: "config kind \"Plan\": trusted source: not a plain document: it is a signed document (a JWS), and the source mode reads the payload itself". A reload that fails keeps the snapshot in force, and a start with no valid document is refused, as in the signed mode.
+- **`GetSignedConfig`** of such a kind is `failed_precondition`/`unsigned` at `kind`: there is no signature to give back.
+- **The offline check** is `config::check_dir_with_trust(scope, declarations, trust, publishers, dir, check)`; `check_dir` stays the signed one.
+
 ## Counters
 
 A counter kind ([record 0041](../../../docs/decisions/0041-the-counters-of-the-state-block.md)) keeps one number per item, for a check that counts on every request, such as a limit: the sum and the comparison with the ceiling are one conditional write of the store's `Add` ([store port, Counters](../../../store/docs/store-port.md#counters)), never a read and a compare-and-set. The counter's key and its period (in the id) are the host's.

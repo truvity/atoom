@@ -32,7 +32,7 @@ use super::{Case, run_case};
 use crate::atoom::state::v1alpha1::{
     ChangeType, GetRequest, GetSignedConfigRequest, ListRequest, WatchRequest,
 };
-use crate::config::{ConfigBinding, Reloaded, check_dir};
+use crate::config::{ConfigBinding, Reloaded, Trust, check_dir, check_dir_with_trust};
 use crate::hooks::{ConfigSet, Event, Snapshot};
 use crate::{Binding, Options, StartError, start};
 
@@ -213,13 +213,25 @@ const RATE_PAYLOAD: &[u8] =
 pub(super) struct KitConfig {
     pub(super) source: KitSource,
     pub(super) signer: Signer,
+    /// The documents are plain payloads for a host that trusts its source (record 0051), not signed.
+    plain: bool,
 }
 
 impl KitConfig {
     pub(super) fn new() -> anyhow::Result<Self> {
+        Self::made(false)
+    }
+
+    /// The same documents as plain payloads, for a host that trusts its source: `put` keeps the payload and drops the kind and the seq.
+    pub(super) fn plain() -> anyhow::Result<Self> {
+        Self::made(true)
+    }
+
+    fn made(plain: bool) -> anyhow::Result<Self> {
         let c = Self {
             source: KitSource::default(),
             signer: Signer::new("kit-publisher")?,
+            plain,
         };
         c.put("plan", "Plan", 1, &plan_payload(20))?;
         c.put("rate", "Rate", 1, RATE_PAYLOAD)?;
@@ -235,12 +247,19 @@ impl KitConfig {
         seq: u64,
         payload: &[u8],
     ) -> anyhow::Result<()> {
-        self.source
-            .set(segment, self.signer.sign(kind, seq, payload)?);
+        if self.plain {
+            self.source.set(segment, payload.to_vec());
+        } else {
+            self.source
+                .set(segment, self.signer.sign(kind, seq, payload)?);
+        }
         Ok(())
     }
 
     pub(super) fn binding(&self) -> anyhow::Result<ConfigBinding> {
+        if self.plain {
+            return Ok(ConfigBinding::trusted_source(self.source.client()));
+        }
         Ok(ConfigBinding::new(
             self.source.client(),
             vec![self.signer.publisher()?],
@@ -282,6 +301,12 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         run_case("config_own_ids", Box::pin(own_ids(store))).await,
         run_case("secret_by_derived_name", Box::pin(secret(store))).await,
         run_case("config_offline_check", Box::pin(offline())).await,
+        run_case("config_trusted_source", Box::pin(trusted_source(store))).await,
+        run_case(
+            "config_trusted_source_refusals",
+            Box::pin(trusted_source_refusals(store)),
+        )
+        .await,
     ]
 }
 
@@ -897,6 +922,229 @@ async fn offline() -> anyhow::Result<()> {
         match check_dir("kit", &[declaration()], &publishers, &dir, None) {
             Err(e) => ensure!(e.kind.as_deref() == Some("Rate"), "{e}"),
             Ok(_) => bail!("a broken item passed the offline check"),
+        }
+        Ok(())
+    };
+    let r = run();
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// The SHA-384 of `bytes` in lower-case hex, as `sha384sum` shows it.
+fn sha384_hex(bytes: &[u8]) -> String {
+    atoom_signed::hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes).as_ref())
+}
+
+/// A host that trusts its source (record 0051): plain documents, no publishers, the same served forms; a reload keeps the last good
+/// set, applies any other valid document at once (there is no `seq` floor, so an earlier one too), and says the digest of the bytes;
+/// a signed document and `GetSignedConfig` are refused.
+async fn trusted_source(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start_with(
+        store,
+        Setup {
+            config: Some(KitConfig::plain()?),
+            ..Setup::default()
+        },
+    )
+    .await?;
+    let r = h.reloader()?;
+    let w = h.rpc(Some(READER));
+    let value = |id: &'static str, kind: &'static str| {
+        let w = h.rpc(Some(READER));
+        async move {
+            let got = get(&w, addr("", kind, id)).await?;
+            let item = got.item.as_option().context("no item")?;
+            anyhow::Ok((item.value.clone(), item.version))
+        }
+    };
+    let (bytes, version) = value("default", "rate").await?;
+    ensure!(bytes == RATE_BYTES, "the typed item changed: {bytes:?}");
+    ensure!(version == 1, "version {version}, want the first revision");
+    ensure!(
+        value("basic", "plan").await?.0 == br#"{"name":"b","seats":5}"#,
+        "the untyped item is not canonical JSON"
+    );
+    ensure!(
+        value("default", "notice").await?.0 == NOTICE,
+        "the opaque payload changed"
+    );
+    let seats = async || -> anyhow::Result<String> {
+        Ok(String::from_utf8(value("pro", "plan").await?.0)?)
+    };
+    ensure!(
+        matches!(r.reload().await, Reloaded::Unchanged),
+        "a reload of the same documents changed something"
+    );
+    h.heard.take();
+
+    // A different valid document applies, and its digest is the SHA-384 of its bytes.
+    let thirty = plan_payload(30);
+    h.config.put("plan", "Plan", 0, &thirty)?;
+    ensure!(
+        matches!(r.reload().await, Reloaded::Applied(_)),
+        "a new valid document did not apply"
+    );
+    ensure!(
+        seats().await? == r#"{"name":"p","seats":30}"#,
+        "the new document is not served"
+    );
+    let want = sha384_hex(&thirty);
+    ensure!(
+        h.heard.take().iter().any(|e| matches!(
+            e,
+            Event::Loaded { documents } if documents.iter().any(|d| d.kind == "Plan" && d.sha384 == want)
+        )),
+        "the applied reload was not heard with the digest of the bytes"
+    );
+    ensure!(
+        value("pro", "plan").await?.1 == 2,
+        "the revision did not move with the document"
+    );
+
+    // No sequence floor: the document before replaces it.
+    h.config.put("plan", "Plan", 0, &plan_payload(20))?;
+    ensure!(
+        matches!(r.reload().await, Reloaded::Applied(_)),
+        "an earlier document was refused"
+    );
+    ensure!(
+        seats().await? == r#"{"name":"p","seats":20}"#,
+        "the earlier document is not served"
+    );
+
+    // A document that fails, and a signed one, keep the last good set, and are heard.
+    h.heard.take();
+    let signed = h.config.signer.sign("Plan", 9, &plan_payload(99))?;
+    for (what, bad, rule) in [
+        (
+            "an item that is not an object",
+            br#"{"basic": 5}"#.to_vec(),
+            "not a JSON object",
+        ),
+        ("a signed document", signed, "not a plain document"),
+    ] {
+        h.config.source.set("plan", bad);
+        match r.reload().await {
+            Reloaded::Refused(e) => ensure!(
+                e.kind.as_deref() == Some("Plan") && e.reason.contains(rule),
+                "{what}: refused for {e}"
+            ),
+            other => bail!("{what}: {other:?}"),
+        }
+        ensure!(
+            seats().await? == r#"{"name":"p","seats":20}"#,
+            "{what}: the set in force changed"
+        );
+        ensure!(
+            h.heard
+                .take()
+                .iter()
+                .any(|e| matches!(e, Event::ConfigRefused { .. })),
+            "{what}: the refusal was not heard"
+        );
+    }
+
+    // There is no signature to give back.
+    refused(
+        w.get_signed_config(GetSignedConfigRequest {
+            kind: "plan".into(),
+            ..GetSignedConfigRequest::default()
+        })
+        .await,
+        ErrorCode::FailedPrecondition,
+        "unsigned",
+        "kind",
+    )
+    .context("GetSignedConfig of a document trusted by its source")
+}
+
+/// What refuses a host that trusts its source: publishers pinned beside it, a cold start with no valid document, and a signed document
+/// at the start; the offline check holds the same two rules.
+async fn trusted_source_refusals(store: &Client) -> anyhow::Result<()> {
+    // The mode and publishers together.
+    let c = KitConfig::plain()?;
+    let mixed =
+        ConfigBinding::new(c.source.client(), vec![c.signer.publisher()?]).trust(Trust::Source);
+    let r = Box::pin(start(
+        Options::new(new_scope(), KitRules, identify)
+            .declare(declaration())
+            .durable(Binding::new(store.clone()).allow_lossy_for_durable())
+            .temp(Binding::new(store.clone()))
+            .config(mixed)
+            .secrets(c.source.client()),
+    ))
+    .await;
+    match r {
+        Err(StartError::Config(e)) => {
+            ensure!(e.reason.contains("not both"), "the mix is refused for {e}")
+        }
+        Err(e) => bail!("the mix: refused for another reason: {e}"),
+        Ok(_) => bail!("the mix: started"),
+    }
+
+    // No valid document at the cold start.
+    let signed = c.signer.sign("Plan", 1, &plan_payload(20))?;
+    for (what, kind, doc, rule) in [
+        (
+            "a document that is not valid",
+            "Plan",
+            br#"{"basic": 5}"#.to_vec(),
+            "not a JSON object",
+        ),
+        ("a signed document", "Plan", signed, "not a plain document"),
+    ] {
+        let c = KitConfig::plain()?;
+        c.source.set("plan", doc);
+        match Host::start_with(
+            store,
+            Setup {
+                config: Some(c),
+                ..Setup::default()
+            },
+        )
+        .await
+        {
+            Err(e) => {
+                let text = format!("{e:#}");
+                ensure!(
+                    text.contains(&format!("{kind:?}")) && text.contains(rule),
+                    "{what}: refused for {text}"
+                );
+            }
+            Ok(_) => bail!("{what}: started"),
+        }
+    }
+
+    // The offline check reads plain files with no publishers, and refuses the mix.
+    let c = KitConfig::plain()?;
+    let dir = std::env::temp_dir().join(format!("{}-trusted", new_scope()));
+    std::fs::create_dir_all(&dir)?;
+    let run = || -> anyhow::Result<()> {
+        for seg in ["plan", "rate", "notice"] {
+            std::fs::write(
+                dir.join(format!("{seg}.jws")),
+                c.source.value(seg).context("a document")?,
+            )?;
+        }
+        let loaded = check_dir_with_trust("kit", &[declaration()], Trust::Source, &[], &dir, None)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let kinds: Vec<_> = loaded.iter().map(|l| l.kind.as_str()).collect();
+        ensure!(kinds == ["Plan", "Rate", "Notice"], "{kinds:?}");
+        ensure!(
+            loaded[0].sha384 == sha384_hex(&plan_payload(20)),
+            "the offline digest is not the SHA-384 of the file"
+        );
+        let publishers = [c.signer.publisher()?];
+        match check_dir_with_trust(
+            "kit",
+            &[declaration()],
+            Trust::Source,
+            &publishers,
+            &dir,
+            None,
+        ) {
+            Err(e) => ensure!(e.reason.contains("not both"), "{e}"),
+            Ok(_) => bail!("the offline check accepted the mix"),
         }
         Ok(())
     };

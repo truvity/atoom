@@ -10,6 +10,18 @@ How a consumer loads a Cedar policy bundle and decides with it, in Go and in Rus
 
 The signature format is sluis's signed config, so a pipeline that signs sluis's config signs a bundle with the kind `PolicyBundle`.
 
+## A bundle trusted by its delivery path
+
+A host chooses how it trusts its bundle ([record 0051](../../docs/decisions/0051-configuration-trusted-by-its-delivery-path.md)); the library prefers neither mode. The steps above are the signed mode, `TrustSigned`, which is the zero value of `Options.Trust`.
+
+A host that trusts the path the bundle arrives by (who may write the source, and the workload identity of the reader) sets `Options.Trust: policy.TrustSource` and gives no publishers:
+
+- **The document is the payload.** The bytes the source serves are the JSON object of step 1 above, not a JWS: there is no signature, no `kind` and no `seq`.
+- **No floor.** A valid document that differs from the one in force replaces it, an earlier one too; the same bytes are `Unchanged`. A rollback is a write to the source, and the write permission of the source is the control.
+- **The digest** is the SHA-384 of the bytes, as `sha384sum` shows it.
+- **Refusals.** Publishers beside `TrustSource` are refused at `New`: "policy: Options.Trust is TrustSource: Options.Publishers must be empty, a document is signed or trusted by its source, not both". A signed document is `ErrNotPlain`: "policy: trusted source: not a plain document: it is a signed document (a JWS), and the source mode reads the bundle payload itself". A bundle that is larger than 3 MiB is `ErrTooLarge`.
+- **The rest holds:** a bad reload keeps the last good set, a cold start with no valid document fails, and the set is swapped whole.
+
 ## Loading
 
 - **The cold start** (`New` in Go, `Loader::start` in Rust) reads the bundle once, verifies, compiles and validates it, and fails when there is no valid set. A host that gets an error does not start.
@@ -20,7 +32,8 @@ The signature format is sluis's signed config, so a pipeline that signs sluis's 
 | Option | Default | |
 | --- | --- | --- |
 | Source | required | a client of the source port |
-| Publishers | required | the pinned keys: a kid, a P-384 key, the kinds it co-signs |
+| Trust | `TrustSigned` | `TrustSigned` or `TrustSource` (Go: `Options.Trust`); the host chooses |
+| Publishers | required with `TrustSigned`; refused with `TrustSource` | the pinned keys: a kid, a P-384 key, the kinds it co-signs |
 | Name | `policy-bundle` | the name read from the source |
 | Kind | `PolicyBundle` | the kind the protected header must name |
 | MinInterval | 1 s | the least time between two reads by Run |

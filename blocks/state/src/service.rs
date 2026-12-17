@@ -1638,6 +1638,14 @@ impl StateBlock {
             .docs
             .get(&kind.segment)
             .ok_or_else(|| blame(engine_down()))?;
+        // A document trusted by its source (record 0051) has no signature to give back.
+        if doc.plain {
+            return Err(blame(refuse(
+                ErrorCode::FailedPrecondition,
+                "unsigned",
+                "kind",
+            )));
+        }
         Ok(GetSignedConfigResponse {
             document: doc.signed.clone(),
             ..GetSignedConfigResponse::default()

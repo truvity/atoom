@@ -38,7 +38,7 @@ mod service;
 mod store;
 mod watch;
 
-pub use config::{ConfigBinding, ConfigError, Reloaded, Reloader};
+pub use config::{ConfigBinding, ConfigError, Reloaded, Reloader, Trust};
 pub use service::{Clock, Options, StartError, StateBlock, start};
 pub use store::Binding;
 pub use watch::{BOOKMARK_EVERY, MAX_WATCHES_PER_CALLER};

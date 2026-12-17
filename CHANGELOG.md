@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **Configuration trusted by its delivery path: a host may load a plain document, with no publishers and no signature** ([record 0051](docs/decisions/0051-configuration-trusted-by-its-delivery-path.md); additive, not breaking; amends records 0019 and 0032). Hosts choose how their documents are trusted, and the signed mode stays as it is. In Go, `policy.Options` gains `Trust` (`policy.TrustSigned`, the zero value, and `policy.TrustSource`): with `TrustSource` the source's bytes are the bundle payload, `Options.Publishers` must be empty (a mix is refused at `New`), a signed document is refused as `ErrNotPlain`, there is no `seq` floor (any valid document that differs from the one in force applies, an earlier one too), the digest is the SHA-384 of the bytes, a bad reload keeps the last good set and a cold start with no valid document fails; `policy.PlainDocument` is the read of one document. In Rust, `blocks/state` gains `config::Trust` (`Signed`, `Source`), `ConfigBinding::trusted_source(source)` and `ConfigBinding::trust`, and `config::check_dir_with_trust`: each document is the plain payload, read under the same strict profile, with no publisher, no signature and no `seq` floor; an item's version, a page token and the `seq` of `Loaded` are a revision the process counts; `GetSignedConfig` of such a kind is `failed_precondition`/`unsigned`. The state kit gains `config_trusted_source` and `config_trusted_source_refusals`. The Rust policy loader (`atoom-policy`) has the signed mode only.
+
 ## v0.19.0 - 2026-12-17
 
 One version for the whole repository: every library is tagged 0.19.0, changed or not.
