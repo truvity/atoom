@@ -148,22 +148,40 @@ func (s *Service) load(ctx context.Context, name, algorithm string, create bool)
 // describe reads a KMS key by identifier, ARN or alias. A key that is not there is errAbsent; one that is there and not enabled is a
 // *stateError.
 func (s *Service) describe(ctx context.Context, ref string) (*types.KeyMetadata, error) {
-	out, err := s.api.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: &ref})
+	meta, err := s.metadata(ctx, ref)
 	if err != nil {
-		var nf *types.NotFoundException
-		if errors.As(err, &nf) {
+		if notFound(err) {
 			return nil, errAbsent
 		}
+		return nil, err
+	}
+	return enabled(meta)
+}
+
+// metadata reads the metadata of a KMS key by identifier, ARN or alias, whatever the key's state. An error is the one KMS answered.
+func (s *Service) metadata(ctx context.Context, ref string) (*types.KeyMetadata, error) {
+	out, err := s.api.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: &ref})
+	if err != nil {
 		return nil, err
 	}
 	meta := out.KeyMetadata
 	if meta == nil || meta.Arn == nil {
 		return nil, errors.New("awskms: DescribeKey answered without key metadata")
 	}
+	return meta, nil
+}
+
+// enabled returns the metadata of a key that can be used, and a *stateError for one that cannot.
+func enabled(meta *types.KeyMetadata) (*types.KeyMetadata, error) {
 	if meta.KeyState != types.KeyStateEnabled {
 		return nil, &stateError{state: meta.KeyState}
 	}
 	return meta, nil
+}
+
+func notFound(err error) bool {
+	var nf *types.NotFoundException
+	return errors.As(err, &nf)
 }
 
 // checkShape holds a found key to the algorithm of its purpose: a purpose has one algorithm for its whole life and a key is never
@@ -182,6 +200,12 @@ func checkShape(meta *types.KeyMetadata, algorithm string) error {
 
 // makeKey makes the KMS key of a purpose under its alias. The alias is the lock: CreateAlias refuses a name that is taken, so of two
 // callers that make a key at once one keeps its key and the other schedules its own for deletion and reads the winner's.
+//
+// An error from CreateAlias does not say that the alias was not made. KMS may have made it and its answer been lost: a 5xx or a reset
+// connection that the SDK's retryer sends again, to be answered AlreadyExistsException, or a caller's context that ended first. So after
+// any error the alias is read back, and the new key is scheduled for deletion only when the alias is seen to name another key, or no key.
+// A key that the alias names is never scheduled for deletion: when the alias cannot be read the new key is kept, because a key with no
+// alias costs its monthly price, while a key scheduled for deletion under its alias is a purpose whose key is replaced.
 func (s *Service) makeKey(ctx context.Context, name, algorithm string) (meta *types.KeyMetadata, made bool, err error) {
 	sh := shapes[algorithm]
 	desc := fmt.Sprintf("atoom key for the purpose %s (%s)", name, algorithm)
@@ -211,15 +235,52 @@ func (s *Service) makeKey(ctx context.Context, name, algorithm string) (meta *ty
 		s.log().Info("key made", "purpose", name, "algorithm", algorithm, "alias", alias)
 		return created.KeyMetadata, true, nil
 	}
-	// The key that was just made has no alias, so nothing can reach it: it goes whatever happened.
-	defer s.discard(ctx, id)
 	var exists *types.AlreadyExistsException
-	if !errors.As(err, &exists) {
+	taken := errors.As(err, &exists)
+	target, rerr := s.aliasTarget(ctx, alias)
+	switch {
+	case rerr == nil && aws(target.KeyId) == id:
+		// KMS made the alias and its answer was lost: the key is this call's.
+		s.log().Info("key made", "purpose", name, "algorithm", algorithm, "alias", alias)
+		return created.KeyMetadata, true, nil
+	case rerr == nil:
+		// Another caller named its key first. The key that was just made has no alias, so nothing can reach it: it goes.
+		s.log().Info("another caller made the key first; keeping its key", "purpose", name, "alias", alias)
+		s.discard(ctx, id)
+		meta, err = enabled(target)
+		return meta, false, err
+	case errors.Is(rerr, errAbsent) && !taken:
+		// The alias was not made, so nothing can reach the key that was just made: it goes.
+		s.discard(ctx, id)
+		return nil, false, err
+	default:
+		// The alias could not be read, or KMS said it was taken and then that it is not there: whose key it names is not known, and a key
+		// that may be named is kept.
+		s.log().Warn("the alias of a new key could not be read back; the key is kept", "purpose", name, "alias", alias, "key", id, "error", rerr.Error())
 		return nil, false, err
 	}
-	s.log().Info("another caller made the key first; keeping its key", "purpose", name, "alias", alias)
-	meta, err = s.describe(ctx, alias)
-	return meta, false, err
+}
+
+// aliasTarget reads the key that an alias names, whatever its state, with a context of its own: the caller's may have ended, and whether
+// a new key is scheduled for deletion depends on the answer. An alias that is not there is errAbsent once KMS has said so a few times
+// (retryNotFound), since a new alias may not be visible everywhere at once.
+func (s *Service) aliasTarget(ctx context.Context, alias string) (*types.KeyMetadata, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var meta *types.KeyMetadata
+	err := retryNotFound(rctx, func() (err error) {
+		meta, err = s.metadata(rctx, alias)
+		return err
+	})
+	switch {
+	case notFound(err):
+		return nil, errAbsent
+	case err != nil:
+		return nil, err
+	case meta.KeyId == nil:
+		return nil, errors.New("awskms: DescribeKey answered without a key identifier")
+	}
+	return meta, nil
 }
 
 // discard schedules a KMS key that the driver made and cannot name for deletion, after the shortest waiting time. A failure is logged and

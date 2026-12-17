@@ -2,7 +2,7 @@
 // X-Amz-Target TrentService.<Operation>), so that the driver is tested through the real AWS SDK client, its serialisation included, and
 // with real cryptography behind it. It makes keys of the specs the driver uses (ECC_NIST_P384, ECC_NIST_P256, RSA_2048 and the symmetric
 // SYMMETRIC_DEFAULT), signs digests, derives ECDH secrets, encrypts and decrypts under an encryption context, makes data keys and data key
-// pairs, keeps aliases and tags, and can be told to fail a call.
+// pairs, keeps aliases and tags, and can be told to fail a call or to lose the answer of one that it served.
 //
 // The symmetric calls bind the context for real. A blob is AES-256-GCM that names its key and its key version, with the encryption context
 // (its keys sorted, each key and value with its length) as the associated data, so Decrypt with another context, with a blob of another
@@ -91,13 +91,22 @@ type Fake struct {
 	calls   map[string]int
 	fail    map[string]string // operation -> error code, until cleared
 	lag     map[string]int    // operation -> how many more calls answer NotFoundException (eventual consistency)
+	lose    map[string]loss   // operation -> how the answers of its next served calls are lost
 	hook    func(op string)   // called with the operation name before it is served, without the lock
-	now     func() time.Time
+	// after is called after an operation is served and before it is answered, without the lock.
+	after func(ctx context.Context, op string)
+	now   func() time.Time
+}
+
+// loss is how many more answers of an operation are lost after the call is served, and how: an HTTP 500, or a closed connection.
+type loss struct {
+	n     int
+	reset bool
 }
 
 // New returns an empty fake.
 func New() *Fake {
-	return &Fake{keys: map[string]*Key{}, aliases: map[string]string{}, calls: map[string]int{}, fail: map[string]string{}, lag: map[string]int{}, now: time.Now}
+	return &Fake{keys: map[string]*Key{}, aliases: map[string]string{}, calls: map[string]int{}, fail: map[string]string{}, lag: map[string]int{}, lose: map[string]loss{}, now: time.Now}
 }
 
 // SetHook sets a function that runs before each operation is served (a test that holds a call to make two race).
@@ -105,6 +114,23 @@ func (f *Fake) SetHook(h func(op string)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.hook = h
+}
+
+// SetAfterHook sets a function that runs after each operation is served, its change made, and before it is answered. Its context is the
+// request's, which is done when the caller has gone away (a test that ends the caller's context after KMS made the change).
+func (f *Fake) SetAfterHook(h func(ctx context.Context, op string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.after = h
+}
+
+// LoseAnswer makes the next n served calls of the operation lose their answer: the change is made, and the caller gets an HTTP 500
+// (KMSInternalException) or, with reset, a connection closed with no answer. It is KMS making a change whose answer does not reach the
+// caller; a client that retries sends the call again.
+func (f *Fake) LoseAnswer(op string, n int, reset bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lose[op] = loss{n: n, reset: reset}
 }
 
 // Fail makes every call of the operation answer the KMS error code (for example "ThrottlingException") until Fail is called with "".
@@ -229,19 +255,55 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = errorf(code, "the fake was told to fail %s", op)
 	default:
 		out, err = f.dispatch(op, body)
+		if f.served(r.Context(), w, op) {
+			return
+		}
 	}
-	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 	if err != nil {
 		var ae *apiError
 		if !errors.As(err, &ae) {
 			ae = errorf("KMSInternalException", "%v", err)
 		}
-		w.Header().Set("X-Amzn-ErrorType", ae.code)
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]string{"__type": ae.code, "message": ae.msg})
+		writeError(w, http.StatusBadRequest, ae)
 		return
 	}
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+// served runs the after hook of a served call and loses its answer when the fake was told to. It reports whether the answer was lost.
+func (f *Fake) served(ctx context.Context, w http.ResponseWriter, op string) bool {
+	f.mu.Lock()
+	after := f.after
+	l := f.lose[op]
+	lost := l.n > 0
+	if lost {
+		f.lose[op] = loss{n: l.n - 1, reset: l.reset}
+	}
+	f.mu.Unlock()
+	if after != nil {
+		after(ctx, op)
+	}
+	if !lost {
+		return false
+	}
+	if l.reset {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return true
+			}
+		}
+	}
+	writeError(w, http.StatusInternalServerError, errorf("KMSInternalException", "the fake lost the answer of %s", op))
+	return true
+}
+
+func writeError(w http.ResponseWriter, status int, ae *apiError) {
+	w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	w.Header().Set("X-Amzn-ErrorType", ae.code)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"__type": ae.code, "message": ae.msg})
 }
 
 func (f *Fake) dispatch(op string, body []byte) (any, error) {
