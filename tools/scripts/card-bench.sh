@@ -107,6 +107,12 @@ refused() {
     say "ok   $what (exit $rc)"
 }
 
+# The thin main hardens its process (record 0049), and that is Linux only: elsewhere this run has nothing to start.
+if [ "$(uname -s)" != Linux ]; then
+    say "skipped: the bench of the card driver starts a thin main, which hardens and runs on Linux only (record 0049)"
+    exit 0
+fi
+
 say "building the thin main, the helper and the kit (tag atoom_card)"
 mkdir -p "$bin"
 (cd key/yubikeypiv && go build -tags atoom_card -o "$bin/yubikeypiv" ./cmd/yubikeypiv)

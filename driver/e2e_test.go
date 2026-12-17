@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -127,6 +128,11 @@ const purposesFile = `{"purposes":[{"name":"assertion","algorithm":"ES256","oper
 // keySoftware builds and serves the software key driver.
 func keySoftware(t *testing.T, bins, dir string) *process {
 	t.Helper()
+	// The thin main hardens its process (record 0049), which is Linux only. On Linux a refusal of the hardening is a real failure, and
+	// there is no skip for it: a host that has swap needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK, or no swap at all.
+	if runtime.GOOS != "linux" {
+		t.Skip("SKIP: the thin mains harden and run on Linux only (record 0049)")
+	}
 	bin := build(t, "key/software", "./cmd/software", bins)
 	purposes := filepath.Join(dir, "purposes.json")
 	if err := os.WriteFile(purposes, []byte(purposesFile), 0o600); err != nil {

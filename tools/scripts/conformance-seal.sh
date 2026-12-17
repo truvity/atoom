@@ -8,6 +8,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# The thin main of key/software hardens its process (record 0049), and that is Linux only: elsewhere this run has nothing to start.
+if [ "$(uname -s)" != Linux ]; then
+    echo "conformance-seal: skipped: the seal kit over key/software starts a thin main, which hardens and runs on Linux only (record 0049)"
+    exit 0
+fi
+
 cargo build --locked -p atoom-store-memory
 # A UNIX socket path holds about 108 bytes: the temporary directory is a short one.
 tmp=$(mktemp -d /tmp/atoom-seal.XXXXXX)
