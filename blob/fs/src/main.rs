@@ -14,7 +14,9 @@
 //! `Put`. Without it every object is written once and every `Put` is refused. A name that is not one path segment is refused at the start.
 //!
 //! `serve` opens the directory before the socket exists (no directory, no service) and removes the temporary files an earlier crash
-//! left behind. The root must be a directory owned by this process's uid and closed to others (mode no wider than 0750).
+//! left behind, those written over an hour ago (a younger one may be a live write of another driver on the same root); a removal
+//! that fails is logged as a warning and the driver serves. The root must be a directory owned by this process's uid and closed to
+//! others (mode no wider than 0750).
 
 use std::path::PathBuf;
 
@@ -113,9 +115,16 @@ async fn main() -> anyhow::Result<()> {
             let root = m.get_one::<PathBuf>("root").context("--root is required")?;
             // The root is checked before the socket exists: no directory, no service.
             let fs = open(root, m)?;
-            // A crash can leave temporary files; serve is the one command that may remove them.
-            let swept = fs.sweep()?;
-            tracing::info!(swept, "temporary files of an earlier run removed");
+            // A crash can leave temporary files; serve is the one command that removes them, and only those written over an hour
+            // ago, so that a live write of another driver on the same root is left alone. No call sees them, so a removal that
+            // fails is a warning, not a reason to stay down.
+            match fs.sweep() {
+                Ok(swept) => tracing::info!(swept, "temporary files of an earlier run removed"),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "the temporary files of an earlier run were not all removed; serving all the same"
+                ),
+            }
             atoom_socket::serve(
                 GuardArgs::from_arg_matches(m)?.config(socket),
                 Service(fs).router(),

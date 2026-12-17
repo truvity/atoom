@@ -34,6 +34,8 @@ struct Store {
     put_anywhere: bool,
     /// A path with `..` is taken.
     takes_any_path: bool,
+    /// A path of any depth is taken.
+    takes_deep_path: bool,
 }
 
 impl Store {
@@ -53,7 +55,9 @@ impl Store {
         let bad = path.contains('\0')
             || path
                 .split('/')
-                .any(|s| s.is_empty() || (s.starts_with('.') && !self.takes_any_path));
+                .any(|s| s.is_empty() || (s.starts_with('.') && !self.takes_any_path))
+            || (path.split('/').count() > atoom_blob_conformance::MAX_DEPTH
+                && !self.takes_deep_path);
         if bad {
             return Err(refusal::new(ErrorCode::InvalidArgument, "path", field));
         }
@@ -198,7 +202,7 @@ async fn a_driver_that_does_what_the_contract_asks_passes_every_case() {
     let mut out = Vec::new();
     let verdict = report(&cases, &mut out);
     assert!(verdict.is_ok(), "{}", String::from_utf8_lossy(&out));
-    assert_eq!(cases.len(), 7);
+    assert_eq!(cases.len(), 8);
 }
 
 #[tokio::test]
@@ -231,6 +235,13 @@ async fn each_wrong_driver_fails_the_case_that_looks_for_it() {
                 ..Store::default()
             },
             "malformed_paths",
+        ),
+        (
+            Store {
+                takes_deep_path: true,
+                ..Store::default()
+            },
+            "path_depth",
         ),
     ] {
         let cases = judge(store).await;

@@ -42,6 +42,7 @@ pub async fn blob_suite(client: Client) -> Vec<Case> {
         run_case("malformed_paths", s.malformed()).await,
         run_case("put_overwrites_only_a_pointer", s.pointers()).await,
         run_case("list_pages_in_byte_order", s.listing()).await,
+        run_case("path_depth", s.depth()).await,
     ]
 }
 
@@ -331,6 +332,47 @@ impl Suite {
             "List of a prefix inside a segment: {partial:?}"
         );
         Ok(())
+    }
+
+    async fn depth(&self) -> anyhow::Result<()> {
+        // The run's prefix is the first segment; 30 directories and the name make the path MAX_DEPTH segments long.
+        let dirs = (2..crate::MAX_DEPTH)
+            .map(|i| format!("d{i}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let deepest = self.path(&format!("{dirs}/f"));
+        let made = self
+            .create(&deepest, b"deep")
+            .await
+            .context("Create at the maximum depth")?;
+        let got = self
+            .get(&deepest)
+            .await
+            .context("Get at the maximum depth")?;
+        ensure!(
+            got.data == b"deep" && got.etag == made.etag,
+            "Get at the maximum depth did not return what Create wrote"
+        );
+        let listed = self.list_all(&self.path(&format!("{dirs}/")), 0).await?;
+        ensure!(
+            listed == [deepest.clone()],
+            "List at the maximum depth: {listed:?}"
+        );
+        let over = self.path(&format!("{dirs}/d/f"));
+        expect_refusal(
+            self.create(&over, b"x").await,
+            ErrorCode::InvalidArgument,
+            "path",
+            "path",
+        )
+        .context("Create one segment deeper than the maximum")?;
+        expect_refusal(
+            self.get(&over).await,
+            ErrorCode::InvalidArgument,
+            "path",
+            "path",
+        )
+        .context("Get one segment deeper than the maximum")
     }
 
     async fn read_get(&self, f: &Fixture) -> anyhow::Result<()> {

@@ -13,6 +13,7 @@ The cases of `blob_suite` and `blob_read_suite`, in the order they run. Each one
 | `malformed_paths` | the empty path, `../x`, `/x`, `a//b`, `a/../b` and a path with a NUL are each `invalid_argument`, reason `path`, field `path`, for `Create` and for `Get`; the prefix `../` is the same for `List`, field `prefix` |
 | `put_overwrites_only_a_pointer` | `Put` over an object that is not a pointer is `permission_denied`/`rule`; for each of the kit's pointer names (`kit-head` and `kit-state`, `--print-pointers`): a `Put` under a tag at an absent pointer, and a `Put` with no tag at a pointer that is there, are `aborted`/`version`; a `Put` with no tag creates it; a `Put` under its tag replaces it and gives a new tag; a `Put` under the old tag is `aborted`/`version`; `Get` shows the last accepted `Put` |
 | `list_pages_in_byte_order` | five objects are listed by pages of the default size, 1, 2 and 3: every path once, in byte order, the token empty on the last page and a page never larger than asked; a narrower prefix and a prefix inside a segment list what they should |
+| `path_depth` | a path of 32 segments (`MAX_DEPTH`) is created, read with the tag of `Create` and listed under its 31 directories; one of 33 segments is `invalid_argument`, reason `path`, field `path`, for `Create` and for `Get` |
 
 ## The read-only suite
 

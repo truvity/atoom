@@ -18,7 +18,8 @@
 //!   path is `permission_denied` / `rule`. The kit declares its own names, [`POINTERS`] (`blob-conformance --print-pointers`): run
 //!   the driver under test with them. An empty `if_match` means the pointer must be absent; a tag that is not the object's is `aborted` /
 //!   `version`.
-//! - **A path** with an empty segment, a segment that starts with a dot (so `..`), or a leading `/` is `invalid_argument` / `path`.
+//! - **A path** with an empty segment, a segment that starts with a dot (so `..`), a leading `/`, or more than [`MAX_DEPTH`] (32)
+//!   segments is `invalid_argument` / `path`; a path of 32 segments is taken.
 //! - **An absent object** is `not_found` / `absent`.
 //! - **`List`** answers the paths that start with the prefix, in byte order, one page at a time; the token of the next page is empty on
 //!   the last page; the pages together have every path once.
@@ -35,6 +36,10 @@ pub use suite::{Fixture, blob_read_suite, blob_suite};
 /// The pointer names of the kit: the last segments its cases overwrite with `Put`. A driver under the write suite is started with
 /// these names declared as its pointers, and with no others the kit relies on.
 pub const POINTERS: [&str; 2] = ["kit-head", "kit-state"];
+
+/// The most segments of a path in the blob port (`blob/docs/blob-port.md`): a path of this many segments is taken, one of more is
+/// `invalid_argument` / `path`.
+pub const MAX_DEPTH: usize = 32;
 
 /// The result of one case.
 #[derive(Clone, Debug)]

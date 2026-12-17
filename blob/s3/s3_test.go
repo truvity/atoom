@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -219,6 +220,52 @@ func TestMalformedPathsAreRefusedBeforeS3(t *testing.T) {
 	reasonOf(t, err, connect.CodeInvalidArgument, "path")
 	if r.fake.Puts() != 0 {
 		t.Fatal("a refused create reached S3")
+	}
+}
+
+// deep is a path of n segments, d1/d2/.../d<n-1>/leaf; an empty leaf makes a prefix that ends in "/".
+func deep(n int, leaf string) string {
+	parts := make([]string, 0, n)
+	for i := 1; i < n; i++ {
+		parts = append(parts, fmt.Sprintf("d%d", i))
+	}
+	return strings.Join(append(parts, leaf), "/")
+}
+
+func TestAPathHasAtMost32Segments(t *testing.T) {
+	// 32 is the depth of blob-port.md, spelled here so that the test pins the number of the contract.
+	r := start(t, s3.Options{Prefix: "p/"})
+	path := deep(32, "f")
+	if _, err := r.create(path, []byte("deep")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.c.Get(context.Background(), connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: path}))
+	if err != nil || string(got.Msg.GetData()) != "deep" {
+		t.Fatalf("get at the maximum depth: %v, %v", got, err)
+	}
+	res, err := r.c.List(context.Background(), connect.NewRequest(&blobv1alpha1.BlobListRequest{Prefix: deep(32, "")}))
+	if err != nil || !slices.Equal(res.Msg.GetPaths(), []string{path}) {
+		t.Fatalf("list at the maximum depth: %v, %v", res, err)
+	}
+	// An object one segment deeper, put in the bucket behind the driver's back, is not an object of the contract.
+	r.fake.Set(bucket, "p/"+deep(33, "f"), []byte("x"))
+	res, err = r.c.List(context.Background(), connect.NewRequest(&blobv1alpha1.BlobListRequest{Prefix: ""}))
+	if err != nil || !slices.Equal(res.Msg.GetPaths(), []string{path}) {
+		t.Fatalf("list of a deeper key: %v, %v", res, err)
+	}
+	puts := r.fake.Puts()
+	over := deep(33, "f")
+	_, err = r.create(over, []byte("x"))
+	reasonOf(t, err, connect.CodeInvalidArgument, "path")
+	_, err = r.c.Get(context.Background(), connect.NewRequest(&blobv1alpha1.BlobGetRequest{Path: over}))
+	reasonOf(t, err, connect.CodeInvalidArgument, "path")
+	_, err = r.c.List(context.Background(), connect.NewRequest(&blobv1alpha1.BlobListRequest{Prefix: deep(33, "")}))
+	reasonOf(t, err, connect.CodeInvalidArgument, "path")
+	if r.fake.Puts() != puts {
+		t.Fatal("a refused create reached S3")
+	}
+	if _, err := s3.New(s3.Options{S3: client("http://127.0.0.1:1"), Bucket: bucket, Prefix: deep(34, "")}); err == nil {
+		t.Fatal("a key prefix of 33 segments was taken")
 	}
 }
 

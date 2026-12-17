@@ -23,14 +23,18 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 
 /// The most pointer names a host may declare.
 pub const MAX_POINTERS: usize = 64;
+
+/// The most segments of a path (`blob/docs/blob-port.md`); a prefix counts its last, partial segment. It also bounds how deep
+/// `list` and `sweep` go, and so how many directories they hold open: one a level.
+pub const MAX_DEPTH: usize = 32;
 
 const FILE_MODE: u32 = 0o640;
 const DIR_MODE: u32 = 0o750;
@@ -39,6 +43,9 @@ const MAX_PAGE: usize = 10_000;
 const DEFAULT_PAGE: usize = 1000;
 /// Temporary files start with a dot; no valid path segment does, and `list` skips them.
 const TMP: &str = ".tmp-";
+/// A temporary file written to less than this long ago may be a live writer's, of this process or of another one on the same
+/// root: `sweep` leaves it.
+const TMP_AGE: Duration = Duration::from_secs(3600);
 
 /// Why an operation was refused. [`service`] turns each into a Connect code and reason.
 #[derive(Debug)]
@@ -184,15 +191,19 @@ impl Fs {
         &self.pointers
     }
 
-    /// Removes the temporary files a crash left behind: regular files named exactly
-    /// `.tmp-<digits>-<digits>`, nothing else. Only `serve` calls it, because a running driver's
-    /// own temporary files match too; `check` must not. Returns how many it removed.
+    /// Removes the temporary files a crash left behind: regular files named as `create` and `put`
+    /// name them (`.tmp-` and 32 hex digits) or as earlier releases did (`.tmp-<digits>-<digits>`), last
+    /// written more than an hour ago, nothing else. A younger one may be a live write of this
+    /// process or of another driver on the same root, so it stays; a file that is gone by the time
+    /// it is removed is not an error. It goes no deeper than a path can ([`MAX_DEPTH`]) and holds
+    /// one directory open a level. Only `serve` calls it; `check` must not. Returns how many it
+    /// removed.
     ///
     /// # Errors
     ///
-    /// Fails when the directory cannot be read.
+    /// Fails, at the first such error, when a directory cannot be read or a file cannot be removed.
     pub fn sweep(&self) -> Result<usize> {
-        sweep_dir(&self.root.try_clone()?)
+        sweep_dir(&self.root, 0, SystemTime::now())
     }
 
     /// Writes `data` at `path` if nothing is there; returns the entity tag.
@@ -248,14 +259,29 @@ impl Fs {
     ///
     /// # Errors
     ///
-    /// [`Error::Absent`] when there is none.
+    /// [`Error::Absent`] when there is none, or when what is there is not a regular file.
     pub fn get(&self, path: &str) -> Result<(Vec<u8>, String)> {
         segments(path, false)?;
-        let fd = self.open_below(path, OFlags::RDONLY)?;
+        // Non-blocking, so that the open of a FIFO answers at once instead of waiting for a writer
+        // that may never come; a socket answers ENXIO. Only a regular file is read, with the flag
+        // cleared (a regular file ignores it, but the read must not depend on that).
+        let fd = match open_beneath(
+            &self.root,
+            path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NXIO) => return Err(Error::Absent),
+            Err(e) => return Err(e.into()),
+        };
         let mut f = File::from(fd);
         if !f.metadata()?.is_file() {
             return Err(Error::Absent);
         }
+        rustix::fs::fcntl_setfl(
+            &f,
+            rustix::fs::fcntl_getfl(&f)?.difference(OFlags::NONBLOCK),
+        )?;
         let mut data = Vec::new();
         f.read_to_end(&mut data)?;
         let tag = etag(&data);
@@ -264,6 +290,11 @@ impl Fs {
 
     /// One page of the paths that start with `prefix`, in byte order, after `token` (the last
     /// path of the previous page). The token of the next page is empty on the last page.
+    ///
+    /// The walk visits the tree in byte order of the whole path and stops when it has one path
+    /// more than the page; it opens no directory whose paths all sort at or before the token, or
+    /// lie outside the prefix, or below [`MAX_DEPTH`]. So a page costs what it answers plus the
+    /// directories on its way, and holds one directory open a level.
     ///
     /// # Errors
     ///
@@ -276,14 +307,17 @@ impl Fs {
         let parts = segments(prefix, true)?;
         // Everything up to the last '/' is a directory to walk; the rest filters its entries.
         let (dirs, rest) = split(&parts);
-        let mut found = Vec::new();
+        let mut page = Page {
+            after,
+            want: size + 1,
+            found: Vec::new(),
+        };
         match self.dir(&dirs, false) {
-            Ok(d) => walk(&d, &dirs.join("/"), rest, &mut found)?,
+            Ok(d) => walk(&d, &dirs.join("/"), dirs.len(), rest, &mut page)?,
             Err(Error::Absent) => {}
             Err(e) => return Err(e),
         }
-        found.retain(|p| p.starts_with(prefix) && p.as_str() > after);
-        found.sort();
+        let mut found = page.found;
         let more = found.len() > size;
         found.truncate(size);
         let next = if more {
@@ -315,10 +349,6 @@ impl Fs {
             cur = open_dir(&cur, part)?;
         }
         Ok(cur)
-    }
-
-    fn open_below(&self, path: &str, flags: OFlags) -> Result<OwnedFd> {
-        Ok(open_beneath(&self.root, path, flags)?)
     }
 }
 
@@ -431,15 +461,19 @@ fn open_dir(parent: &OwnedFd, name: &str) -> Result<OwnedFd> {
 }
 
 /// The segments of a path. A path has no empty, dot-led or NUL-holding segment, so `..`, `.`, `//`
-/// and an absolute path are all refused. A prefix may end in a partial (or empty) segment.
+/// and an absolute path are all refused, and at most [`MAX_DEPTH`] segments. A prefix may end in a partial (or empty) segment,
+/// which counts.
 fn segments(path: &str, prefix: bool) -> Result<Vec<&str>> {
+    if path.len() > MAX_PATH {
+        return Err(Error::Path);
+    }
     let parts: Vec<&str> = path.split('/').collect();
     let n = parts.len();
     let ok = |i: usize, s: &str| {
         let partial = prefix && i == n - 1;
         (partial || !s.is_empty()) && !s.starts_with('.') && s.len() <= 255 && !s.contains('\0')
     };
-    if path.len() > MAX_PATH || !parts.iter().enumerate().all(|(i, s)| ok(i, s)) {
+    if n > MAX_DEPTH || !parts.iter().enumerate().all(|(i, s)| ok(i, s)) {
         return Err(Error::Path);
     }
     Ok(parts)
@@ -461,24 +495,25 @@ fn split<'a>(parts: &[&'a str]) -> (Vec<&'a str>, &'a str) {
 /// The entity tag: the SHA-384 of the content, in hex. A tag that depends
 /// on the content only cannot repeat for two contents, whatever the inode or clock does.
 fn etag(data: &[u8]) -> String {
+    hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, data).as_ref())
+}
+
+fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, data)
-        .as_ref()
-        .iter()
-        .fold(String::new(), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// Writes `data` to a fresh temporary file in `d`, fsynced, mode 0640; returns its name and tag.
+/// The name is `.tmp-` and 128 random bits in hex, so that no two writers share one, whatever
+/// their processes (two pid namespaces on one volume have equal pids).
 fn write_tmp(d: &OwnedFd, data: &[u8]) -> Result<(String, String)> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let tmp = format!(
-        "{TMP}{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    );
+    let mut random = [0u8; 16];
+    aws_lc_rs::rand::fill(&mut random)
+        .map_err(|_| Error::Io(std::io::Error::other("no random bytes")))?;
+    let tmp = format!("{TMP}{}", hex(&random));
     let fd = rustix::fs::openat(
         d,
         tmp.as_str(),
@@ -516,58 +551,133 @@ fn link_new(d: &OwnedFd, name: &str, data: &[u8]) -> Result<String> {
     }
 }
 
-/// Collects the regular files below `d` (named `rel`), skipping dot names and everything that is
-/// not a file or a directory. `only` filters the first level.
-fn walk(d: &OwnedFd, rel: &str, only: &str, out: &mut Vec<String>) -> Result<()> {
+/// The entries of `d` (but `.` and `..`) whose names are UTF-8, with their types, read to the end.
+/// The descriptor of the directory stream is closed before this returns, so that a walk holds one
+/// descriptor a level: the directory's own.
+fn entries(d: &OwnedFd) -> Result<Vec<(String, FileType)>> {
+    let mut out = Vec::new();
     for entry in Dir::read_from(d)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().to_str() else {
             continue;
         };
+        if name != "." && name != ".." {
+            out.push((name.to_owned(), entry.file_type()));
+        }
+    }
+    Ok(out)
+}
+
+/// What a page of `list` asks for and has found so far.
+struct Page<'a> {
+    /// The page token: only paths after it.
+    after: &'a str,
+    /// One more than the page size: the walk stops when it has found as many.
+    want: usize,
+    /// The paths found, in byte order.
+    found: Vec<String>,
+}
+
+/// Collects the regular files below `d`, the directory `rel` of `depth` segments, into `page` in
+/// byte order of the whole path, until the page is full. Dot names and everything that is not a
+/// file or a directory are skipped; `only` filters the first level.
+///
+/// Byte order of the whole path is not the order of the names: below a directory `a` every path
+/// starts with `a/`, and `-` sorts before `/`, so the file `a-b` comes before them. The entries of
+/// a level are therefore sorted by their path, with a `/` after a directory's. Every path below a
+/// directory starts with that key, so when the key sorts before the token and is not a start of
+/// it, the whole subtree is at or before the token and is not opened. A directory whose children
+/// would be deeper than [`MAX_DEPTH`] holds no path and is not entered either.
+fn walk(d: &OwnedFd, rel: &str, depth: usize, only: &str, page: &mut Page<'_>) -> Result<()> {
+    // (the path, or the path and a `/` for a directory; the name; whether it is a directory)
+    let mut next: Vec<(String, String, bool)> = Vec::new();
+    for (name, kind) in entries(d)? {
         if name.starts_with('.') || !name.starts_with(only) {
             continue;
         }
         let path = if rel.is_empty() {
-            name.to_owned()
+            name.clone()
         } else {
             format!("{rel}/{name}")
         };
-        match entry.file_type() {
-            FileType::RegularFile => out.push(path),
-            FileType::Directory => walk(&open_dir(d, name)?, &path, "", out)?,
+        match kind {
+            FileType::RegularFile if path.as_str() > page.after => next.push((path, name, false)),
+            FileType::Directory if depth + 1 < MAX_DEPTH => {
+                let key = format!("{path}/");
+                if key.as_str() > page.after || page.after.starts_with(&key) {
+                    next.push((key, name, true));
+                }
+            }
             _ => {}
+        }
+    }
+    next.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (key, name, dir) in next {
+        if page.found.len() >= page.want {
+            break;
+        }
+        if dir {
+            let path = &key[..key.len() - 1];
+            walk(&open_dir(d, &name)?, path, depth + 1, "", page)?;
+        } else {
+            page.found.push(key);
         }
     }
     Ok(())
 }
 
-/// True for `.tmp-<digits>-<digits>`, the names [`write_tmp`] makes.
+/// True for the names of temporary files: `.tmp-` and 32 lower-case hex digits, which
+/// [`write_tmp`] makes, and `.tmp-<digits>-<digits>`, which earlier releases made.
 fn is_tmp(name: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    name.strip_prefix(TMP)
-        .and_then(|r| r.split_once('-'))
-        .is_some_and(|(pid, n)| digits(pid) && digits(n))
+    let Some(rest) = name.strip_prefix(TMP) else {
+        return false;
+    };
+    (rest.len() == 32 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        || rest
+            .split_once('-')
+            .is_some_and(|(pid, n)| digits(pid) && digits(n))
 }
 
-fn sweep_dir(d: &OwnedFd) -> Result<usize> {
+/// Removes the old temporary files below `d`, a directory of `depth` segments; see [`Fs::sweep`].
+fn sweep_dir(d: &OwnedFd, depth: usize, now: SystemTime) -> Result<usize> {
     let mut removed = 0;
-    for entry in Dir::read_from(d)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().to_str() else {
-            continue;
-        };
-        match entry.file_type() {
-            FileType::RegularFile if is_tmp(name) => {
-                rustix::fs::unlinkat(d, name, AtFlags::empty())?;
-                removed += 1;
+    for (name, kind) in entries(d)? {
+        match kind {
+            FileType::RegularFile if is_tmp(&name) && older(d, &name, now)? => {
+                match rustix::fs::unlinkat(d, name.as_str(), AtFlags::empty()) {
+                    Ok(()) => removed += 1,
+                    // Another driver's sweep, or the writer itself, was first.
+                    Err(Errno::NOENT) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
-            FileType::Directory if !name.starts_with('.') => {
-                removed += sweep_dir(&open_dir(d, name)?)?;
+            // A temporary file lies beside its object, so a directory whose children would be
+            // deeper than a path holds none.
+            FileType::Directory if !name.starts_with('.') && depth + 1 < MAX_DEPTH => {
+                removed += sweep_dir(&open_dir(d, &name)?, depth + 1, now)?;
             }
             _ => {}
         }
     }
     Ok(removed)
+}
+
+/// Whether the file `name` in `d` was last written more than [`TMP_AGE`] before `now`. A file that
+/// is gone is not; nor is one written after `now` (a clock that went back).
+fn older(d: &OwnedFd, name: &str, now: SystemTime) -> Result<bool> {
+    let fd = match rustix::fs::openat(
+        d,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    let written = File::from(fd).metadata()?.modified()?;
+    Ok(now.duration_since(written).is_ok_and(|age| age > TMP_AGE))
 }
 
 #[cfg(test)]
@@ -703,6 +813,146 @@ mod tests {
             let fd = open_beneath(&fs.root, "pipe", OFlags::RDONLY | OFlags::NONBLOCK).unwrap();
             assert!(!File::from(fd).metadata().unwrap().is_file());
         });
+    }
+
+    /// The depth of a path in the blob port (`blob/docs/blob-port.md`), spelled here so that the tests pin the number of the
+    /// contract rather than the constant.
+    const DEPTH: usize = 32;
+
+    /// A path of `n` segments: `n - 1` directories `d1`..`d<n-1>`, then `leaf` (an empty leaf makes a prefix that ends in `/`).
+    fn deep(n: usize, leaf: &str) -> String {
+        let mut parts: Vec<String> = (1..n).map(|i| format!("d{i}")).collect();
+        parts.push(leaf.to_owned());
+        parts.join("/")
+    }
+
+    /// Ages a file two hours, past the bound of the sweep.
+    fn age(path: &Path) {
+        let f = File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_path_at_the_maximum_depth_is_created_listed_and_swept() {
+        both(|| {
+            let t = root();
+            let fs = Fs::open(t.path()).unwrap();
+            let path = deep(DEPTH, "f");
+            let tag = fs.create(&path, b"deep").unwrap();
+            assert_eq!(fs.get(&path).unwrap(), (b"deep".to_vec(), tag));
+            assert_eq!(fs.list("", "", 0).unwrap().0, vec![path.clone()]);
+            let dir = deep(DEPTH, "");
+            assert_eq!(fs.list(&dir, "", 0).unwrap().0, vec![path.clone()]);
+            // One segment more is refused, whatever the call.
+            let over = deep(DEPTH + 1, "f");
+            assert!(is_path_error(&fs.create(&over, b"x").unwrap_err()));
+            assert!(is_path_error(&fs.get(&over).unwrap_err()));
+            assert!(is_path_error(
+                &fs.list(&deep(DEPTH + 1, ""), "", 0).unwrap_err()
+            ));
+            // A temporary file that a crash left beside the deepest object is swept.
+            let tmp = t.path().join(&dir).join(".tmp-1-1");
+            std::fs::write(&tmp, b"t").unwrap();
+            age(&tmp);
+            assert_eq!(fs.sweep().unwrap(), 1);
+            assert!(!tmp.exists());
+        });
+    }
+
+    #[test]
+    fn a_tree_deeper_than_the_cap_made_by_hand_is_neither_listed_nor_swept() {
+        let t = root();
+        let fs = Fs::open(t.path()).unwrap();
+        let below = t.path().join("h").join(deep(DEPTH + 8, ""));
+        std::fs::create_dir_all(&below).unwrap();
+        std::fs::write(below.join("f"), b"x").unwrap();
+        let tmp = below.join(".tmp-1-1");
+        std::fs::write(&tmp, b"t").unwrap();
+        age(&tmp);
+        assert!(fs.list("h/", "", 0).unwrap().0.is_empty());
+        assert_eq!(fs.sweep().unwrap(), 0);
+        assert!(tmp.exists());
+    }
+
+    #[test]
+    fn get_of_a_fifo_answers_at_once_on_both_roads() {
+        for refused in [false, true] {
+            let t = root();
+            let fs = Fs::open(t.path()).unwrap();
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                t.path().join("pipe"),
+                FileType::Fifo,
+                Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                OPENAT2_REFUSED.set(refused);
+                let _ = tx.send(fs.get("pipe").map(|_| ()));
+            });
+            // With no writer, a blocking open of a FIFO never returns.
+            let got = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("get of a FIFO did not answer in 5 seconds");
+            assert!(matches!(got, Err(Error::Absent)), "{got:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_walks_neither_what_sorts_before_the_token_nor_past_its_end() {
+        let t = root();
+        let fs = Fs::open(t.path()).unwrap();
+        for p in ["a/1", "b/1", "c/1", "d/1", "e/1", "f/1", "x/a/1", "x/a-b"] {
+            fs.create(p, b"x").unwrap();
+        }
+        // Byte order is the order of the whole path: `-` sorts before `/`, so `x/a-b` comes before everything under `x/a/`.
+        assert_eq!(fs.list("x/", "", 0).unwrap().0, ["x/a-b", "x/a/1"]);
+        assert_eq!(
+            fs.list("x/", "", 1).unwrap(),
+            (vec!["x/a-b".to_owned()], "x/a-b".to_owned())
+        );
+        assert_eq!(
+            fs.list("x/", "x/a-b", 1).unwrap(),
+            (vec!["x/a/1".to_owned()], String::new())
+        );
+        // Directories that cannot be read stand before the token and after the page: a walk that opened one would fail. (A
+        // process with CAP_DAC_READ_SEARCH reads them anyway, and then the case proves the order only.)
+        let shut = |name: &str, mode: u32| {
+            std::fs::set_permissions(t.path().join(name), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        for d in ["a", "b", "f"] {
+            shut(d, 0o000);
+        }
+        let page = fs.list("", "c/1", 1);
+        for d in ["a", "b", "f"] {
+            shut(d, 0o750);
+        }
+        assert_eq!(page.unwrap(), (vec!["d/1".to_owned()], "d/1".to_owned()));
+    }
+
+    #[test]
+    fn a_sweep_keeps_the_temporary_file_of_a_live_writer_and_removes_an_old_one() {
+        let t = root();
+        // Two drivers on one root: the first is in the middle of a write when the second starts and sweeps.
+        let (one, two) = (Fs::open(t.path()).unwrap(), Fs::open(t.path()).unwrap());
+        let d = one.dir(&["w"], true).unwrap();
+        let (live, _) = write_tmp(&d, b"in flight").unwrap();
+        let old = t.path().join("w/.tmp-7-7");
+        std::fs::write(&old, b"crash").unwrap();
+        age(&old);
+        assert_eq!(two.sweep().unwrap(), 1);
+        assert!(!old.exists());
+        // The first writer's link still finds its file.
+        rustix::fs::linkat(&d, live.as_str(), &d, "obj", AtFlags::empty()).unwrap();
+        assert_eq!(one.get("w/obj").unwrap().0, b"in flight");
+        // The names are random, so two writers never share one, whatever their pids.
+        let (other, _) = write_tmp(&d, b"in flight").unwrap();
+        assert_ne!(live, other);
+        assert_eq!(live.len(), TMP.len() + 32, "{live}");
     }
 
     #[test]

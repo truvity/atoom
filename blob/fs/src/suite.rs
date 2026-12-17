@@ -155,35 +155,87 @@ pub fn run_temp() -> Result<()> {
     ensure!(wins == 1, "{wins} puts won under one tag, want 1");
     println!("ok: puts of two drivers are ordered by flock");
 
-    // A restart removes only the driver's own temporary names.
+    // A restart removes only temporary names, and only those last written over an hour ago: a younger one may be a live write of
+    // another driver on the same root.
     std::fs::create_dir_all(dir.path().join("sw/deep"))?;
-    for keep in [
+    let hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let keep = [
         "sw/.tmp-x-1",
         "sw/.tmp-1",
         "sw/.tmpfoo",
         "sw/.tmp-1-2-3",
+        "sw/.tmp-0123456789abcdef0123456789abcde",
+        "sw/.tmp-0123456789ABCDEF0123456789ABCDEF",
         "sw/data",
-    ] {
-        std::fs::write(dir.path().join(keep), b"k")?;
+    ];
+    for k in keep {
+        std::fs::write(dir.path().join(k), b"k")?;
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(k))?
+            .set_modified(hours_ago)?;
     }
-    for gone in ["sw/.tmp-12-3", "sw/deep/.tmp-4-5"] {
-        std::fs::write(dir.path().join(gone), b"t")?;
+    let young = [
+        "sw/.tmp-77-7",
+        "sw/deep/.tmp-0123456789abcdef0123456789abcdef",
+    ];
+    for y in young {
+        std::fs::write(dir.path().join(y), b"t")?;
     }
-    ensure!(fs.sweep()? == 2, "sweep removed another count");
-    for keep in [
-        "sw/.tmp-x-1",
-        "sw/.tmp-1",
-        "sw/.tmpfoo",
-        "sw/.tmp-1-2-3",
-        "sw/data",
-    ] {
-        ensure!(dir.path().join(keep).exists(), "sweep removed {keep}");
+    let gone = [
+        "sw/.tmp-12-3",
+        "sw/deep/.tmp-4-5",
+        "sw/deep/.tmp-fedcba9876543210fedcba9876543210",
+    ];
+    for g in gone {
+        std::fs::write(dir.path().join(g), b"t")?;
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(g))?
+            .set_modified(hours_ago)?;
     }
-    ensure!(
-        !dir.path().join("sw/.tmp-12-3").exists(),
-        "sweep left a temporary file"
-    );
+    let swept = fs.sweep()?;
+    ensure!(swept == 3, "sweep removed {swept}, want 3");
+    for k in keep.iter().chain(young.iter()) {
+        ensure!(dir.path().join(k).exists(), "sweep removed {k}");
+    }
+    for g in gone {
+        ensure!(!dir.path().join(g).exists(), "sweep left {g}");
+    }
     println!("ok: sweep");
+
+    // A path has at most MAX_DEPTH segments; one at the limit is created, read, listed and swept beside, and one deeper is refused.
+    let dirs: Vec<String> = (1..crate::MAX_DEPTH).map(|i| format!("z{i}")).collect();
+    let deepest = format!("{}/f", dirs.join("/"));
+    let over = format!("{}/z/f", dirs.join("/"));
+    let tag = fs.create(&deepest, b"deep")?;
+    ensure!(
+        fs.get(&deepest)? == (b"deep".to_vec(), tag),
+        "get at the maximum depth"
+    );
+    let (listed, _) = fs.list("z1/", "", 0)?;
+    ensure!(
+        listed == [deepest.clone()],
+        "list at the maximum depth: {listed:?}"
+    );
+    refused!(fs.create(&over, b"x"), Error::Path);
+    refused!(fs.get(&over), Error::Path);
+    refused!(
+        fs.list(&format!("{}/z/", dirs.join("/")), "", 0),
+        Error::Path
+    );
+    let stale = dir.path().join(dirs.join("/")).join(".tmp-9-9");
+    std::fs::write(&stale, b"t")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)?
+        .set_modified(hours_ago)?;
+    ensure!(fs.sweep()? == 1, "sweep at the maximum depth");
+    ensure!(
+        !stale.exists(),
+        "sweep left a temporary file at the maximum depth"
+    );
+    println!("ok: path depth");
 
     // No path leaves the root.
     let outside = tempfile::tempdir()?;

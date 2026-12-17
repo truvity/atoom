@@ -49,6 +49,8 @@ const (
 	PathMax = 1024
 	// SegmentMax is the most bytes of one segment of a path.
 	SegmentMax = 255
+	// DepthMax is the most segments of a path, as for every blob driver; a prefix counts its last, partial segment.
+	DepthMax = 32
 	// DefaultPage is the size of a page of List when the caller asks for 0.
 	DefaultPage = 1000
 	// PageMax is the largest page of List; a larger page size is taken as this.
@@ -166,9 +168,9 @@ func Run(ctx context.Context, opts Options, host Host) error {
 }
 
 // validPath says whether p is a path of the contract: segments joined by "/", none empty (the last may be, in a prefix), none starting
-// with a dot, none holding NUL, none over SegmentMax bytes, the whole at most PathMax bytes.
+// with a dot, none holding NUL, none over SegmentMax bytes, at most DepthMax segments, the whole at most PathMax bytes.
 func validPath(p string, prefix bool) bool {
-	if len(p) > PathMax {
+	if len(p) > PathMax || strings.Count(p, "/") >= DepthMax {
 		return false
 	}
 	parts := strings.Split(p, "/")

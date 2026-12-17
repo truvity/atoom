@@ -10,6 +10,6 @@
 //! The directory itself ([`Fs`]) is the library `atoom-blob-fsdir`, which `blob/fsreadonly` shares; this crate adds the backend
 //! suite ([`suite`]) and the thin main `blob-fs`. [`service::Service`]`(fs).router()` is the ConnectRPC handler.
 
-pub use atoom_blob_fsdir::{Error, Fs, MAX_POINTERS, service};
+pub use atoom_blob_fsdir::{Error, Fs, MAX_DEPTH, MAX_POINTERS, service};
 
 pub mod suite;
