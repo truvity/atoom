@@ -34,7 +34,9 @@
 // A host that wants the first path therefore needs RLIMIT_MEMLOCK unlimited (a systemd unit says LimitMEMLOCK=infinity), or
 // CAP_IPC_LOCK (AmbientCapabilities=CAP_IPC_LOCK); a container needs the same of its runtime. MCL_FUTURE also means that a later
 // mapping that the limit does not allow (a new thread stack, a growing heap) fails: size the limit for the host, and do not set
-// it near the size of the process.
+// it near the size of the process. On the mlocked path with a finite RLIMIT_MEMLOCK, heap growth past the limit fails in mmap, and
+// that is a fatal error of the Go runtime. This is intended: the process stops rather than run with memory that is not locked, so
+// it fails closed, and it is not a bug to fix by loosening the lock.
 //
 // A host that has neither takes the second path if it has no swap. "No swap" is judged from two files and both must agree:
 // /proc/swaps has its header line and nothing after it, and /proc/meminfo has SwapTotal with a number and the unit kB, and the

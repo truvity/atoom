@@ -20,7 +20,8 @@ type Locked struct {
 
 // NewLocked maps at least size octets, rounded up to whole pages, and locks them. The octets are zero. It fails, and holds no
 // mapping, when the memory cannot be mapped, locked or kept out of dumps; the message names which. A failed mlock is usually
-// RLIMIT_MEMLOCK: Process needs the limit unlimited too.
+// RLIMIT_MEMLOCK. A Locked fits the default limit (8 MiB) for a few pages, so it needs no privilege; Process falls back to the no-swap
+// path when the lock of the whole process is refused, and a Locked never does.
 func NewLocked(size int) (*Locked, error) {
 	if size <= 0 {
 		return nil, errors.New("harden: a locked mapping needs a size above 0")

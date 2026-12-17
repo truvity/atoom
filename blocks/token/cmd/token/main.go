@@ -31,12 +31,12 @@
 // the ring's interval and an overlap of at most token.SealOverlap (a few seconds), or the server does not start. --installation is the installation of
 // the encryption context, and the seal block's own.
 //
-// A server that hosts its seal block here (--role server with --key-socket) opens the wrapped pairs in this process, so it first
-// hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file, no heap profile or debug
-// endpoint, and the memory out of swap (all locked, or a host with no swap that a watcher keeps checking), and it exits with status 1 when
-// a step fails (a host that has swap needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK). When the watcher finds swap, the main stops
-// serving, which closes the hosted seal block and zeroes its opened keys, and exits with status 70.
-// A server over --seal-socket opens nothing, and a minter only makes pairs through the root: neither hardens, and the seal host does.
+// A server that hosts its seal block here (--role server with --key-socket) opens the wrapped pairs in this process, and a minter
+// (--role minter) holds the only credential that can mint, so each first hardens the process (github.com/truvity/atoom/common/harden,
+// record 0049): non-dumpable, no core file, no heap profile or debug endpoint, and the memory out of swap (all locked, or a host with no
+// swap that a watcher keeps checking), and it exits with status 1 when a step fails (a host that has swap needs RLIMIT_MEMLOCK unlimited
+// or CAP_IPC_LOCK). When the watcher finds swap, the main stops serving, which closes a hosted seal block and zeroes its opened keys,
+// and exits with status 70. A server over --seal-socket opens nothing in this process, and the seal host hardens itself: it does not.
 //
 // The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers. The guard is the access rule of this main: every caller it admits may sign by every purpose, so a host
@@ -183,13 +183,13 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "token serve:", err)
 		return 2
 	}
-	// A server that hosts its seal block here opens the wrapped pairs in this process: it holds opened keys, so it is hardened before
-	// the block is made (record 0049). A server over --seal-socket opens nothing (the seal host does, and hardens itself), and a minter
-	// only makes pairs through the root and holds none.
-	if server && *keySocket != "" {
+	// A server that hosts its seal block here opens the wrapped pairs in this process, and a minter holds the only credential that can
+	// mint (and a later form of minting would put plaintext in it): both are hardened before anything else is made (record 0049). A
+	// server over --seal-socket opens nothing here (the seal host opens the pairs, and hardens itself), so it is not hardened.
+	if minter || (server && *keySocket != "") {
 		// When the watcher of the no-swap path finds swap (harden.OnSwapLoss), the hook ends the serving context and gives the return of
-		// serve a moment: closing the hosted seal block (the deferred closeSeal) zeroes the opened scalars. The process exits right after
-		// the hook, with harden.ExitCodeSwapLoss. Registered before Process, so that no window is open without it.
+		// serve a moment: closing the hosted seal block, if any (the deferred closeSeal), zeroes the opened scalars. The process exits
+		// right after the hook, with harden.ExitCodeSwapLoss. Registered before Process, so that no window is open without it.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()

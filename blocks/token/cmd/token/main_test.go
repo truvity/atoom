@@ -75,9 +75,10 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// TestOnlyAServerThatHostsItsSealBlockHardensTheProcess: a server over --key-socket opens the wrapped pairs in this process and so
-// hardens it first (record 0049), and does not start when a step fails; a server over --seal-socket and a minter open none.
-func TestOnlyAServerThatHostsItsSealBlockHardensTheProcess(t *testing.T) {
+// TestTheMinterAndTheServerThatHostsItsSealBlockHardenTheProcess: a server over --key-socket opens the wrapped pairs in this process
+// and a minter holds the credential that mints, so each hardens the process first (record 0049) and does not start when a step fails;
+// a server over --seal-socket opens nothing here, the seal host hardens itself, and it does not.
+func TestTheMinterAndTheServerThatHostsItsSealBlockHardenTheProcess(t *testing.T) {
 	dir := shortDir(t)
 	decl := wrappedDeclaration(t, dir)
 	base := []string{"--socket", dir + "/t", "--purposes", decl, "--installation", "i", "--store-socket", dir + "/s"}
@@ -111,8 +112,15 @@ func TestOnlyAServerThatHostsItsSealBlockHardensTheProcess(t *testing.T) {
 	if _, msg := attempt(true, "--role", "server", "--seal-socket", dir+"/q"); calls != 0 || strings.Contains(msg, "cannot be locked") {
 		t.Fatalf("a server over --seal-socket hardened (%d calls, %q)", calls, msg)
 	}
-	if _, msg := attempt(true, "--role", "minter", "--key-socket", dir+"/k"); calls != 0 || strings.Contains(msg, "cannot be locked") {
-		t.Fatalf("a minter hardened (%d calls, %q)", calls, msg)
+	// A minter holds the only credential that can mint, so it hardens too, over --key-socket or --root-socket.
+	for _, root := range []string{"--key-socket", "--root-socket"} {
+		code, msg := attempt(true, "--role", "minter", root, dir+"/k")
+		if code != 1 || calls != 1 || !strings.Contains(msg, "the memory cannot be locked") {
+			t.Fatalf("a minter over %s, a step failing: exit %d, %d calls, %q; want exit 1, 1 call and the step's error", root, code, calls, msg)
+		}
+		if _, msg := attempt(false, "--role", "minter", root, dir+"/k"); calls != 1 || !strings.Contains(msg, "process hardened: dumpable: set") {
+			t.Fatalf("a minter over %s, all steps applied: %d calls, %q; want 1 call and the report in the start line", root, calls, msg)
+		}
 	}
 }
 
