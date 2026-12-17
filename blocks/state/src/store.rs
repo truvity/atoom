@@ -97,6 +97,9 @@ pub(crate) struct Declared {
     /// The engine behind the driver, as it names itself; empty for a driver that does not serve `Capabilities`.
     pub(crate) store: String,
     pub(crate) durability: Durability,
+    /// Whether the driver keeps the change log (`Capabilities.tail_log`): it serves `TailLog` and accepts a put or a delete with `log`
+    /// set. A driver that does not serve `Capabilities` is taken to keep it, as the store port says of every optional call.
+    pub(crate) tail_log: bool,
     /// Whether the driver serves `Add`, each as one conditional write. A driver that does not serve `Capabilities` predates the
     /// counter call, and is taken to serve none (record 0041).
     pub(crate) counter: bool,
@@ -161,6 +164,7 @@ impl Store {
                         .durability
                         .as_known()
                         .unwrap_or(Durability::DURABILITY_UNSPECIFIED),
+                    tail_log: c.tail_log,
                     counter: c.counter,
                     counter_idempotent: c.counter_idempotent,
                 })
@@ -168,6 +172,7 @@ impl Store {
             Err(e) if e.code == ErrorCode::Unimplemented => Ok(Declared {
                 store: String::new(),
                 durability: Durability::DURABILITY_UNSPECIFIED,
+                tail_log: true,
                 counter: false,
                 counter_idempotent: false,
             }),

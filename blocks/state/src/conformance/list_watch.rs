@@ -462,6 +462,8 @@ struct Knobs {
     /// The tail waits this long before it yields each row (zero: it does not): a tail that shows one row at a time, so that every run
     /// of a watch has one row, on every platform.
     trickle: Duration,
+    /// `Capabilities` says the driver keeps no change log.
+    no_tail_log: bool,
     /// `Capabilities` says the driver serves no counter (record 0041).
     no_counter: bool,
     /// `Add` answers `unimplemented`, whatever `Capabilities` says.
@@ -545,6 +547,11 @@ impl Rig {
         self.knobs().weak_lag = lag;
     }
 
+    /// `Capabilities` says the driver keeps no change log.
+    pub(super) fn set_no_tail_log(&self) {
+        self.knobs().no_tail_log = true;
+    }
+
     /// `Capabilities` says the driver serves no counter.
     pub(super) fn set_no_counter(&self) {
         self.knobs().no_counter = true;
@@ -578,6 +585,9 @@ impl ItemService for Rig {
             .capabilities(request.to_owned_message())
             .await?
             .into_owned();
+        if self.knobs().no_tail_log {
+            c.tail_log = false;
+        }
         if self.knobs().no_counter {
             c.counter = false;
         }

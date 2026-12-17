@@ -5,6 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Changed
+
+- **`blocks/state`: a watchable kind over a store that keeps no change log refuses the start.** A write of a watchable durable or temp kind is logged and its watch tails the store's change log, and a driver that keeps none (`store/dynamodb`, which declares `Capabilities.tail_log` false) refuses a put or a delete with `log` set. The block started over such a driver and refused the first write of a watchable kind; it now reads `tail_log` from `Capabilities` at the start, with the durability and the counter, and refuses the start with `StartError::TailLog`, which names the binding (`durable` or `temp`), every watchable kind it holds and the store: "the watchable kinds [\"Note\", \"Wrap\"] are kept by the durable binding, whose store \"dynamodb\" keeps no change log". A binding with no watchable kind still takes such a driver, and a driver that does not serve `Capabilities` is taken to keep the log, as the store port says and as the Go registry's `driver.Require{TailLog: true}` takes it. The thin main `block-state` refuses the same start. The state kit gains `watchable_kind_needs_a_log`. See [the storage classes](blocks/state/docs/state-block.md#the-storage-classes).
+
+### Upgrade (breaking)
+
+- **`blocks/state` (Rust):** `StartError` has a new variant, `TailLog`; a `match` on it needs an arm for it. A host that binds a watchable kind to a store that keeps no change log no longer starts: bind that class to a store that keeps the log, or declare the kind not watchable.
+
 ## v0.20.0 - 2026-12-17
 
 One version for the whole repository: every library is tagged 0.20.0, changed or not.

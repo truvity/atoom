@@ -430,6 +430,7 @@ pub async fn suite(store: Client) -> Vec<Case> {
         run_case("two_declarations_collide", collide(&store)).await,
         run_case("lossy_store_refused_for_durable", lossy_refused(&store)).await,
         run_case("unbound_class_refused", unbound(&store)).await,
+        run_case("watchable_kind_needs_a_log", Box::pin(needs_a_log(&store))).await,
         run_case("start_is_heard", started(&store)).await,
         run_case("deny_by_default", deny_by_default(&store)).await,
         run_case("refusal_names_its_rule", names_its_rule(&store)).await,
@@ -533,6 +534,56 @@ async fn unbound(store: &Client) -> anyhow::Result<()> {
         Err(e) => bail!("refused for another reason: {e}"),
         Ok(_) => bail!("started with a temp kind and no temp binding"),
     }
+}
+
+/// The start of the block over `durable` and `temp` with `declaration` and the kit's config.
+async fn start_over(
+    declaration: Declaration,
+    durable: &Client,
+    temp: &Client,
+) -> anyhow::Result<Result<(), StartError>> {
+    let config = KitConfig::new()?;
+    let opts = Options::new(new_scope(), KitRules, identify)
+        .declare(declaration)
+        .durable(Binding::new(durable.clone()).allow_lossy_for_durable())
+        .temp(Binding::new(temp.clone()))
+        .config(config.binding()?)
+        .secrets(config.source.client());
+    Ok(Box::pin(start(opts)).await.map(|_| ()))
+}
+
+/// A watchable kind needs a store that keeps the change log: over a store that declares none (`Capabilities.tail_log` false) the start
+/// is refused, naming the binding, every watchable kind it holds and the store; with no watchable kind the same store starts, and so does
+/// a store that keeps the log with every kind.
+async fn needs_a_log(store: &Client) -> anyhow::Result<()> {
+    let (no_log, rig) = super::list_watch::rig(store);
+    rig.set_no_tail_log();
+    for (durable, temp, class, kinds) in [
+        (&no_log, store, "durable", vec!["Note", "Wrap"]),
+        (store, &no_log, "temp", vec!["Signal", "Claim", "Lease"]),
+    ] {
+        match start_over(declaration(), durable, temp).await? {
+            Err(StartError::TailLog {
+                class: c,
+                kinds: k,
+                store: s,
+            }) => ensure!(
+                c == class && k == kinds && !s.is_empty(),
+                "refused for the {c} binding, kinds {k:?}, store {s:?}; want the {class} binding, kinds {kinds:?}"
+            ),
+            Err(e) => bail!("refused for another reason: {e}"),
+            Ok(()) => bail!("started with watchable {class} kinds over a store that keeps no log"),
+        }
+    }
+    let mut quiet = declaration();
+    quiet.kinds.retain(|k| !k.watchable);
+    start_over(quiet, &no_log, &no_log)
+        .await?
+        .map_err(|e| anyhow::anyhow!("no watchable kind, over a store that keeps no log: {e}"))?;
+    start_over(declaration(), store, store)
+        .await?
+        .map_err(|e| anyhow::anyhow!("watchable kinds, over a store that keeps the log: {e}"))?;
+    Ok(())
 }
 
 /// The events hook hears the start, with the scope and the declarations, then the config loaded, with each document's kind and seq.

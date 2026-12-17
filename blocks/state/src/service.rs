@@ -37,7 +37,7 @@ use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rul
 use crate::lease;
 use crate::registry::{DeclarationError, Kind, Registry, duration_of};
 use crate::secret::{SecretError, Secrets, secret_name};
-use crate::store::{AddError, Binding, Store, StoreError};
+use crate::store::{AddError, Binding, Declared, Store, StoreError};
 use crate::watch::{self, LogWatch, Slots};
 
 /// A write batch holds at most this many operations.
@@ -211,6 +211,16 @@ pub enum StartError {
         /// The store as the driver names itself; empty for a driver that names none.
         store: String,
     },
+    /// A watchable kind is bound to a store driver that keeps no change log (the store port's `TailLog`, `Capabilities.tail_log`): its
+    /// writes could not be logged, nor its watches served.
+    TailLog {
+        /// The class of the binding that holds the kinds: `durable` or `temp`.
+        class: &'static str,
+        /// Every watchable kind of that binding.
+        kinds: Vec<String>,
+        /// The store as the driver names itself.
+        store: String,
+    },
     /// A store driver did not answer at the start.
     Store {
         /// The class of its binding.
@@ -236,6 +246,14 @@ impl fmt::Display for StartError {
             StartError::Counter { class, kind, store } => write!(
                 f,
                 "the counter kind {kind:?} is kept by the {class} binding, whose store {store:?} does not serve counters"
+            ),
+            StartError::TailLog {
+                class,
+                kinds,
+                store,
+            } => write!(
+                f,
+                "the watchable kinds {kinds:?} are kept by the {class} binding, whose store {store:?} keeps no change log"
             ),
             StartError::Store { class } => {
                 write!(f, "the store of the {class} class did not answer")
@@ -279,8 +297,8 @@ fn valid_idempotency_key(key: &str) -> bool {
 /// # Errors
 ///
 /// A [`StartError`]: a scope that is not a part, a declaration that is refused, a kind with no binding for its class, a durable
-/// binding that is not `strict`, a counter kind bound to a driver that does not serve counters, a driver that does not answer, or
-/// config that does not load.
+/// binding that is not `strict`, a counter kind bound to a driver that does not serve counters, a watchable kind bound to a driver that
+/// keeps no change log, a driver that does not answer, or config that does not load.
 pub async fn start(o: Options) -> Result<StateBlock, StartError> {
     if !valid_part(&o.scope) {
         return Err(StartError::Scope);
@@ -303,8 +321,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
         }
     }
     let mut names = (None, None);
-    // What each store says of the counter call, with its name.
-    let mut counters: [Option<(bool, String)>; 2] = [None, None];
+    // What each store declares (durable, temp), for the kinds it holds.
+    let mut declared: [Option<Declared>; 2] = [None, None];
     let durable = match &o.durable {
         Some(b) => {
             let mut s = Store::new(b, "durable");
@@ -328,8 +346,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
                     },
                 });
             }
-            counters[0] = Some((d.counter, d.store.clone()));
-            names.0 = Some(d.store);
+            names.0 = Some(d.store.clone());
+            declared[0] = Some(d);
             Some(s)
         }
         None => None,
@@ -342,8 +360,8 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
                 .await
                 .map_err(|_| StartError::Store { class: "temp" })?;
             s.declare(&d);
-            counters[1] = Some((d.counter, d.store.clone()));
-            names.1 = Some(d.store);
+            names.1 = Some(d.store.clone());
+            declared[1] = Some(d);
             Some(s)
         }
         None => None,
@@ -359,14 +377,35 @@ pub async fn start(o: Options) -> Result<StateBlock, StartError> {
             .iter()
             .find(|k| k.class == Class::CLASS_COUNTER && k.store_class() == class)
         {
-            let (serves, store) = counters[i].clone().unwrap_or_default();
-            if !serves {
+            let d = declared[i].as_ref();
+            if !d.is_some_and(|d| d.counter) {
                 return Err(StartError::Counter {
                     class: name,
                     kind: k.name.clone(),
-                    store,
+                    store: d.map(|d| d.store.clone()).unwrap_or_default(),
                 });
             }
+        }
+    }
+    // A write of a watchable kind is logged, and its watch tails the change log: a store that keeps no log would refuse the first such
+    // write, so the block refuses the start instead, as the registry of a Go host refuses a binding that requires `tail_log`.
+    for (i, class, name) in [
+        (0, Class::CLASS_DURABLE, "durable"),
+        (1, Class::CLASS_TEMP, "temp"),
+    ] {
+        let kinds: Vec<String> = registry
+            .kinds()
+            .iter()
+            .filter(|k| k.watchable && k.store_class() == class)
+            .map(|k| k.name.clone())
+            .collect();
+        let d = declared[i].as_ref();
+        if !kinds.is_empty() && !d.is_some_and(|d| d.tail_log) {
+            return Err(StartError::TailLog {
+                class: name,
+                kinds,
+                store: d.map(|d| d.store.clone()).unwrap_or_default(),
+            });
         }
     }
     // Every config kind is loaded now: the block never serves a config kind without its document.
