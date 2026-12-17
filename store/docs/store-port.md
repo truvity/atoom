@@ -111,7 +111,7 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 | `unimplemented` | `idempotency_key` | an `Add` with an idempotency key on a driver that declares `counter_idempotent: false` |
 | `resource_exhausted` | `ceiling` | an `Add` whose sum would pass its ceiling (`ceiling`); nothing is written |
 | `unimplemented` | | `Add` on a driver that declares `counter: false` |
-| `unavailable` | `engine` | the engine is down or cannot answer at the asked level; the message is the reason only, never the engine's text |
+| `unavailable` | `engine` | the engine is down or cannot answer at the asked level, or the outcome of a write is unknown to the driver (an answer lost after the request was sent): such a write may have been applied, and a caller reads to learn which. A refusal that says nothing was written (`aborted`, `resource_exhausted`) is never given for a write the driver cannot know the outcome of. The message is the reason only, never the engine's text |
 
 ## Drivers
 

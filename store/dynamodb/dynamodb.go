@@ -64,6 +64,9 @@ const TTLAttribute = attrTTL
 const DefaultTable = "atoom-store"
 
 // API is the part of the DynamoDB client that the driver calls. *dynamodb.Client satisfies it; a test passes a client of its own.
+// The driver passes its single-item conditional writes (PutItem, DeleteItem, UpdateItem) an option that lets the client's retryer send
+// one again only after an answer that says it was not applied; a client of the host's own that retries by itself must do the same, or
+// the driver may take its own write for another writer's.
 type API interface {
 	GetItem(ctx context.Context, in *awsdynamodb.GetItemInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.GetItemOutput, error)
 	BatchGetItem(ctx context.Context, in *awsdynamodb.BatchGetItemInput, opts ...func(*awsdynamodb.Options)) (*awsdynamodb.BatchGetItemOutput, error)

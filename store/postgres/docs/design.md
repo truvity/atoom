@@ -8,7 +8,7 @@ One set of tables per store, in a PostgreSQL schema the host names (`--schema`, 
 
 | Table | Holds |
 | --- | --- |
-| `items` | the items: `key` (text, collation `C`), `version`, `value` (bytea), `expires_at` (milliseconds since the epoch, or null), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
+| `items` | the items: `key` (text, collation `C`), `version`, `value` (bytea), `expires_at` (milliseconds since the epoch, or null, as `rules::ts_to_ms` of the Rust engines makes it: the nanoseconds rounded down, and a timestamp beyond what 64 bits of milliseconds hold saturates at the bound; a put answers the expiry the row holds), `logged` (written with a log row), `counter` (the counter `Add` keeps beside the value; 0 after a put) |
 | `keys` | the idempotency keys of the adds that made a counter: `(key, idem, counter, version, n)`, the counter and the version that add answered and `n`, an identity that orders the keys of an item by age (the index `keys_by_age`): the add that records a key past the newest N (`Options.IdempotencyKeys`, 128 by default, at most 4096; `counter_idempotent_keys`) deletes the oldest of the item in its statement, and no add is refused for the number of keys; deleted with its item (`ON DELETE CASCADE`: a delete, the sweeper), and by a put and by an add over an expired item. A store made before it gains the table when the driver starts (`EnsureSchema`); the schema version is still 1 |
 | `entries` | one row per index entry: `(name, value, key)`, deleted with its item |
 | `log` | the change log: `seq`, `key`, `version`, `deleted`, `logged_at` (the driver's clock, used only to trim old rows) |

@@ -163,6 +163,42 @@ func TestTimestampsKeepAMillisecond(t *testing.T) {
 	}
 }
 
+// tsToMs is rules::ts_to_ms of the Rust engines: saturating, and the nanoseconds rounded down. The wrapping form answered the far future as
+// the far past and the other way round, and rounded a negative fraction of a millisecond towards zero.
+func TestTimestampsSaturateAndRoundDownAsTheRustEnginesDo(t *testing.T) {
+	for _, tc := range []struct {
+		seconds int64
+		nanos   int32
+		want    int64
+	}{
+		{math.MaxInt64 / 1000, 807_000_000, math.MaxInt64},
+		{math.MaxInt64 / 1000, 807_999_999, math.MaxInt64},
+		{math.MaxInt64 / 1000, 808_000_000, math.MaxInt64},
+		{math.MaxInt64/1000 + 1, 0, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt32, math.MaxInt64},
+		{math.MinInt64 / 1000, -808_000_000, math.MinInt64},
+		{math.MinInt64 / 1000, -809_000_000, math.MinInt64},
+		{math.MinInt64/1000 - 1, 0, math.MinInt64},
+		{math.MinInt64, math.MinInt32, math.MinInt64},
+		{0, -1, -1},
+		{0, -1_000_000, -1},
+		{0, -1_000_001, -2},
+		{-1, 500_000_000, -500},
+		{0, 1_999_999, 1},
+		{1_700_000_000, 123_456_789, 1_700_000_000_123},
+	} {
+		if got := tsToMs(&timestamppb.Timestamp{Seconds: tc.seconds, Nanos: tc.nanos}); got != tc.want {
+			t.Errorf("(%d s, %d ns) is %d ms, want %d", tc.seconds, tc.nanos, got, tc.want)
+		}
+	}
+}
+
+func TestTheTimeToLiveOfTheLargestExpiryDoesNotOverflow(t *testing.T) {
+	if got, want := ttlSeconds(math.MaxInt64), int64(math.MaxInt64/1000+1); got != want {
+		t.Fatalf("ttlSeconds(MaxInt64) = %d, want %d", got, want)
+	}
+}
+
 func TestIndexEntriesOfAnItemAndOfAValueAreInDifferentPartitions(t *testing.T) {
 	a := entryPKBytes(entry{"n", []byte("v")})
 	b := entryPKBytes(entry{"n", []byte("w")})

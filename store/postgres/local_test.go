@@ -371,6 +371,40 @@ func TestAPutIsReadBackAsWritten(t *testing.T) {
 	}
 }
 
+// An expiry beyond what milliseconds in 64 bits hold saturates, as rules::ts_to_ms of the Rust engines does: the item is live, the put
+// answers the expiry the row holds (and so does a read), and a counter made with it keeps counting. The driver used to wrap: the row was
+// stored already expired, the put echoed the request's expiry, and every add started the counter again.
+func TestAnExpiryOutOfRangeSaturates(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	far := &timestamppb.Timestamp{Seconds: math.MaxInt64/1000 + 1}
+	res, err := s.c.Transact(ctx, connect.NewRequest(&storev1alpha1.TransactRequest{Puts: []*storev1alpha1.Put{{Key: []byte("x/1"), ExpiresAt: far}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := func(what string, ts *timestamppb.Timestamp) {
+		t.Helper()
+		if ts.GetSeconds() != math.MaxInt64/1000 || ts.GetNanos() != 807_000_000 {
+			t.Fatalf("%s: expiry %d s %d ns, want the largest one milliseconds hold", what, ts.GetSeconds(), ts.GetNanos())
+		}
+	}
+	want("the put's answer", res.Msg.GetItems()[0].GetExpiresAt())
+	got, err := s.c.Get(ctx, connect.NewRequest(&storev1alpha1.ItemGetRequest{Key: []byte("x/1"), Linearizable: true}))
+	if err != nil {
+		t.Fatalf("the item is absent: %v", err)
+	}
+	want("the read", got.Msg.GetItem().GetExpiresAt())
+	for i := range 2 {
+		add, err := s.c.Add(ctx, connect.NewRequest(&storev1alpha1.AddRequest{Key: []byte("x/c"), Delta: 1, Ceiling: 10, ExpiresAt: far}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if add.Msg.GetCounter() != int64(i+1) {
+			t.Fatalf("add %d answered counter %d", i+1, add.Msg.GetCounter())
+		}
+	}
+}
+
 // The driver's lines go to the host's logger (Options.Logger), with no key or value in them.
 func TestARefusalIsLoggedToTheHostsLogger(t *testing.T) {
 	rec := &recorder{}

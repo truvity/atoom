@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"net"
 	"time"
 
@@ -20,8 +21,32 @@ import (
 // msToTime is the time of a number of milliseconds since the epoch; tsToMs is the other way (the engines keep expiry in milliseconds).
 func msToTime(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 
+// tsToMs is rules::ts_to_ms of the Rust engines, to the bit: the seconds times 1000 plus the nanoseconds divided by 1,000,000 rounded
+// down (towards minus infinity), each step saturating at the bounds of int64 instead of wrapping. A timestamp beyond what milliseconds in
+// 64 bits hold is the bound, never a value on the other side of zero.
 func tsToMs(t *timestamppb.Timestamp) int64 {
-	return t.GetSeconds()*1000 + int64(t.GetNanos())/1_000_000
+	s := t.GetSeconds()
+	var ms int64
+	switch {
+	case s > math.MaxInt64/1000:
+		ms = math.MaxInt64
+	case s < math.MinInt64/1000:
+		ms = math.MinInt64
+	default:
+		ms = s * 1000
+	}
+	n := int64(t.GetNanos())
+	sub := n / 1_000_000
+	if n%1_000_000 < 0 {
+		sub-- // floor, as div_euclid by a positive divisor
+	}
+	switch {
+	case sub > 0 && ms > math.MaxInt64-sub:
+		return math.MaxInt64
+	case sub < 0 && ms < math.MinInt64-sub:
+		return math.MinInt64
+	}
+	return ms + sub
 }
 
 func (s *Service) nowMs() int64 { return s.now().UnixMilli() }

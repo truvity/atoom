@@ -39,8 +39,13 @@ One table, on-demand billing, no secondary index, two binary key attributes.
 2. Every key the request names is read with a strongly consistent `BatchGetItem`.
 3. Each condition is judged on what was read, in order; the first that fails is `aborted` (`version`) with `conditions[i]`. An expired item is absent to a condition.
 4. The writes are planned. A put writes version `old + 1` (1 when nothing is there; over an item past its expiry that nothing has freed, the version continues: it never goes back), with the guard "the item is still at the version that was read, or still absent". A delete of an item that is there removes it and its index entries, with the same guard. A condition on a key that no write touches is a `ConditionCheck` with the guard. The entries of a put that are new, or that change their time to live, are written; the entries of the item it replaces that the put no longer declares are deleted.
-5. One write that is a put or a delete is one conditional call; more is one `TransactWriteItems`.
+5. One write that is a put or a delete is one conditional call; more is one `TransactWriteItems`, with a `ClientRequestToken` that the driver draws for the plan.
 6. If a guard fails (another writer changed a key since step 2) or the transaction conflicts with another, nothing was written and the driver goes back to step 2, up to eight times with a short growing wait. A request that kept losing is `unavailable` (`engine`); one whose condition no longer holds on the new read is `aborted` (`version`). So of takers racing for one key with one condition, one wins each round and the others are refused on the state the winner left.
+
+**A write whose outcome is unknown is `unavailable`, never `aborted`.** Step 6 is right only when a failed guard answers the one write that was sent. The AWS SDK sends a request again on its own after some errors, and some of them (a 5xx, a timeout, a connection that dropped) come after DynamoDB may have applied the request; the guard of the request sent again would then fail on the driver's own write, and step 3 would judge the caller's condition on it. So:
+
+- **A single conditional call** (`PutItem`, `DeleteItem`, and the `UpdateItem` of `Add`) carries no idempotency token. The driver lets the SDK send it again only after an answer that says it was not applied: a throttle (`ProvisionedThroughputExceededException`, `ThrottlingException`, `RequestLimitExceeded`), a conflict with a transaction (`TransactionConflictException`, `ReplicatedWriteConflictException`), or a connection that could not be made. Any other error is `unavailable` (`engine`): the write may or may not have been applied, and the caller reads to learn which.
+- **A `TransactWriteItems`** keeps its token across every send of the plan, the SDK's retries and the driver's own. DynamoDB answers a repeat of a token whose transaction committed with success and applies nothing (for ten minutes after the first), so a cancellation of a send of the token is a fact: the transaction was not applied. A `TransactionInProgressException` (the token's transaction is still running) is sent again under the same token, four times with a short growing wait after the SDK's own retries of it; a transaction still in progress after that is `unavailable` (`engine`). The driver never takes it for a lost race: reading before it commits and planning again under another token would judge the caller's conditions on its own write.
 
 ## Counters
 
@@ -51,6 +56,8 @@ When the condition fails, the driver looks at the item the failure returns (`Ret
 - a live item above the bound is the refusal `resource_exhausted/ceiling`, and nothing was written;
 - an absent item, or one past its expiry, is made by one `PutItem` with the counter `delta` and the add's expiry, guarded on the version that was read (or on absence), as a `Transact` put is; the index entries of an expired item are deleted in the same `TransactWriteItems`;
 - a guard that fails (another writer was first) reads and decides again, up to eight times, then `unavailable/engine`.
+
+Each of these writes is sent again by the SDK only after an answer that says it was not applied (see `Transact` above), so a failed condition answers the add that was sent: a ceiling refusal is never the driver's own add counted against itself, and an add is never counted twice by the driver. An add whose answer is lost is `unavailable/engine`: it may have been applied, and a caller that sends it again with no idempotency key may count it twice; with a key, the repeat is answered the first answer.
 
 ### The idempotency key
 
@@ -91,7 +98,7 @@ An index entry is in the partition of its (name, value): an index value that man
 
 ## Time to live
 
-The consumer sets every timestamp. `exp` is compared with the driver's clock at read time, so an item past its expiry is absent whether or not DynamoDB has freed it. `ttl` (seconds, rounded up, so never before the expiry) lets DynamoDB free the space, for the item and its entries, "typically within a few days". An entry may be freed before or after its item: an entry with no item names nothing and is skipped. A put over an item that is past its expiry and not yet freed continues its version; a key that DynamoDB has freed starts again at 1, as after a delete.
+The consumer sets every timestamp. `exp` is the expiry in milliseconds as `rules::ts_to_ms` of the Rust engines makes it: the nanoseconds rounded down, and a timestamp beyond what milliseconds in 64 bits hold saturates at the bound (never wraps to the other side of zero); a put answers the expiry `exp` holds. `exp` is compared with the driver's clock at read time, so an item past its expiry is absent whether or not DynamoDB has freed it. `ttl` (seconds, rounded up, so never before the expiry) lets DynamoDB free the space, for the item and its entries, "typically within a few days". An entry may be freed before or after its item: an entry with no item names nothing and is skipped. A put over an item that is past its expiry and not yet freed continues its version; a key that DynamoDB has freed starts again at 1, as after a delete.
 
 ## Refusals
 
@@ -100,4 +107,4 @@ The consumer sets every timestamp. `exp` is compared with the driver's clock at 
 | as the store port | | the refusals of [the store port](../../docs/store-port.md) |
 | `unimplemented` | `log` | a put or a delete asked for a log row |
 | `invalid_argument` | `batch` | more writes, or a longer value, than this engine takes; a request DynamoDB refuses as malformed (the journal says which) |
-| `unavailable` | `engine` | DynamoDB throttles, times out, is not reachable, or the driver may not use the table; a `Transact` that lost its race eight times |
+| `unavailable` | `engine` | DynamoDB throttles, times out, is not reachable, or the driver may not use the table; a `Transact` that lost its race eight times; a write whose outcome the driver cannot know (an answer lost after the request was sent, a transaction still in progress) |

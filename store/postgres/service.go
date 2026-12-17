@@ -22,8 +22,32 @@ import (
 // msToTs is the timestamp of a number of milliseconds since the epoch; tsToMs is the other way (the engines keep expiry in milliseconds).
 func msToTs(ms int64) *timestamppb.Timestamp { return timestamppb.New(time.UnixMilli(ms).UTC()) }
 
+// tsToMs is rules::ts_to_ms of the Rust engines, to the bit: the seconds times 1000 plus the nanoseconds divided by 1,000,000 rounded
+// down (towards minus infinity), each step saturating at the bounds of int64 instead of wrapping. A timestamp beyond what milliseconds in
+// 64 bits hold is the bound, never a value on the other side of zero.
 func tsToMs(t *timestamppb.Timestamp) int64 {
-	return t.GetSeconds()*1000 + int64(t.GetNanos())/1_000_000
+	s := t.GetSeconds()
+	var ms int64
+	switch {
+	case s > math.MaxInt64/1000:
+		ms = math.MaxInt64
+	case s < math.MinInt64/1000:
+		ms = math.MinInt64
+	default:
+		ms = s * 1000
+	}
+	n := int64(t.GetNanos())
+	sub := n / 1_000_000
+	if n%1_000_000 < 0 {
+		sub-- // floor, as div_euclid by a positive divisor
+	}
+	switch {
+	case sub > 0 && ms > math.MaxInt64-sub:
+		return math.MaxInt64
+	case sub < 0 && ms < math.MinInt64-sub:
+		return math.MinInt64
+	}
+	return ms + sub
 }
 
 func (s *Service) nowMs() int64 { return s.now().UnixMilli() }
@@ -284,6 +308,7 @@ INSERT INTO %[3]s (seq, key, version, deleted, logged_at) SELECT h.log_head, d.k
 				s.t.items, s.t.meta, s.t.log), string(d.GetKey()), d.GetLog(), now)
 		}
 		versions := make([]int64, len(m.GetPuts()))
+		stored := make([]*int64, len(m.GetPuts())) // the expiry each put writes, in milliseconds, which the answer gives back
 		for i, p := range m.GetPuts() {
 			key := string(p.GetKey())
 			var expires *int64
@@ -291,6 +316,7 @@ INSERT INTO %[3]s (seq, key, version, deleted, logged_at) SELECT h.log_head, d.k
 				ms := tsToMs(p.GetExpiresAt())
 				expires = &ms
 			}
+			stored[i] = expires
 			w.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1`, s.t.entries), key)
 			w.Queue(fmt.Sprintf(`DELETE FROM %s WHERE key = $1`, s.t.keys), key) // a put starts the counter again at 0, and the keys with it
 			// A put over an item that is past its expiry but not freed yet continues from its version, so a version never goes back while
@@ -314,13 +340,17 @@ SELECT version FROM u`, s.t.items, s.t.meta, s.t.log), key, nonNil(p.GetValue())
 			return err
 		}
 		for i, p := range m.GetPuts() {
-			written = append(written, &storev1alpha1.DriverItem{
-				Key:       p.GetKey(),
-				Version:   uint64(versions[i]), //nolint:gosec // a version is never negative
-				Value:     nonNil(p.GetValue()),
-				ExpiresAt: p.GetExpiresAt(),
-				Indexes:   sortedEntries(p.GetIndexes()),
-			})
+			it := &storev1alpha1.DriverItem{
+				Key:     p.GetKey(),
+				Version: uint64(versions[i]), //nolint:gosec // a version is never negative
+				Value:   nonNil(p.GetValue()),
+				Indexes: sortedEntries(p.GetIndexes()),
+			}
+			if stored[i] != nil {
+				// The expiry the row holds, not the request's: they differ below a millisecond and beyond what milliseconds hold.
+				it.ExpiresAt = msToTs(*stored[i])
+			}
+			written = append(written, it)
 		}
 		return nil
 	})

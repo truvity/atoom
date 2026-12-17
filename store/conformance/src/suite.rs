@@ -18,6 +18,7 @@ use atoom_store::atoom::store::v1alpha1::{
     DriverItem, Durability, ItemGetRequest, ItemServiceClient, Put, QueryRequest, TailLogRequest,
     TailLogResponse, TransactRequest,
 };
+use buffa_types::google::protobuf::Timestamp;
 use connectrpc::ConnectError;
 use connectrpc::error::ErrorCode;
 
@@ -85,6 +86,11 @@ pub async fn item_suite_expecting(client: Client, expect: Claims) -> Vec<Case> {
             retried_once_on_dynamodb_local("version_never_decreases", |n| {
                 s.version_never_decreases(n)
             }),
+        )
+        .await,
+        run_case(
+            "expiry_out_of_range",
+            s.expiry_out_of_range(caps.as_ref().is_none_or(|c| c.counter)),
         )
         .await,
         run_case("prefix_query_order_and_paging", s.prefix_paging()).await,
@@ -889,6 +895,83 @@ impl Suite {
             self.get(&r, true).await?.version == 2,
             "the race left another version"
         );
+        Ok(())
+    }
+
+    /// An `expires_at` beyond what milliseconds in 64 bits hold is the bound, as [`rules::ts_to_ms`] makes it (saturating, never
+    /// wrapping to the other side of zero): a put answers the expiry the engine keeps, the largest or the smallest; the far-future
+    /// item is live and the far-past one absent; and, for a driver that serves `Add`, a counter made with a far-future expiry keeps
+    /// counting instead of starting again at every add.
+    async fn expiry_out_of_range(&self, counter: bool) -> anyhow::Result<()> {
+        let far = Timestamp {
+            seconds: i64::MAX / 1000 + 1,
+            ..Timestamp::default()
+        };
+        let past = Timestamp {
+            seconds: i64::MIN / 1000 - 1,
+            ..Timestamp::default()
+        };
+        let as_pair = |t: &Timestamp| (t.seconds, t.nanos);
+        for (name, ts, bound) in [("far", &far, i64::MAX), ("past", &past, i64::MIN)] {
+            let k = self.key("expiry-out-of-range", name);
+            let wrote = self
+                .transact(
+                    vec![],
+                    vec![Put {
+                        key: k.clone(),
+                        value: b"v".to_vec(),
+                        expires_at: ts.clone().into(),
+                        ..Put::default()
+                    }],
+                    vec![],
+                )
+                .await?;
+            let want = as_pair(&ms_to_ts(bound));
+            let answered = wrote
+                .first()
+                .and_then(|it| it.expires_at.as_option().map(as_pair));
+            ensure!(
+                answered == Some(want),
+                "the put of an expiry {name} out of range answered {answered:?}, want the bound {want:?}"
+            );
+            let read = self.get(&k, true).await;
+            if bound == i64::MAX {
+                let got = read.context("the item whose expiry is the largest is absent")?;
+                ensure!(
+                    got.expires_at.as_option().map(as_pair) == Some(want),
+                    "a read answered the expiry {:?}, want {want:?}",
+                    got.expires_at.as_option().map(as_pair)
+                );
+            } else {
+                ensure!(
+                    is_absent(read),
+                    "the item whose expiry is the smallest is not absent"
+                );
+            }
+            // The far-past item is absent, so the listing of the cleanup does not see it: it is deleted here.
+            self.transact(vec![], vec![], vec![del(&k)]).await?;
+        }
+        if counter {
+            let c = self.key("expiry-out-of-range", "counter");
+            for want in 1..=2 {
+                let got = self
+                    .rpc()
+                    .add(AddRequest {
+                        key: c.clone(),
+                        delta: 1,
+                        ceiling: 10,
+                        expires_at: far.clone().into(),
+                        ..AddRequest::default()
+                    })
+                    .await?
+                    .into_owned()
+                    .counter;
+                ensure!(
+                    got == want,
+                    "add {want} of a counter made with an expiry out of range answered {got}: the counter started again"
+                );
+            }
+        }
         Ok(())
     }
 

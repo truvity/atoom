@@ -29,6 +29,11 @@ import (
 // conditional UpdateItem built from the item the failed update returned (addRoll). So the item keeps at least the last N keys and at most
 // 2N, no add is ever refused for holding many, and the add that rolls is one write more than the others only when the first attempt, which
 // does not know the item, failed on the full generation: once for every N new keys.
+//
+// Every write of an add is sent again by the SDK only after an answer that says it was not applied (retry.go), so a failed condition is
+// the answer to the one write that was sent: a ceiling refusal is never the driver's own add counted against itself, and an add is never
+// counted twice. An add whose answer is lost (a 5xx, a timeout, a dropped connection) may have been applied: it is unavailable, and a
+// caller that sends it again without an idempotency key may count it twice; one with a key is answered the first answer.
 func (s *Service) Add(ctx context.Context, req *connect.Request[storev1alpha1.AddRequest]) (*connect.Response[storev1alpha1.AddResponse], error) {
 	m := req.Msg
 	most, err := checkAdd(m)
@@ -120,7 +125,7 @@ func (s *Service) addLive(ctx context.Context, key []byte, delta, most, now int6
 		ExpressionAttributeValues:           values,
 		ReturnValues:                        types.ReturnValueUpdatedNew,
 		ReturnValuesOnConditionCheckFailure: types.ReturnValuesOnConditionCheckFailureAllOld,
-	})
+	}, retryUnappliedOnly)
 	if err == nil {
 		c, okc := out.Attributes[attrCounter].(*types.AttributeValueMemberN)
 		v, okv := out.Attributes[attrVersion].(*types.AttributeValueMemberN)
@@ -221,7 +226,7 @@ func (s *Service) addRoll(ctx context.Context, key []byte, old *stored, m *store
 		ConditionExpression:       aws.String("attribute_exists(#pk) AND #v = :ver AND (attribute_not_exists(#exp) OR #exp > :now) AND attribute_not_exists(#ic)"),
 		ExpressionAttributeNames:  names,
 		ExpressionAttributeValues: values,
-	})
+	}, retryUnappliedOnly)
 	if err != nil {
 		var failed *types.ConditionalCheckFailedException
 		if errors.As(err, &failed) {

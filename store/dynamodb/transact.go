@@ -3,6 +3,7 @@ package dynamodb
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -25,6 +26,10 @@ const maxAttempts = 8
 // that is only named by a condition is a condition check. A write that finds the item changed has lost a race; it reads again and decides
 // again, so the conditions of the caller are always judged against the state the write is made on. One put with one condition on the same
 // key is one conditional PutItem and not a transaction (the contract names it, for counters).
+//
+// A write is read as lost only on an answer that says it was not applied (write, writeOne, retry.go). A write whose outcome the driver
+// cannot know (an answer lost after the request was sent, a transaction still in progress) is unavailable: the driver never reads its own
+// write back and answers the caller's condition as failed.
 func (s *Service) Transact(ctx context.Context, req *connect.Request[storev1alpha1.TransactRequest]) (*connect.Response[storev1alpha1.TransactResponse], error) {
 	expected, err := checkTransact(req.Msg)
 	if err != nil {
@@ -209,8 +214,22 @@ func plan(req *storev1alpha1.TransactRequest, current map[string]*stored) ([]act
 	return actions, written, nil
 }
 
+// inProgressSends is how many times write sends a transaction again, under its token, while DynamoDB answers that the transaction of the
+// token is still in progress (each after the SDK's own retries of that answer). Past them the outcome is unknown.
+const inProgressSends = 4
+
+// errInProgress is a transaction that DynamoDB still had in progress at the last send: it may commit or not, and the driver cannot know.
+var errInProgress = errors.New("dynamodb: the transaction was still in progress after every send of its token; its outcome is unknown")
+
 // write runs the plan. It reports lost when a condition of the write failed because another writer changed a key since the read: the caller
-// reads again. Any other failure is an error.
+// reads again. Any other failure is an error, and so is every outcome the driver cannot know (retry.go): the caller answers unavailable.
+//
+// A plan of more than one write is a TransactWriteItems with a ClientRequestToken drawn for the plan, kept across every send of it: the
+// SDK's retries, and the sends of write itself while DynamoDB answers that the token's transaction is in progress. A repeat of a token
+// whose transaction committed is answered with success and applies nothing, so a cancellation of a send of the token says that the
+// transaction was not applied, and lost is a fact. A transaction still in progress after the last send is never read as lost: reading
+// before it commits and planning again under another token would judge the caller's conditions on the driver's own write.
+// DynamoDB keeps a token for ten minutes, which is far more than the sends of one call take.
 func (s *Service) write(ctx context.Context, actions []action) (lost bool, err error) {
 	switch {
 	case len(actions) == 0:
@@ -222,7 +241,20 @@ func (s *Service) write(ctx context.Context, actions []action) (lost bool, err e
 	for _, a := range actions {
 		items = append(items, s.named(a.item))
 	}
-	_, err = s.api.TransactWriteItems(ctx, &awsdynamodb.TransactWriteItemsInput{TransactItems: items})
+	in := &awsdynamodb.TransactWriteItemsInput{TransactItems: items, ClientRequestToken: aws.String(rand.Text())}
+	for send := 1; ; send++ {
+		_, err = s.api.TransactWriteItems(ctx, in)
+		var inProgress *types.TransactionInProgressException
+		if !errors.As(err, &inProgress) {
+			break
+		}
+		if send >= inProgressSends {
+			return false, errInProgress
+		}
+		if err := sleep(ctx, backoff(send)); err != nil {
+			return false, err
+		}
+	}
 	if err == nil {
 		return false, nil
 	}
@@ -235,14 +267,11 @@ func (s *Service) write(ctx context.Context, actions []action) (lost bool, err e
 			}
 		}
 	}
-	var inProgress *types.TransactionInProgressException
-	if errors.As(err, &inProgress) {
-		return true, nil
-	}
 	return false, err
 }
 
-// writeOne is the one write of a plan of one: a conditional PutItem or DeleteItem, which costs half a transaction.
+// writeOne is the one write of a plan of one: a conditional PutItem or DeleteItem, which costs half a transaction. The SDK sends it again
+// only after an answer that says it was not applied (retryUnappliedOnly), so a failed condition answers this write, and lost is a fact.
 func (s *Service) writeOne(ctx context.Context, a action) (lost bool, err error) {
 	var werr error
 	switch {
@@ -251,13 +280,13 @@ func (s *Service) writeOne(ctx context.Context, a action) (lost bool, err error)
 		_, werr = s.api.PutItem(ctx, &awsdynamodb.PutItemInput{
 			TableName: aws.String(s.table), Item: p.Item, ConditionExpression: p.ConditionExpression,
 			ExpressionAttributeNames: p.ExpressionAttributeNames, ExpressionAttributeValues: p.ExpressionAttributeValues,
-		})
+		}, retryUnappliedOnly)
 	case a.item.Delete != nil:
 		d := a.item.Delete
 		_, werr = s.api.DeleteItem(ctx, &awsdynamodb.DeleteItemInput{
 			TableName: aws.String(s.table), Key: d.Key, ConditionExpression: d.ConditionExpression,
 			ExpressionAttributeNames: d.ExpressionAttributeNames, ExpressionAttributeValues: d.ExpressionAttributeValues,
-		})
+		}, retryUnappliedOnly)
 	}
 	var failed *types.ConditionalCheckFailedException
 	if errors.As(werr, &failed) {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
 	"github.com/truvity/atoom/common/refusal"
@@ -199,5 +200,43 @@ func TestAnAddIsBoundedBeforeTheDataIsTouched(t *testing.T) {
 	}
 	if r, _ := refusal.Reason(ceilingRefused()); r != "ceiling" || connect.CodeOf(ceilingRefused()) != connect.CodeResourceExhausted {
 		t.Fatal("the ceiling refusal is not resource_exhausted/ceiling")
+	}
+}
+
+// tsToMs is rules::ts_to_ms of the Rust engines: saturating, and the nanoseconds rounded down. The wrapping form stored a far-future expiry
+// in the past (an item absent at once, a counter that started again at every add) and rounded a negative fraction of a millisecond
+// towards zero.
+func TestTimestampsSaturateAndRoundDownAsTheRustEnginesDo(t *testing.T) {
+	for _, tc := range []struct {
+		seconds int64
+		nanos   int32
+		want    int64
+	}{
+		{math.MaxInt64 / 1000, 807_000_000, math.MaxInt64},
+		{math.MaxInt64 / 1000, 807_999_999, math.MaxInt64},
+		{math.MaxInt64 / 1000, 808_000_000, math.MaxInt64},
+		{math.MaxInt64/1000 + 1, 0, math.MaxInt64},
+		{math.MaxInt64, math.MaxInt32, math.MaxInt64},
+		{math.MinInt64 / 1000, -808_000_000, math.MinInt64},
+		{math.MinInt64 / 1000, -809_000_000, math.MinInt64},
+		{math.MinInt64/1000 - 1, 0, math.MinInt64},
+		{math.MinInt64, math.MinInt32, math.MinInt64},
+		{0, -1, -1},
+		{0, -1_000_000, -1},
+		{0, -1_000_001, -2},
+		{-1, 500_000_000, -500},
+		{0, 1_999_999, 1},
+		{1_700_000_000, 123_456_789, 1_700_000_000_123},
+	} {
+		if got := tsToMs(&timestamppb.Timestamp{Seconds: tc.seconds, Nanos: tc.nanos}); got != tc.want {
+			t.Errorf("(%d s, %d ns) is %d ms, want %d", tc.seconds, tc.nanos, got, tc.want)
+		}
+	}
+	// The stored value comes back as rules::ms_to_ts gives it.
+	if got := msToTs(math.MaxInt64); got.GetSeconds() != math.MaxInt64/1000 || got.GetNanos() != 807_000_000 {
+		t.Errorf("msToTs(MaxInt64) = %d s %d ns", got.GetSeconds(), got.GetNanos())
+	}
+	if got := msToTs(math.MinInt64); got.GetSeconds() != math.MinInt64/1000-1 || got.GetNanos() != 192_000_000 {
+		t.Errorf("msToTs(MinInt64) = %d s %d ns", got.GetSeconds(), got.GetNanos())
 	}
 }

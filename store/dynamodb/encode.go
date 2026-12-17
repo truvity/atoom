@@ -52,12 +52,16 @@ func (s *stored) live(nowMs int64) bool {
 }
 
 // ttlSeconds is the value of the time-to-live attribute for an expiry: the whole second at or after it, so that DynamoDB frees an item
-// never before it is expired.
+// never before it is expired. It does not overflow at the largest expiry.
 func ttlSeconds(expMs int64) int64 {
 	if expMs <= 0 {
 		return 0
 	}
-	return (expMs + 999) / 1000
+	s := expMs / 1000
+	if expMs%1000 != 0 {
+		s++
+	}
+	return s
 }
 
 func itemPK() types.AttributeValue { return &types.AttributeValueMemberB{Value: []byte{partItem}} }
