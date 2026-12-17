@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // ErrUnsupported is wrapped by the error of Process and of NewLocked on a platform where the hardening steps do not exist: they are
@@ -20,14 +22,69 @@ const (
 	StepMemoryLock = "memory-lock"
 )
 
-// Report names the steps that Process applied, in the order it applied them, for one start line of the host's log. It is plain data.
+// The two ways in which the memory-lock step can have been satisfied, as Report.MemoryPath carries them.
+const (
+	// MemoryMlocked means that mlockall locked every page of the process into RAM.
+	MemoryMlocked = "mlocked"
+	// MemoryNoSwap means that mlockall was refused for want of a privilege or a limit (EPERM or ENOMEM), that the host has no swap at all,
+	// and that a watcher re-checks this while the process runs (SwapRecheckInterval).
+	MemoryNoSwap = "no-swap"
+)
+
+// SwapRecheckInterval is the longest time between two checks of a watcher that guards the no-swap path: it reads /proc/swaps and
+// /proc/meminfo again at least this often.
+const SwapRecheckInterval = 60 * time.Second
+
+// ExitCodeSwapLoss is the exit status of a process whose watcher found swap, or could not tell whether there is swap, while the process ran
+// on the no-swap path (the value of EX_SOFTWARE in sysexits.h).
+const ExitCodeSwapLoss = 70
+
+// swapLossWait bounds the time that the hook of OnSwapLoss has before the process exits.
+const swapLossWait = 5 * time.Second
+
+// Report names the steps that Process applied, in the order it applied them, for one start line of the host's log, and the path by which the
+// memory was kept out of swap. It is plain data: a host puts the whole of String in its start log, and MemoryPath in a metric.
 type Report struct {
 	// Steps holds one entry for each applied step: the step's name and, after a colon, what was set and read back.
 	Steps []string
+	// MemoryPath is MemoryMlocked or MemoryNoSwap once the memory-lock step has been applied, and empty before. Process never returns a nil
+	// error with an empty MemoryPath.
+	MemoryPath string
 }
 
-// String is the report on one line.
-func (r Report) String() string { return strings.Join(r.Steps, ", ") }
+// String is the report on one line: the steps, then the memory path.
+func (r Report) String() string {
+	s := strings.Join(r.Steps, ", ")
+	if r.MemoryPath != "" {
+		if s != "" {
+			s += ", "
+		}
+		s += "memory path: " + r.MemoryPath
+	}
+	return s
+}
+
+var (
+	swapLossMu   sync.Mutex
+	swapLossHook func(error)
+)
+
+// OnSwapLoss registers the hook that the watcher of the no-swap path calls when it finds swap, or cannot read or parse what tells it, and
+// that is called with the reason. The host wipes or drops its opened keys there; the hook has a few seconds (swapLossWait), and then the
+// process exits with ExitCodeSwapLoss whether it has returned or not. A nil hook removes it. The hook is optional, and it is never called
+// on the mlocked path. Register it as early as the host can: the watcher's first look is one SwapRecheckInterval after Process, and a
+// loss before the hook is registered exits without it.
+func OnSwapLoss(hook func(error)) {
+	swapLossMu.Lock()
+	defer swapLossMu.Unlock()
+	swapLossHook = hook
+}
+
+func currentSwapLossHook() func(error) {
+	swapLossMu.Lock()
+	defer swapLossMu.Unlock()
+	return swapLossHook
+}
 
 // StepError is the error of a step of Process. The host does not start on it.
 type StepError struct {

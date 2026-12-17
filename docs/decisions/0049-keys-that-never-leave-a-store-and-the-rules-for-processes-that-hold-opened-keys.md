@@ -50,7 +50,7 @@ These are deployment rules. Drivers know no deployment shapes ([record 0021](002
 A process that holds opened working keys, or a software root key set, does this at its start:
 
 - **`prctl` `PR_SET_DUMPABLE` 0 and `RLIMIT_CORE` 0.** No core file, and no read of its memory by another process of the same user.
-- **Key pages locked in memory (`mlock`) and excluded from dumps (`MADV_DONTDUMP`).**
+- Key pages are locked (mlockall), or the process runs only on a host with no swap, checked at start and re-checked while running; page-sized secrets are always mlocked and excluded from dumps.
 - **No heap-profiling and no debug endpoint on any listener.**
 
 One shared package does this for all thin mains and hosts. It is moved out of the card driver's PIN memory code (`pinmem_linux.go`), which then uses it. A process that cannot do one of these steps does not start.
@@ -99,7 +99,7 @@ The deployment has these alerts live before its first production installation:
 
 What the code owner decides when building:
 
-- The name and place of the shared hardening package, and the order of its steps. Answered: [`common/harden`](../../common/harden/doc.go) in the `common` module; the steps are non-dumpable, no core file, no heap profile and no debug endpoint, memory lock (`mlockall`), in that order, with no opt-out.
+- The name and place of the shared hardening package, and the order of its steps. Answered: [`common/harden`](../../common/harden/doc.go) in the `common` module; the steps are non-dumpable, no core file, no heap profile and no debug endpoint, then the memory out of swap (`mlockall`, or a host with no swap that is re-checked while the process runs), in that order, with no opt-out.
 - How a host declares an anchor purpose: the field, its values, and where the declaration check runs.
 - Whether the closed list above is a list in code or only in the host's declaration, and how a new kind of anchor purpose is added.
 - How a driver reports that its key set is sealed to hardware.

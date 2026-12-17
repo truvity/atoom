@@ -33,7 +33,9 @@
 //
 // A server that hosts its seal block here (--role server with --key-socket) opens the wrapped pairs in this process, so it first
 // hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file, no heap profile or debug
-// endpoint, all memory locked, and it exits with status 1 when a step fails (the host needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK).
+// endpoint, and the memory out of swap (all locked, or a host with no swap that a watcher keeps checking), and it exits with status 1 when
+// a step fails (a host that has swap needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK). When the watcher finds swap, the main stops
+// serving, which closes the hosted seal block and zeroes its opened keys, and exits with status 70.
 // A server over --seal-socket opens nothing, and a minter only makes pairs through the root: neither hardens, and the seal host does.
 //
 // The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
@@ -52,6 +54,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"syscall"
+	"time"
 
 	"github.com/truvity/atoom/blocks/seal"
 	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
@@ -70,6 +73,10 @@ var version = ""
 // hardenProcess is the process hardening of record 0049 (github.com/truvity/atoom/common/harden). The tests of this main run the
 // command in their own process, which must not be closed to dumps or locked in memory, so they replace it; the binary never does.
 var hardenProcess = harden.Process
+
+// swapLossGrace is how long the hook of the no-swap path lets serve return and the hosted seal block zero its opened keys; harden gives a
+// hook a few seconds and then exits.
+const swapLossGrace = 2 * time.Second
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -180,6 +187,17 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	// the block is made (record 0049). A server over --seal-socket opens nothing (the seal host does, and hardens itself), and a minter
 	// only makes pairs through the root and holds none.
 	if server && *keySocket != "" {
+		// When the watcher of the no-swap path finds swap (harden.OnSwapLoss), the hook ends the serving context and gives the return of
+		// serve a moment: closing the hosted seal block (the deferred closeSeal) zeroes the opened scalars. The process exits right after
+		// the hook, with harden.ExitCodeSwapLoss. Registered before Process, so that no window is open without it.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		harden.OnSwapLoss(func(reason error) {
+			_, _ = fmt.Fprintln(stderr, "token: swap found while running without a memory lock, stopping:", reason)
+			cancel()
+			time.Sleep(swapLossGrace)
+		})
 		r, err := hardenProcess()
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "token serve:", err)

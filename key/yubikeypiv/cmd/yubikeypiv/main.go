@@ -19,8 +19,10 @@
 // natively with the tag and CGO_ENABLED=1. The exit status is 0 on success, 1 on a refusal or a failure, 2 on a usage error.
 //
 // Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
-// no heap profile or debug endpoint, all memory locked. A step that fails ends the main with status 1, so the host (a systemd unit, say)
-// needs LimitMEMLOCK=infinity or CAP_IPC_LOCK. The main is Linux only for that reason.
+// no heap profile or debug endpoint, and the memory out of swap: all of it locked, or, where the lock is refused for want of a limit or a
+// privilege, a host with no swap at all that a watcher keeps checking. A step that fails ends the main with status 1, so a host that has
+// swap needs LimitMEMLOCK=infinity or CAP_IPC_LOCK (a unit of systemd, say). When the watcher finds swap, the main stops serving, wipes
+// the PIN, closes the card and exits with status 70. The main is Linux only for that reason.
 package main
 
 import (
@@ -34,6 +36,7 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/truvity/atoom/common/harden"
 	"github.com/truvity/atoom/key/purpose"
@@ -56,6 +59,20 @@ func main() {
 	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
+
+// stopOnSwapLoss registers the hook of the no-swap path (harden.OnSwapLoss): when swap shows up while the main runs unlocked, it says so,
+// ends the serving context and gives Run a moment to return, which closes the card and wipes the PIN on the way out. The process exits
+// as soon as the hook returns, with harden.ExitCodeSwapLoss.
+func stopOnSwapLoss(stderr io.Writer, stop context.CancelFunc) {
+	harden.OnSwapLoss(func(reason error) {
+		_, _ = fmt.Fprintln(stderr, "yubikeypiv: swap found while running without a memory lock, stopping:", reason)
+		stop()
+		time.Sleep(swapLossGrace)
+	})
+}
+
+// swapLossGrace is how long the hook lets Run wipe the PIN and close the card; harden gives a hook a few seconds and then exits.
+const swapLossGrace = 2 * time.Second
 
 // hardenFirst hardens the process before anything else is opened (record 0049; github.com/truvity/atoom/common/harden): a main that
 // holds the PIN of a card must be closed to dumps, locked in memory and free of debug endpoints. Every command but version takes the
@@ -155,6 +172,7 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	stopOnSwapLoss(stderr, stop)
 	host := yubikeypiv.Host{Serve: func(ctx context.Context, path string, h http.Handler) error {
 		return atoomsocket.Serve(ctx, cfg, path, h)
 	}}

@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
+	"time"
 )
 
 // The constants of linux/prctl.h, linux/mman.h and linux/mman-common.h that package syscall does not name.
@@ -18,10 +22,21 @@ const (
 	madvDontDump  = 16 // MADV_DONTDUMP
 )
 
+// The seams of the tests. A test replaces them and restores them; the program never does.
+var (
+	mlockall           = syscall.Mlockall
+	swapsPath          = "/proc/swaps"
+	meminfoPath        = "/proc/meminfo"
+	recheckInterval    = SwapRecheckInterval
+	swapLossHookWait   = swapLossWait
+	exitProcess        = os.Exit
+	startSwapWatcherFn = startSwapWatcher
+)
+
 // Process hardens the process, in the order the package comment gives: non-dumpable, no core file, no heap profile and no debug
-// endpoint on the default mux, and all memory locked. It is called once, first thing in main, before any key is opened, and a host
-// that gets an error does not start. The Report names the steps that were applied; when Process fails, it names those that were
-// applied before the step that failed.
+// endpoint on the default mux, and the memory out of swap (mlockall, or a host with no swap at all that is watched). It is called once,
+// first thing in main, before any key is opened, and a host that gets an error does not start. The Report names the steps that were
+// applied and the memory path; when Process fails, it names those that were applied before the step that failed.
 func Process() (Report, error) {
 	var r Report
 	steps := []struct {
@@ -31,7 +46,6 @@ func Process() (Report, error) {
 		{StepDumpable, setNonDumpable},
 		{StepCoreLimit, setNoCoreFile},
 		{StepNoDebug, setNoDebug},
-		{StepMemoryLock, lockAllMemory},
 	}
 	for _, s := range steps {
 		what, err := s.do()
@@ -39,6 +53,17 @@ func Process() (Report, error) {
 			return r, &StepError{Step: s.name, Err: err}
 		}
 		r.Steps = append(r.Steps, s.name+": "+what)
+	}
+	path, what, err := keepOutOfSwap()
+	if err != nil {
+		return r, &StepError{Step: StepMemoryLock, Err: err}
+	}
+	r.Steps = append(r.Steps, StepMemoryLock+": "+what)
+	r.MemoryPath = path
+	if r.MemoryPath != MemoryMlocked && r.MemoryPath != MemoryNoSwap {
+		// Not reachable: keepOutOfSwap returns a path with every nil error. The check is here so that a later change cannot turn it into a
+		// Process that succeeds with the memory neither locked nor known to be out of swap.
+		return r, &StepError{Step: StepMemoryLock, Err: errors.New("neither locked nor out of swap")}
 	}
 	return r, nil
 }
@@ -85,19 +110,117 @@ func setNoDebug() (string, error) {
 	return "MemProfileRate 0, no debug endpoint on the default mux", nil
 }
 
-// lockAllMemory locks every page of the process, present and future, into RAM.
-func lockAllMemory() (string, error) {
+// keepOutOfSwap locks every page of the process, present and future, into RAM; or, when mlockall is refused for want of a privilege or a
+// limit (EPERM, ENOMEM) and nothing else, it accepts a host that has no swap at all and starts the watcher that keeps checking it. Any
+// other error, and any doubt about the swap, is a refusal: the step fails closed. It returns the path (MemoryMlocked or MemoryNoSwap) and
+// a line for the report.
+func keepOutOfSwap() (path, what string, err error) {
 	flags := syscall.MCL_CURRENT | syscall.MCL_FUTURE | mclOnFault
-	what := "mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)"
-	err := syscall.Mlockall(flags)
+	what = "mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)"
+	err = mlockall(flags)
 	if errors.Is(err, syscall.EINVAL) {
 		// A kernel before 4.4 does not know MCL_ONFAULT.
 		flags = syscall.MCL_CURRENT | syscall.MCL_FUTURE
 		what = "mlockall(MCL_CURRENT|MCL_FUTURE)"
-		err = syscall.Mlockall(flags)
+		err = mlockall(flags)
 	}
+	if err == nil {
+		return MemoryMlocked, what, nil
+	}
+	if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ENOMEM) {
+		return "", "", fmt.Errorf("%s: %w: the memory is neither locked nor known to be out of swap", what, err)
+	}
+	if swapErr := noSwap(); swapErr != nil {
+		return "", "", fmt.Errorf("%s: %w: the host needs RLIMIT_MEMLOCK unlimited (LimitMEMLOCK=infinity) or CAP_IPC_LOCK, or no swap at all (%w)", what, err, swapErr)
+	}
+	startSwapWatcherFn()
+	return MemoryNoSwap, fmt.Sprintf("no swap on this host, so no lock (%s: %v); re-checked every %s", what, err, recheckInterval), nil
+}
+
+// noSwap reads /proc/swaps and /proc/meminfo and returns nil only when both say that the host has no swap. A file that cannot be read or
+// parsed is an error. zram and zswap count as swap: no attempt is made to tell a disk from RAM.
+func noSwap() error {
+	swaps, err := os.ReadFile(swapsPath)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w: the host needs RLIMIT_MEMLOCK unlimited (LimitMEMLOCK=infinity) or CAP_IPC_LOCK", what, err)
+		return fmt.Errorf("swap: %w", err)
 	}
-	return what, nil
+	meminfo, err := os.ReadFile(meminfoPath)
+	if err != nil {
+		return fmt.Errorf("swap: %w", err)
+	}
+	return noSwapIn(swaps, meminfo)
+}
+
+// noSwapIn is the judgement of noSwap over the contents of the two files. /proc/swaps is a header line and one line for each swap area, so
+// any line after the header is swap, and a file with no header is not /proc/swaps. /proc/meminfo must have "SwapTotal:" with a number and
+// the unit kB, and the number must be 0.
+func noSwapIn(swaps, meminfo []byte) error {
+	lines := strings.Split(strings.TrimRight(string(swaps), "\n"), "\n")
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "Filename") {
+		return errors.New("swap: /proc/swaps has no header line")
+	}
+	for _, l := range lines[1:] {
+		if strings.TrimSpace(l) != "" {
+			return fmt.Errorf("swap: /proc/swaps lists a swap area (%s)", strings.Fields(l)[0])
+		}
+	}
+	for _, l := range strings.Split(string(meminfo), "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || f[0] != "SwapTotal:" {
+			continue
+		}
+		if len(f) != 3 || f[2] != "kB" {
+			return fmt.Errorf("swap: /proc/meminfo SwapTotal is not a number of kB (%q)", l)
+		}
+		n, err := strconv.ParseUint(f[1], 10, 64)
+		if err != nil {
+			return fmt.Errorf("swap: /proc/meminfo SwapTotal is not a number (%q)", l)
+		}
+		if n != 0 {
+			return fmt.Errorf("swap: /proc/meminfo SwapTotal is %d kB", n)
+		}
+		return nil
+	}
+	return errors.New("swap: /proc/meminfo has no SwapTotal")
+}
+
+// startSwapWatcher starts the one goroutine that guards the no-swap path.
+func startSwapWatcher() {
+	go watchSwap(recheckInterval, nil)
+}
+
+// watchSwap checks the swap every interval until stop is closed (a nil stop never is), and when swap appears, or the files cannot be
+// read or parsed, it calls the hook of OnSwapLoss with the reason, waits for it for at most swapLossHookWait and exits the process with
+// ExitCodeSwapLoss.
+func watchSwap(interval time.Duration, stop <-chan struct{}) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		if err := noSwap(); err != nil {
+			loseSwap(err)
+			return
+		}
+	}
+}
+
+// loseSwap runs the hook, bounded, and exits.
+func loseSwap(reason error) {
+	if hook := currentSwapLossHook(); hook != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = recover() }() // a hook that panics does not keep the process alive
+			hook(reason)
+		}()
+		select {
+		case <-done:
+		case <-time.After(swapLossHookWait):
+		}
+	}
+	exitProcess(ExitCodeSwapLoss)
 }

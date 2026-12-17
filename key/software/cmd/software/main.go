@@ -19,8 +19,10 @@
 // socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 //
 // Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
-// no heap profile or debug endpoint, all memory locked. A step that fails ends the main with status 1, so the host needs
-// RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK. The main is Linux only for that reason.
+// no heap profile or debug endpoint, and the memory out of swap: all of it locked, or, where the lock is refused for want of a limit or a
+// privilege, a host with no swap at all that a watcher keeps checking. A step that fails ends the main with status 1, so a host that has
+// swap needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK. When the watcher finds swap, the main stops serving and exits with status 70.
+// The main is Linux only for that reason.
 package main
 
 import (
@@ -125,6 +127,13 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// When the watcher of the no-swap path finds swap (harden.OnSwapLoss), the main says so and stops serving; the process exits right
+	// after, with harden.ExitCodeSwapLoss. There is no natural wipe to call: the driver keeps its parsed keys (crypto.Signer values of
+	// the standard library) for its lifetime and has no Close, and the exit that follows ends the process that holds them.
+	harden.OnSwapLoss(func(reason error) {
+		_, _ = fmt.Fprintln(stderr, "software: swap found while running without a memory lock, stopping:", reason)
+		stop()
+	})
 	host := software.Host{Serve: func(ctx context.Context, path string, h http.Handler) error {
 		return atoomsocket.Serve(ctx, cfg, path, h)
 	}}

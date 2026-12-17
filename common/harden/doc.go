@@ -14,23 +14,47 @@
 //  3. no-debug: runtime.MemProfileRate is set to 0 (the heap is not sampled), and http.DefaultServeMux must hold no handler for
 //     /debug/pprof/ or /debug/vars. A program that links net/http/pprof or expvar registers them on the default mux, and such a
 //     program does not start. A host that serves on a mux or a handler of its own checks each one with CheckNoDebug.
-//  4. memory-lock: mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT). Every page of the process is locked into RAM when it is first
-//     touched, and so never swapped out. This is how the Go heap is locked: the seal block's opened scalars live there, and a
-//     Go heap cannot be locked page by page. If the kernel rejects MCL_ONFAULT (before Linux 4.4) the call is made once more with
-//     MCL_CURRENT|MCL_FUTURE only.
+//  4. memory-lock: the memory is kept out of swap, by one of two paths. The first is
+//     mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT): every page of the process is locked into RAM when it is first touched, and so
+//     never swapped out. This is how the Go heap is locked: the seal block's opened scalars live there, and a Go heap cannot be
+//     locked page by page. If the kernel rejects MCL_ONFAULT (before Linux 4.4) the call is made once more with
+//     MCL_CURRENT|MCL_FUTURE only. The second path is for a host that cannot lock: when the last mlockall error is EPERM or ENOMEM
+//     (no CAP_IPC_LOCK, and a RLIMIT_MEMLOCK below the size of the address space), and only then, the step accepts a host with no
+//     swap at all, and a watcher keeps checking that (below). Any other mlockall error is a refusal, and so is any doubt about the
+//     swap: the step fails closed.
 //
 // The order is not arbitrary. The process is made non-dumpable and its core limit is zero before anything else, so that a crash in
-// a later step leaves no dump. The memory lock is last because it is the step that depends on the environment (the next section),
-// and a process that is already closed to dumps and debug is the one that may fail there.
+// a later step leaves no dump. The memory step is last because it is the step that depends on the environment (the next
+// sections), and a process that is already closed to dumps and debug is the one that may fail there.
 //
-// # The memory lock needs a limit that allows it
+// # The memory step: mlockall, or no swap
 //
 // mlockall counts against RLIMIT_MEMLOCK unless the process has CAP_IPC_LOCK. With MCL_CURRENT the kernel compares the size of
 // the whole address space of the process, not what is resident, with the limit, and a Go program reserves much more than it uses.
-// The host therefore needs RLIMIT_MEMLOCK unlimited (a systemd unit says LimitMEMLOCK=infinity), or CAP_IPC_LOCK
-// (AmbientCapabilities=CAP_IPC_LOCK); a container needs the same of its runtime. The error of the step says so. MCL_FUTURE also
-// means that a later mapping that the limit does not allow (a new thread stack, a growing heap) fails: size the limit for the
-// host, and do not set it near the size of the process.
+// A host that wants the first path therefore needs RLIMIT_MEMLOCK unlimited (a systemd unit says LimitMEMLOCK=infinity), or
+// CAP_IPC_LOCK (AmbientCapabilities=CAP_IPC_LOCK); a container needs the same of its runtime. MCL_FUTURE also means that a later
+// mapping that the limit does not allow (a new thread stack, a growing heap) fails: size the limit for the host, and do not set
+// it near the size of the process.
+//
+// A host that has neither takes the second path if it has no swap. "No swap" is judged from two files and both must agree:
+// /proc/swaps has its header line and nothing after it, and /proc/meminfo has SwapTotal with a number and the unit kB, and the
+// number is 0. A file that cannot be read or parsed is a refusal. zram and zswap count as swap, and the check does not try to
+// tell a disk from RAM.
+//
+// While the process runs on the no-swap path, one watcher goroutine reads both files again at least every SwapRecheckInterval (60
+// seconds). When swap has appeared, or a file cannot be read or parsed, it calls the hook that the host registered with
+// OnSwapLoss, if any, with the reason (the host wipes or drops its opened keys there; the hook has a few seconds), and then exits
+// the process with ExitCodeSwapLoss (70) by os.Exit. On the first path no watcher runs. Register the hook as early as possible:
+// the first check is one interval after Process.
+//
+// The platform condition belongs to the deployment, and this package cannot see it all: no swap on the nodes, swap switched off at
+// the orchestrator, and no hibernation that writes memory to disk.
+//
+// # Reporting the path
+//
+// Report.MemoryPath is MemoryMlocked or MemoryNoSwap, and Process never returns a nil error with neither. A host puts the Report
+// (String is one line) in its start log, and the path in a metric, so that a fleet that runs on the second path can be seen as
+// such. This package logs nothing.
 //
 // # Why there is no opt-out
 //
@@ -45,8 +69,10 @@
 //
 // A Locked is a page-aligned anonymous mapping that is mlocked and excluded from core dumps (MADV_DONTDUMP). It is the resting
 // place of a small secret that a driver keeps for a long time, such as the PIN of a card, and, unlike mlockall, it can be wiped
-// and given back. It is not a way to lock a Go value: a copy that is made on the Go heap is locked only by the memory-lock step of
-// Process, and Go cannot wipe every copy of a value it has moved.
+// and given back. It is always mlocked and excluded from dumps, whatever path the memory step took, and NewLocked refuses when its
+// mlock fails: a page-sized secret never relies on "no swap". A page fits the default RLIMIT_MEMLOCK (8 MiB), so it needs no
+// privilege. It is not a way to lock a Go value: a copy that is made on the Go heap is protected only by the memory step of Process,
+// and Go cannot wipe every copy of a value it has moved.
 //
 // # Platforms
 //
