@@ -35,7 +35,7 @@ flowchart TB
   K -- tests --> B
 ```
 
-A consumer calls a port or a block through its generated client, always, also in one process ([0009](decisions/0009-connectrpc-in-process.md)). The one exception is Cedar, which is used as a library ([0011](decisions/0011-cedar-as-a-library.md)); atoom's [`policy`](../policy/README.md) loads the signed bundle for it, in Go and in Rust ([0019](decisions/0019-the-policy-bundle-and-its-loader.md)).
+A consumer calls a port or a block through its generated client, always, also in one process ([0009](decisions/0009-connectrpc-in-process.md)). The one exception is Cedar, which is used as a library ([0011](decisions/0011-cedar-as-a-library.md)); atoom's [`policy`](../policy/README.md) loads the bundle for it, in Go and in Rust ([0019](decisions/0019-the-policy-bundle-and-its-loader.md)), as the plain document its source serves ([0052](decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)).
 
 ## Repository layout
 
@@ -57,7 +57,7 @@ atoom/
   source/  blob/  transport/  index/  destination/    the other ports, same shape
   policy/                the Cedar loader: Go module and Rust crate side by side, and the decision test set in testdata/ (record 0019)
   driver/                the registry: a host binds drivers by name, in process or over a socket, checked at start (record 0037)
-  signed/                the signed document's verifier, with no engine: shared by policy and the state block (record 0032)
+  strictjson/            the strict JSON reader of a config document, with no engine: shared by policy and the state block (record 0052)
   blocks/                blocks, one directory each
     seal/                the seal block: proto, stubs, the Go implementation, README, docs/, the kit (package conformance)
     token/               the token block: the same, with Rust stubs (a crate beside the Go module) and a thin main, cmd/token
@@ -90,9 +90,9 @@ Checked in CI by `just check-isolation` ([0003](decisions/0003-libraries-with-th
 
 - a **port** module requires only the ConnectRPC and Protobuf runtimes and what their generated code needs, besides the `common` types;
 - a **driver** may require the `common` types, its own port, the kit of its own port (for tests), a shared library and its own backend SDK. It may not require another driver or the code of another port;
-- **no driver requires another driver.** A small library that several drivers of one port need is a shared library, listed in `tools/isolation/shared.txt` (`socket`, `key/slotplan`, `key/pinrelease`, `key/usbccid`, `key/pivattest`, `blob/fsdir`, `signed`);
+- **no driver requires another driver.** A small library that several drivers of one port need is a shared library, listed in `tools/isolation/shared.txt` (`socket`, `key/slotplan`, `key/pinrelease`, `key/usbccid`, `key/pivattest`, `blob/fsdir`, `strictjson`);
 - a **block** requires only `common`, ports, shared libraries and other blocks, with no cycle, and never a driver or a backend ([0008](decisions/0008-blocks.md)); no port and no driver requires a block. A block may require the libraries it needs besides (`blocks/seal`: AES key wrap from `go-jose`);
-- a **library around an engine** (`policy`, [0019](decisions/0019-the-policy-bundle-and-its-loader.md)) requires only `common`, ports, shared libraries and its engine, never a driver or a block, and no library of the repository requires it. Its engine-free part, the signed document's verifier, is the shared library `signed` ([0032](decisions/0032-signed-config-and-secrets-in-the-state-block.md)), which a block may require;
+- a **library around an engine** (`policy`, [0019](decisions/0019-the-policy-bundle-and-its-loader.md)) requires only `common`, ports, shared libraries and its engine, never a driver or a block, and no library of the repository requires it. Its engine-free part, the strict JSON reader of the payload, is the shared library `strictjson` ([0052](decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)), which a block may require;
 - **no program imports test support.** A Go package is test support when its directory name ends in `test` (`usbccidtest`, `pivtest`) or when it sits below such a directory; no other package, and no main, imports it, and only `_test.go` files may. Every `.go` file is read, whatever its build tag, in every directory the rule reads, except a `_test.go` file and a file whose name starts with `.` or `_`. The rule does not read a directory whose name starts with `.` or `_`, `testdata`, `node_modules`, `tools` at the root and `target` at the root, and a file that imports a package below one of them is a problem. A program built from such a directory is outside the rule: nothing imports a program, so the rule has nothing to report. A link is refused, not followed: a link where the rule would have read a Go file or a directory is a problem. The directories whose name ends in `test` and that are not test support are listed in `tools/isolation/not-test-support.txt` (`key/pivattest`: the check of an attestation, a library); a line holds for that directory and not for what is below it. The rule goes by name: a package whose directory name ends in `test` is taken for test support, so a program must not be named that way, because the rule cannot see one that is, and a helper whose name does not end in `test` (a port's conformance kit) is outside the rule. This rule is for Go; Rust has no such rule;
 - the **registry** (`driver`, [0037](decisions/0037-driver-selection-and-registration.md)) requires only `common`, the ports it reads the `Capabilities` of, and the shared libraries; never a driver, a block or a library around an engine. A driver module requires it for its `Entry()`, and no port, block or library around an engine does;
 - a consumer that takes `key` and `key/software` has no AWS SDK, PC/SC, DynamoDB or PostgreSQL code in its module graph.

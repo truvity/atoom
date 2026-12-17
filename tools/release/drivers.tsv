@@ -23,7 +23,7 @@ store-rqlite	rust	store/rqlite	atoom-store-rqlite:store-rqlite	portable	linux	-	
 store-memory	rust	store/memory	atoom-store-memory:store-memory	portable	linux	extension	-	-	-	-	The memory driver of the item port: a map in memory served on a UNIX socket, for tests
 # source/file is also a Go module (library + cmd/file, for in-process Go consumers and the conformance run). It has no row: the id is the directory, one
 # executable is released for one driver, and this row holds it (docs/packages.md, "The Go file driver").
-source-file	rust	source/file	atoom-source-file:source-file	portable	linux	extension	-	-	-	-	The file driver of the source port: a directory of signed config documents served on a UNIX socket
+source-file	rust	source/file	atoom-source-file:source-file	portable	linux	extension	-	-	-	-	The file driver of the source port: a directory of config documents served on a UNIX socket
 source-appconfig	go	source/appconfig	./cmd/appconfig	portable	linux,darwin	extension	-	-	-	-	The AWS AppConfig driver of the source port: the configurations AppConfig deploys, served on a UNIX socket
 source-ssm	go	source/ssm	./cmd/ssm	portable	linux,darwin	extension	-	-	-	-	The AWS Systems Manager Parameter Store driver of the source port: parameters, SecureStrings decrypted, served on a UNIX socket
 source-credential	rust	source/credential	atoom-source-credential:source-credential	portable	linux	-	-	-	-	-	The credential driver of the source port: systemd credentials served on a UNIX socket
@@ -36,4 +36,4 @@ transport-sqs	go	transport/sqs	./cmd/sqs	portable	linux,darwin	-	-	-	-	-	The SQS
 index-sqlite	rust	index/sqlite	atoom-index-sqlite:index-sqlite	portable	linux	-	-	-	-	-	The sqlite driver of the index port: one SQLite file served on a UNIX socket
 destination-dir	rust	destination/dir	atoom-destination-dir:destination-dir	portable	linux	-	-	-	-	-	The dir driver of the destination port: a local directory served on a UNIX socket
 block-token	go	blocks/token	./cmd/token	portable	linux,darwin	-	-	-	-	-	The token block: compact JWS signed by purpose through the seal block, its key set and verification, served on a UNIX socket
-block-state	rust	blocks/state	atoom-blocks-state:block-state	portable	linux	-	-	-	-	-	The state block: items of declared kinds over store drivers, signed config and secrets over source drivers, served on a UNIX socket
+block-state	rust	blocks/state	atoom-blocks-state:block-state	portable	linux	-	-	-	-	-	The state block: items of declared kinds over store drivers, config and secrets over source drivers, served on a UNIX socket

@@ -47,9 +47,6 @@ const (
 	StateServiceWriteProcedure = "/atoom.state.v1alpha1.StateService/Write"
 	// StateServiceWatchProcedure is the fully-qualified name of the StateService's Watch RPC.
 	StateServiceWatchProcedure = "/atoom.state.v1alpha1.StateService/Watch"
-	// StateServiceGetSignedConfigProcedure is the fully-qualified name of the StateService's
-	// GetSignedConfig RPC.
-	StateServiceGetSignedConfigProcedure = "/atoom.state.v1alpha1.StateService/GetSignedConfig"
 	// StateServiceDescribeProcedure is the fully-qualified name of the StateService's Describe RPC.
 	StateServiceDescribeProcedure = "/atoom.state.v1alpha1.StateService/Describe"
 	// StateServiceCountProcedure is the fully-qualified name of the StateService's Count RPC.
@@ -62,7 +59,6 @@ type StateServiceClient interface {
 	List(context.Context, *connect.Request[v1alpha1.ListRequest]) (*connect.Response[v1alpha1.ListResponse], error)
 	Write(context.Context, *connect.Request[v1alpha1.WriteRequest]) (*connect.Response[v1alpha1.WriteResponse], error)
 	Watch(context.Context, *connect.Request[v1alpha1.WatchRequest]) (*connect.ServerStreamForClient[v1alpha1.WatchResponse], error)
-	GetSignedConfig(context.Context, *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error)
 	Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error)
 	Count(context.Context, *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error)
 }
@@ -102,12 +98,6 @@ func NewStateServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(stateServiceMethods.ByName("Watch")),
 			connect.WithClientOptions(opts...),
 		),
-		getSignedConfig: connect.NewClient[v1alpha1.GetSignedConfigRequest, v1alpha1.GetSignedConfigResponse](
-			httpClient,
-			baseURL+StateServiceGetSignedConfigProcedure,
-			connect.WithSchema(stateServiceMethods.ByName("GetSignedConfig")),
-			connect.WithClientOptions(opts...),
-		),
 		describe: connect.NewClient[v1alpha1.DescribeRequest, v1alpha1.DescribeResponse](
 			httpClient,
 			baseURL+StateServiceDescribeProcedure,
@@ -125,13 +115,12 @@ func NewStateServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 
 // stateServiceClient implements StateServiceClient.
 type stateServiceClient struct {
-	get             *connect.Client[v1alpha1.GetRequest, v1alpha1.GetResponse]
-	list            *connect.Client[v1alpha1.ListRequest, v1alpha1.ListResponse]
-	write           *connect.Client[v1alpha1.WriteRequest, v1alpha1.WriteResponse]
-	watch           *connect.Client[v1alpha1.WatchRequest, v1alpha1.WatchResponse]
-	getSignedConfig *connect.Client[v1alpha1.GetSignedConfigRequest, v1alpha1.GetSignedConfigResponse]
-	describe        *connect.Client[v1alpha1.DescribeRequest, v1alpha1.DescribeResponse]
-	count           *connect.Client[v1alpha1.CountRequest, v1alpha1.CountResponse]
+	get      *connect.Client[v1alpha1.GetRequest, v1alpha1.GetResponse]
+	list     *connect.Client[v1alpha1.ListRequest, v1alpha1.ListResponse]
+	write    *connect.Client[v1alpha1.WriteRequest, v1alpha1.WriteResponse]
+	watch    *connect.Client[v1alpha1.WatchRequest, v1alpha1.WatchResponse]
+	describe *connect.Client[v1alpha1.DescribeRequest, v1alpha1.DescribeResponse]
+	count    *connect.Client[v1alpha1.CountRequest, v1alpha1.CountResponse]
 }
 
 // Get calls atoom.state.v1alpha1.StateService.Get.
@@ -154,11 +143,6 @@ func (c *stateServiceClient) Watch(ctx context.Context, req *connect.Request[v1a
 	return c.watch.CallServerStream(ctx, req)
 }
 
-// GetSignedConfig calls atoom.state.v1alpha1.StateService.GetSignedConfig.
-func (c *stateServiceClient) GetSignedConfig(ctx context.Context, req *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error) {
-	return c.getSignedConfig.CallUnary(ctx, req)
-}
-
 // Describe calls atoom.state.v1alpha1.StateService.Describe.
 func (c *stateServiceClient) Describe(ctx context.Context, req *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error) {
 	return c.describe.CallUnary(ctx, req)
@@ -175,7 +159,6 @@ type StateServiceHandler interface {
 	List(context.Context, *connect.Request[v1alpha1.ListRequest]) (*connect.Response[v1alpha1.ListResponse], error)
 	Write(context.Context, *connect.Request[v1alpha1.WriteRequest]) (*connect.Response[v1alpha1.WriteResponse], error)
 	Watch(context.Context, *connect.Request[v1alpha1.WatchRequest], *connect.ServerStream[v1alpha1.WatchResponse]) error
-	GetSignedConfig(context.Context, *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error)
 	Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error)
 	Count(context.Context, *connect.Request[v1alpha1.CountRequest]) (*connect.Response[v1alpha1.CountResponse], error)
 }
@@ -211,12 +194,6 @@ func NewStateServiceHandler(svc StateServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(stateServiceMethods.ByName("Watch")),
 		connect.WithHandlerOptions(opts...),
 	)
-	stateServiceGetSignedConfigHandler := connect.NewUnaryHandler(
-		StateServiceGetSignedConfigProcedure,
-		svc.GetSignedConfig,
-		connect.WithSchema(stateServiceMethods.ByName("GetSignedConfig")),
-		connect.WithHandlerOptions(opts...),
-	)
 	stateServiceDescribeHandler := connect.NewUnaryHandler(
 		StateServiceDescribeProcedure,
 		svc.Describe,
@@ -239,8 +216,6 @@ func NewStateServiceHandler(svc StateServiceHandler, opts ...connect.HandlerOpti
 			stateServiceWriteHandler.ServeHTTP(w, r)
 		case StateServiceWatchProcedure:
 			stateServiceWatchHandler.ServeHTTP(w, r)
-		case StateServiceGetSignedConfigProcedure:
-			stateServiceGetSignedConfigHandler.ServeHTTP(w, r)
 		case StateServiceDescribeProcedure:
 			stateServiceDescribeHandler.ServeHTTP(w, r)
 		case StateServiceCountProcedure:
@@ -268,10 +243,6 @@ func (UnimplementedStateServiceHandler) Write(context.Context, *connect.Request[
 
 func (UnimplementedStateServiceHandler) Watch(context.Context, *connect.Request[v1alpha1.WatchRequest], *connect.ServerStream[v1alpha1.WatchResponse]) error {
 	return connect.NewError(connect.CodeUnimplemented, errors.New("atoom.state.v1alpha1.StateService.Watch is not implemented"))
-}
-
-func (UnimplementedStateServiceHandler) GetSignedConfig(context.Context, *connect.Request[v1alpha1.GetSignedConfigRequest]) (*connect.Response[v1alpha1.GetSignedConfigResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("atoom.state.v1alpha1.StateService.GetSignedConfig is not implemented"))
 }
 
 func (UnimplementedStateServiceHandler) Describe(context.Context, *connect.Request[v1alpha1.DescribeRequest]) (*connect.Response[v1alpha1.DescribeResponse], error) {

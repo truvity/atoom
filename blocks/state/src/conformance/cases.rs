@@ -246,7 +246,7 @@ pub(super) struct Host {
     block: Client,
     pub(super) store: Client,
     pub(super) heard: Heard,
-    /// The host's config source and the key that signs its documents.
+    /// The host's config source.
     pub(super) config: KitConfig,
     reloader: Option<Reloader>,
     /// Seconds added to the real clock.
@@ -257,7 +257,7 @@ pub(super) struct Host {
 pub(super) struct Setup {
     pub(super) bookmark_every: Duration,
     pub(super) binding: Option<Client>,
-    /// The config source and its documents; None for the kit's default, every document at seq 1.
+    /// The config source and its documents; None for the kit's default documents.
     pub(super) config: Option<KitConfig>,
 }
 
@@ -304,7 +304,7 @@ impl Host {
             .durable(Binding::new(bound.clone()).allow_lossy_for_durable())
             .temp(Binding::new(bound))
             .values(KitValues)
-            .config(config.binding()?)
+            .config(config.binding())
             .secrets(config.source.client())
             .config_set(KitConfigSet)
             .events(heard.clone())
@@ -498,7 +498,7 @@ async fn lossy_refused(store: &Client) -> anyhow::Result<()> {
             .declare(declaration())
             .durable(Binding::new(store.clone()))
             .temp(Binding::new(store.clone()))
-            .config(config.binding()?)
+            .config(config.binding())
             .secrets(config.source.client()),
     )
     .await;
@@ -547,7 +547,7 @@ async fn start_over(
         .declare(declaration)
         .durable(Binding::new(durable.clone()).allow_lossy_for_durable())
         .temp(Binding::new(temp.clone()))
-        .config(config.binding()?)
+        .config(config.binding())
         .secrets(config.source.client());
     Ok(Box::pin(start(opts)).await.map(|_| ()))
 }

@@ -22,6 +22,7 @@ key/pivattest
 # blob/fsreadonly (reads the same directory) both need it, and neither may require the other.
 blob/fsdir
 
-# The signed document (records 0019 and 0032): the verifier of a JWS of signed config, with no engine. The policy loader re-exports it and the
-# state block reads signed config with it; the block may not require policy, which links Cedar. A Go module and a Rust crate.
-signed
+# The strict JSON reader of a configuration document (record 0052): one JSON object, no duplicate member, at most 64 levels, with no engine. The
+# policy loader reads a bundle with it and the state block the items of a config document; the block may not require policy, which links
+# Cedar. A Go module and a Rust crate.
+strictjson

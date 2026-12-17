@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"encoding/hex"
 	"fmt"
 	"sort"
 
@@ -12,11 +13,10 @@ import (
 	"github.com/cedar-policy/cedar-go/x/exp/schema/validate"
 )
 
-// Set is a compiled policy set: the schema, the policies checked against it in strict mode, and the digest and seq of the document it
-// came from. A Set never changes; a reload builds a new one. Decide does no I/O.
+// Set is a compiled policy set: the schema, the policies checked against it in strict mode, and the digest of the document it came from.
+// A Set never changes; a reload builds a new one. Decide does no I/O.
 type Set struct {
 	digest    string
-	seq       uint64
 	schema    *resolved.Schema
 	validator *validate.Validator
 	policies  *cedar.PolicySet
@@ -24,11 +24,9 @@ type Set struct {
 	actions   types.EntityMap
 }
 
-// Digest is the SHA-384 of the payload the set was built from, in lower-case hex: what each decision is audited with.
+// Digest is the SHA-384 of the document the set was built from, in lower-case hex, as sha384sum gives it: what each decision is audited
+// with. A set that Compile built from a Bundle, not from a document, has none.
 func (s *Set) Digest() string { return s.digest }
-
-// Seq is the seq of the document the set was built from.
-func (s *Set) Seq() uint64 { return s.seq }
 
 // PolicyIDs are the ids of the policies of the set, sorted.
 func (s *Set) PolicyIDs() []string { return append([]string(nil), s.ids...) }
@@ -36,10 +34,9 @@ func (s *Set) PolicyIDs() []string { return append([]string(nil), s.ids...) }
 // Schema is the resolved schema of the set, for a host that builds its entities with it.
 func (s *Set) Schema() *resolved.Schema { return s.schema }
 
-// CompileVerified reads the payload of a verified document and compiles it (ParseBundle, then Compile), with the document's digest and
-// seq.
-func CompileVerified(v *Verified) (*Set, error) {
-	b, err := ParseBundle(v.Payload)
+// compileDocument reads a document and compiles it (ParseBundle, then Compile), with the document's digest.
+func compileDocument(doc []byte, digest [48]byte) (*Set, error) {
+	b, err := ParseBundle(doc)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +44,7 @@ func CompileVerified(v *Verified) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.digest, s.seq = v.DigestHex(), v.Seq
+	s.digest = hex.EncodeToString(digest[:])
 	return s, nil
 }
 
@@ -126,13 +123,12 @@ type Request struct {
 }
 
 // Decision is what the set decided: allow or deny, the policies that determined it (sorted), the policies that errored (sorted; an
-// erroring policy counts as neither permit nor forbid), and the digest and seq of the set, for the audit record.
+// erroring policy counts as neither permit nor forbid), and the digest of the set, for the audit record.
 type Decision struct {
 	Allow   bool
 	Reasons []string
 	Errors  []string
 	Digest  string
-	Seq     uint64
 }
 
 // Misfit is a request or an entity that does not fit the schema. The decision is a denial, and the caller treats it as one.
@@ -145,7 +141,7 @@ func (m *Misfit) Error() string { return "policy: the request does not fit the s
 // Decide evaluates one request against the set. It validates the request and the entities against the schema first; a misfit is a
 // *Misfit error with a denial. It does no I/O.
 func (s *Set) Decide(r Request) (Decision, error) {
-	d := Decision{Digest: s.digest, Seq: s.seq}
+	d := Decision{Digest: s.digest}
 	req := cedar.Request{Principal: r.Principal, Action: r.Action, Resource: r.Resource, Context: r.Context}
 	if err := s.validator.Request(req); err != nil {
 		return d, &Misfit{Rule: "the request"}
@@ -184,5 +180,5 @@ func (l layered) Get(uid types.EntityUID) (types.Entity, bool) {
 	return e, ok
 }
 
-// String names the set by its seq and digest.
-func (s *Set) String() string { return fmt.Sprintf("policy set seq %d sha384 %s", s.seq, s.digest) }
+// String names the set by its digest.
+func (s *Set) String() string { return fmt.Sprintf("policy set sha384 %s", s.digest) }

@@ -28,9 +28,9 @@ use crate::address::{self, valid_part};
 use crate::atoom::common::v1alpha1::IndexEntry;
 use crate::atoom::state::v1alpha1::{
     Address, ChangeType, Class, Consistency, CountRequest, CountResponse, Declaration,
-    DescribeRequest, DescribeResponse, GetRequest, GetResponse, GetSignedConfigRequest,
-    GetSignedConfigResponse, Item, ListRequest, ListResponse, Scope, StateService, StateServiceExt,
-    Treatment, Verb as WireVerb, WatchRequest, WatchResponse, WriteRequest, WriteResponse,
+    DescribeRequest, DescribeResponse, GetRequest, GetResponse, Item, ListRequest, ListResponse,
+    Scope, StateService, StateServiceExt, Treatment, Verb as WireVerb, WatchRequest, WatchResponse,
+    WriteRequest, WriteResponse,
 };
 use crate::config::{Config, ConfigBinding, ConfigError, Reloader, Snap};
 use crate::hooks::{Allow, Call, ConfigSet, Event, Events, Identify, Refusal, Rules, Values, Verb};
@@ -128,8 +128,8 @@ impl Options {
         self
     }
 
-    /// Binds the config class: a source driver that serves each config kind's signed document by the kind's segment, and the keys the
-    /// host pins (record 0032). Every config kind is loaded at the start.
+    /// Binds the config class: a source driver that serves each config kind's document, the plain payload, by the kind's segment
+    /// (records 0032 and 0052). Every config kind is loaded at the start.
     #[must_use]
     pub fn config(mut self, binding: ConfigBinding) -> Self {
         self.config = Some(binding);
@@ -1367,7 +1367,7 @@ impl StateBlock {
                 })
             }
             _ => {
-                // A config kind: one document's items, by id, with the page token bound to its seq (record 0032).
+                // A config kind: one document's items, by id, with the page token bound to its revision (record 0032).
                 let snap = self.snapshot().map_err(blame)?;
                 let doc = snap
                     .docs
@@ -1641,56 +1641,6 @@ impl StateBlock {
         })
     }
 
-    // ---- GetSignedConfig ----
-
-    async fn signed_config_inner(
-        &self,
-        caller: &str,
-        req: GetSignedConfigRequest,
-    ) -> Res<GetSignedConfigResponse> {
-        let kind = self.kind_and_tenant("kind", &req.kind, "")?;
-        let blame = |mut r: Refuse| {
-            r.kind = Some(kind.name.clone());
-            r.verb = Some(Verb::Get);
-            r
-        };
-        if kind.class != Class::CLASS_CONFIG {
-            return Err(blame(refuse(ErrorCode::InvalidArgument, "address", "kind")));
-        }
-        let allow = self
-            .authorise(Call {
-                caller,
-                verb: Verb::Get,
-                kind: Some(kind),
-                tenant: "",
-                id: None,
-                authorization: &[],
-            })
-            .await?;
-        // One document holds every owner's items: a caller allowed its own ids only, and any caller of a self-scoped kind, is refused
-        // the whole document (records 0031 and 0032).
-        if allow == Allow::OwnIds || kind.self_scoped {
-            return Err(blame(refuse(ErrorCode::PermissionDenied, "rule", "kind")));
-        }
-        let snap = self.snapshot().map_err(blame)?;
-        let doc = snap
-            .docs
-            .get(&kind.segment)
-            .ok_or_else(|| blame(engine_down()))?;
-        // A document trusted by its source (record 0051) has no signature to give back.
-        if doc.plain {
-            return Err(blame(refuse(
-                ErrorCode::FailedPrecondition,
-                "unsigned",
-                "kind",
-            )));
-        }
-        Ok(GetSignedConfigResponse {
-            document: doc.signed.clone(),
-            ..GetSignedConfigResponse::default()
-        })
-    }
-
     // ---- Describe ----
 
     async fn describe_inner(&self, caller: &str) -> Res<DescribeResponse> {
@@ -1892,18 +1842,6 @@ impl StateService for StateBlock {
             Ok(stream) => Response::stream_ok(stream),
             Err(e) => Err(self.fail(&who, e).await),
         }
-    }
-
-    async fn get_signed_config(
-        &self,
-        ctx: RequestContext,
-        request: ServiceRequest<'_, GetSignedConfigRequest>,
-    ) -> ServiceResult<GetSignedConfigResponse> {
-        let who = self.caller(&ctx).await?;
-        let r = self
-            .signed_config_inner(&who, request.to_owned_message())
-            .await;
-        self.answer(&who, r).await
     }
 
     async fn describe(

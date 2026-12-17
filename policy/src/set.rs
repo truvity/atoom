@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::fmt::Write as _;
 use std::str::FromStr as _;
 
 use cedar_policy::{
@@ -12,12 +13,10 @@ use cedar_policy::{
 };
 
 use crate::bundle::{Bundle, Class, Fault, fault};
-use atoom_signed::Verified;
 
 /// A compiled policy set. It never changes; a reload builds a new one.
 pub struct Set {
     digest: String,
-    seq: u64,
     schema: Schema,
     policies: PolicySet,
     ids: Vec<String>,
@@ -27,21 +26,19 @@ pub struct Set {
 impl fmt::Debug for Set {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Set")
-            .field("seq", &self.seq)
             .field("digest", &self.digest)
             .finish_non_exhaustive()
     }
 }
 
 /// What the set decided: allow or deny, the policies that determined it (sorted), the policies that errored (sorted; an erroring
-/// policy counts as neither permit nor forbid), and the digest and seq of the set, for the audit record.
+/// policy counts as neither permit nor forbid), and the digest of the set, for the audit record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
     pub allow: bool,
     pub reasons: Vec<String>,
     pub errors: Vec<String>,
     pub digest: String,
-    pub seq: u64,
 }
 
 /// A request or an entity that does not fit the schema. The caller treats it as a denial.
@@ -79,17 +76,14 @@ pub fn uid(ty: &str, id: &str) -> Option<EntityUid> {
 }
 
 impl Set {
-    /// Reads the payload of a verified document and compiles it ([`Bundle::parse`], then [`Set::compile`]), with the document's digest
-    /// and seq.
-    ///
-    /// # Errors
-    ///
-    /// The [`Fault`] of the first check that fails.
-    pub fn from_verified(v: &Verified) -> Result<Self, Fault> {
-        let b = Bundle::parse(&v.payload)?;
+    /// Reads a document and compiles it ([`Bundle::parse`], then [`Set::compile`]), with the document's digest.
+    pub(crate) fn from_document(doc: &[u8], digest: &[u8; 48]) -> Result<Self, Fault> {
+        let b = Bundle::parse(doc)?;
         let mut s = Self::compile(&b)?;
-        s.digest = v.digest_hex();
-        s.seq = v.seq;
+        s.digest = String::with_capacity(2 * digest.len());
+        for byte in digest {
+            let _ = write!(s.digest, "{byte:02x}");
+        }
         Ok(s)
     }
 
@@ -175,7 +169,6 @@ impl Set {
         ids.sort();
         Ok(Self {
             digest: String::new(),
-            seq: 0,
             schema,
             policies: set,
             ids,
@@ -183,16 +176,11 @@ impl Set {
         })
     }
 
-    /// The SHA-384 of the payload the set was built from, in lower-case hex: what each decision is audited with.
+    /// The SHA-384 of the document the set was built from, in lower-case hex, as `sha384sum` gives it: what each decision is audited
+    /// with. A set that [`Set::compile`] built from a [`Bundle`], not from a document, has none.
     #[must_use]
     pub fn digest(&self) -> &str {
         &self.digest
-    }
-
-    /// The seq of the document the set was built from.
-    #[must_use]
-    pub fn seq(&self) -> u64 {
-        self.seq
     }
 
     /// The ids of the policies of the set, static and linked, sorted.
@@ -306,7 +294,6 @@ impl Set {
             reasons,
             errors,
             digest: self.digest.clone(),
-            seq: self.seq,
         })
     }
 }

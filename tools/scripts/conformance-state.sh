@@ -3,7 +3,7 @@
 # store/memory serves on a UNIX socket of its own, and the kit hosts the block in its own process over it, bound to the durable class
 # (on purpose: memory is lossy, record 0017) and to the temp class, and calls it through an in-memory transport. The kit runs twice
 # against the same driver: each run serves a scope of its own. Then the thin main of the block, block-state, is started over the same
-# driver and a source the kit serves, with the kit's declaration, publishers and rules as files, and the kit's cases of the thin main
+# driver and a source the kit serves, with the kit's declaration and rules as files, and the kit's cases of the thin main
 # run against its socket (blocks/state/tests/thin_main.rs).
 #
 #   tools/scripts/conformance-state.sh

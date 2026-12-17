@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the conformance kit of the source port (the binary source-conformance) against every source driver, each through the socket of
-# its own thin main: the file driver over a directory holding one signed-config document, in Rust and in Go (the same directory, the same
+# its own thin main: the file driver over a directory holding one config document, in Rust and in Go (the same directory, the same
 # kit, two thin mains), the credential driver over a directory holding one credential (mode 0400), and the AppConfig driver over the
 # fake AppConfig data plane of its tests (source/appconfig/internal/appconfigfake), served on a loopback port, and the Parameter Store driver
 # over the fake Parameter Store of its tests (source/ssm/internal/ssmfake) holding one SecureString, the same way. The Rust drivers are Linux only,

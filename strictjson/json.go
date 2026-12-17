@@ -1,4 +1,4 @@
-package signed
+package strictjson
 
 import (
 	"bytes"
@@ -8,6 +8,9 @@ import (
 	"slices"
 	"unicode/utf8"
 )
+
+// MaxDepth bounds the nesting that the reader follows: the top object is at depth 0, and a value deeper than MaxDepth is refused.
+const MaxDepth = 64
 
 // Object is a JSON object read with the one rule encoding/json does not have: a duplicate key is an error, at any depth. Its members are
 // kept in order.
@@ -70,7 +73,7 @@ func (o *Object) Num(k string) (string, bool) {
 	return string(n), ok
 }
 
-// ParseObject reads bytes as one JSON object, and nothing after it. Bytes that are not UTF-8 are refused, as the Rust loader does;
+// ParseObject reads bytes as one JSON object, and nothing after it. Bytes that are not UTF-8 are refused, as the Rust reader does;
 // encoding/json would replace them.
 func ParseObject(b []byte) (*Object, bool) {
 	if !utf8.Valid(b) || loneSurrogate(b) {
@@ -136,11 +139,8 @@ func loneSurrogate(b []byte) bool {
 	return false
 }
 
-// maxDepth bounds the nesting that the reader follows: the stack, not the format.
-const maxDepth = 64
-
 func readAt(d *json.Decoder, depth int) (any, error) {
-	if depth > maxDepth {
+	if depth > MaxDepth {
 		return nil, errors.New("too deep")
 	}
 	t, err := d.Token()

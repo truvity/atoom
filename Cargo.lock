@@ -256,10 +256,10 @@ version = "0.20.0"
 dependencies = [
  "anyhow",
  "atoom-common",
- "atoom-signed",
  "atoom-socket",
  "atoom-source",
  "atoom-store",
+ "atoom-strictjson",
  "aws-lc-rs",
  "base64 0.22.1",
  "buffa",
@@ -399,27 +399,16 @@ dependencies = [
 name = "atoom-policy"
 version = "0.20.0"
 dependencies = [
- "atoom-signed",
  "atoom-socket",
  "atoom-source",
+ "atoom-strictjson",
  "aws-lc-rs",
- "base64 0.22.1",
  "buffa-types",
  "cedar-policy",
  "connectrpc",
  "futures",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "atoom-signed"
-version = "0.20.0"
-dependencies = [
- "aws-lc-rs",
- "base64 0.22.1",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -582,6 +571,15 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "atoom-strictjson"
+version = "0.20.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

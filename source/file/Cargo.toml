@@ -1,6 +1,6 @@
 [package]
 name = "atoom-source-file"
-description = "The file driver of the source port: the config source contract over a directory of signed config documents, read with openat2 (Linux only). A library (the ConnectRPC handler) and the thin main source-file."
+description = "The file driver of the source port: the config source contract over a directory of config documents, read with openat2 (Linux only). A library (the ConnectRPC handler) and the thin main source-file."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

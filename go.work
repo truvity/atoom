@@ -25,7 +25,6 @@ use (
 	./key/yubikey
 	./key/yubikeypiv
 	./policy
-	./signed
 	./socket
 	./source
 	./source/appconfig
@@ -34,6 +33,7 @@ use (
 	./store
 	./store/dynamodb
 	./store/postgres
+	./strictjson
 	./tools
 	./transport
 	./transport/nats
@@ -80,8 +80,6 @@ replace github.com/truvity/atoom/key/yubikeypiv v0.20.0 => ./key/yubikeypiv
 
 replace github.com/truvity/atoom/policy v0.20.0 => ./policy
 
-replace github.com/truvity/atoom/signed v0.20.0 => ./signed
-
 replace github.com/truvity/atoom/socket v0.20.0 => ./socket
 
 replace github.com/truvity/atoom/source v0.20.0 => ./source
@@ -97,6 +95,8 @@ replace github.com/truvity/atoom/store v0.20.0 => ./store
 replace github.com/truvity/atoom/store/dynamodb v0.20.0 => ./store/dynamodb
 
 replace github.com/truvity/atoom/store/postgres v0.20.0 => ./store/postgres
+
+replace github.com/truvity/atoom/strictjson v0.20.0 => ./strictjson
 
 replace github.com/truvity/atoom/transport v0.20.0 => ./transport
 

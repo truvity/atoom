@@ -32,7 +32,7 @@ fn command() -> Command {
             .value_name("DIR")
             .required(true)
             .value_parser(value_parser!(PathBuf))
-            .help("The directory of signed config documents (<name>.jws)")
+            .help("The directory of config documents (<name>.jws)")
     };
     Command::new("source-file")
         .version(atoom_socket::VERSION)
