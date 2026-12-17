@@ -53,9 +53,12 @@ An ECDSA signature from KMS is ASN.1 DER and an RSA signature is the octet strin
 | `algorithm` | `failed_precondition` | a key under the alias has another spec or usage, or was not born in KMS (`Origin` is external): never replaced |
 | `store` | `failed_precondition` | the key is disabled or pending deletion, or KMS says `DisabledException`, `KMSInvalidStateException`, `KeyUnavailableException`, `InvalidKeyUsageException` |
 | `store` | `unavailable` | KMS throttles or times out (`ThrottlingException`, `LimitExceededException`, `DependencyTimeoutException`, `KMSInternalException`), or the network fails |
-| `store` | `internal` | anything else, an access denial included; the journal has KMS's code and text, the caller has the word |
+| `denied` | `permission_denied` | KMS refused the driver's role: `AccessDeniedException` (and `AccessDenied`, `NotAuthorized`), on any call, the lookup of a key included. The key policy or IAM did not give the call; the journal line `KMS denied the call` has KMS's code, the request id and the caller |
+| `store` | `internal` | anything else; the journal has KMS's code and text, the caller has the word |
 | `context`, `plaintext`, `spec` | `invalid_argument` | the root layer's requests that the driver can refuse itself: an empty field of the encryption context, a plaintext of none or of more than 4096 octets, a spec that is not `AES-256` (data key) or `P-256` and `P-384` (key pair) |
-| `blob` | `invalid_argument` | `Decrypt`: KMS answered `InvalidCiphertextException` (another context, a changed blob) or `IncorrectKeyException` (a blob of another key). The closest code of the existing vocabulary: the caller's own request is at fault, a retry will not cure it, and it is not `permission_denied`, which is the socket guard's word (`caller`) |
+| `blob` | `invalid_argument` | `Decrypt`: KMS answered `InvalidCiphertextException` (another context, a changed blob) or `IncorrectKeyException` (a blob of another key). The closest code of the existing vocabulary: the caller's own request is at fault and a retry will not cure it. Not `permission_denied`: that is a refusal of an identity (`caller` by the socket guard, `denied` by KMS), not of a blob |
+
+Every refusal that followed an answer of KMS carries the request id of that answer as the detail `atoom.key.v1alpha1.StoreRequestInfo` (`key/requestid`), and the answers of the root layer carry it as `store_request_id` ([the store request id](../../docs/key-port.md#the-store-request-id)).
 
 ## The layout a host such as sluis uses
 

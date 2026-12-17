@@ -786,11 +786,17 @@ func (x *EncryptRequest) GetPlaintext() []byte {
 
 // EncryptResponse carries the blob.
 type EncryptResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Blob          []byte                 `protobuf:"bytes,1,opt,name=blob,proto3" json:"blob,omitempty"`                // the ciphertext, opaque to the caller, which keeps it as it is; its format is the store's
-	KeyId         string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // the root key that made it (the ARN for aws-kms)
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Blob  []byte                 `protobuf:"bytes,1,opt,name=blob,proto3" json:"blob,omitempty"`                // the ciphertext, opaque to the caller, which keeps it as it is; its format is the store's
+	KeyId string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // the root key that made it (the ARN for aws-kms)
+	// The identifier that the key service gave the call it made for this one (the KMS request id for aws-kms), so that a caller can find
+	// the entry of the call in the service's own log. Empty for a store that has none (software) and when the service named none. It is
+	// a correlation string and never a secret; a caller does not decide anything on it. The same field is on the answers of Decrypt,
+	// GenerateDataKey and GenerateDataKeyPairWithoutPlaintext, and a refusal that followed a call to the service carries it as the
+	// detail StoreRequestInfo.
+	StoreRequestId string `protobuf:"bytes,3,opt,name=store_request_id,json=storeRequestId,proto3" json:"store_request_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EncryptResponse) Reset() {
@@ -833,6 +839,13 @@ func (x *EncryptResponse) GetBlob() []byte {
 func (x *EncryptResponse) GetKeyId() string {
 	if x != nil {
 		return x.KeyId
+	}
+	return ""
+}
+
+func (x *EncryptResponse) GetStoreRequestId() string {
+	if x != nil {
+		return x.StoreRequestId
 	}
 	return ""
 }
@@ -900,11 +913,12 @@ func (x *DecryptRequest) GetBlob() []byte {
 
 // DecryptResponse carries the key material.
 type DecryptResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Plaintext     []byte                 `protobuf:"bytes,1,opt,name=plaintext,proto3" json:"plaintext,omitempty"`
-	KeyId         string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // the root key that opened it
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Plaintext      []byte                 `protobuf:"bytes,1,opt,name=plaintext,proto3" json:"plaintext,omitempty"`
+	KeyId          string                 `protobuf:"bytes,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`                              // the root key that opened it
+	StoreRequestId string                 `protobuf:"bytes,3,opt,name=store_request_id,json=storeRequestId,proto3" json:"store_request_id,omitempty"` // the key service's identifier of its call, as in EncryptResponse; empty when there is none
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DecryptResponse) Reset() {
@@ -947,6 +961,13 @@ func (x *DecryptResponse) GetPlaintext() []byte {
 func (x *DecryptResponse) GetKeyId() string {
 	if x != nil {
 		return x.KeyId
+	}
+	return ""
+}
+
+func (x *DecryptResponse) GetStoreRequestId() string {
+	if x != nil {
+		return x.StoreRequestId
 	}
 	return ""
 }
@@ -1014,12 +1035,13 @@ func (x *GenerateDataKeyRequest) GetSpec() string {
 
 // GenerateDataKeyResponse carries the data key twice: as the caller uses it and as the caller stores it.
 type GenerateDataKeyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Plaintext     []byte                 `protobuf:"bytes,1,opt,name=plaintext,proto3" json:"plaintext,omitempty"`      // the data key, 32 octets for AES-256; the caller holds it in memory only as long as it uses it
-	Blob          []byte                 `protobuf:"bytes,2,opt,name=blob,proto3" json:"blob,omitempty"`                // the same key as Encrypt would make it: Decrypt of it, with the same purpose and context, gives the plaintext
-	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // the root key that wrapped it
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Plaintext      []byte                 `protobuf:"bytes,1,opt,name=plaintext,proto3" json:"plaintext,omitempty"`                                   // the data key, 32 octets for AES-256; the caller holds it in memory only as long as it uses it
+	Blob           []byte                 `protobuf:"bytes,2,opt,name=blob,proto3" json:"blob,omitempty"`                                             // the same key as Encrypt would make it: Decrypt of it, with the same purpose and context, gives the plaintext
+	KeyId          string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`                              // the root key that wrapped it
+	StoreRequestId string                 `protobuf:"bytes,4,opt,name=store_request_id,json=storeRequestId,proto3" json:"store_request_id,omitempty"` // the key service's identifier of its call, as in EncryptResponse; empty when there is none
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GenerateDataKeyResponse) Reset() {
@@ -1069,6 +1091,13 @@ func (x *GenerateDataKeyResponse) GetBlob() []byte {
 func (x *GenerateDataKeyResponse) GetKeyId() string {
 	if x != nil {
 		return x.KeyId
+	}
+	return ""
+}
+
+func (x *GenerateDataKeyResponse) GetStoreRequestId() string {
+	if x != nil {
+		return x.StoreRequestId
 	}
 	return ""
 }
@@ -1136,12 +1165,13 @@ func (x *GenerateDataKeyPairWithoutPlaintextRequest) GetSpec() string {
 
 // GenerateDataKeyPairWithoutPlaintextResponse carries the public key and the private key as a blob.
 type GenerateDataKeyPairWithoutPlaintextResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SpkiDer       []byte                 `protobuf:"bytes,1,opt,name=spki_der,json=spkiDer,proto3" json:"spki_der,omitempty"`             // the public key, SubjectPublicKeyInfo in DER
-	PrivateBlob   []byte                 `protobuf:"bytes,2,opt,name=private_blob,json=privateBlob,proto3" json:"private_blob,omitempty"` // Decrypt of it, with the same purpose and context, gives the private key as PKCS#8 DER
-	KeyId         string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`                   // the root key that wrapped it
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SpkiDer        []byte                 `protobuf:"bytes,1,opt,name=spki_der,json=spkiDer,proto3" json:"spki_der,omitempty"`                        // the public key, SubjectPublicKeyInfo in DER
+	PrivateBlob    []byte                 `protobuf:"bytes,2,opt,name=private_blob,json=privateBlob,proto3" json:"private_blob,omitempty"`            // Decrypt of it, with the same purpose and context, gives the private key as PKCS#8 DER
+	KeyId          string                 `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`                              // the root key that wrapped it
+	StoreRequestId string                 `protobuf:"bytes,4,opt,name=store_request_id,json=storeRequestId,proto3" json:"store_request_id,omitempty"` // the key service's identifier of its call, as in EncryptResponse; empty when there is none
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GenerateDataKeyPairWithoutPlaintextResponse) Reset() {
@@ -1195,6 +1225,62 @@ func (x *GenerateDataKeyPairWithoutPlaintextResponse) GetKeyId() string {
 	return ""
 }
 
+func (x *GenerateDataKeyPairWithoutPlaintextResponse) GetStoreRequestId() string {
+	if x != nil {
+		return x.StoreRequestId
+	}
+	return ""
+}
+
+// StoreRequestInfo is a detail of a refusal, beside atoom.common.v1alpha1.Refusal: the identifier that the key service gave the call the
+// driver made before it refused (the KMS request id for aws-kms), so that the entry of the refused call can be found in the service's
+// log. A driver adds it only when it called a service and the service named the call: a refusal that the driver made before any call,
+// and every refusal of a store with no service (software, a card), has none. It is never a value of the request, and an edge that
+// strips refusals (refusal.Strip) drops it with the rest. Package key/requestid reads and writes it.
+type StoreRequestInfo struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"` // the identifier, as the service gave it
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoreRequestInfo) Reset() {
+	*x = StoreRequestInfo{}
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreRequestInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreRequestInfo) ProtoMessage() {}
+
+func (x *StoreRequestInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreRequestInfo.ProtoReflect.Descriptor instead.
+func (*StoreRequestInfo) Descriptor() ([]byte, []int) {
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *StoreRequestInfo) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
 // AttestRequest asks for the attestation of the key of a purpose.
 type AttestRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1205,7 +1291,7 @@ type AttestRequest struct {
 
 func (x *AttestRequest) Reset() {
 	*x = AttestRequest{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[20]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1217,7 +1303,7 @@ func (x *AttestRequest) String() string {
 func (*AttestRequest) ProtoMessage() {}
 
 func (x *AttestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[20]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1230,7 +1316,7 @@ func (x *AttestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestRequest.ProtoReflect.Descriptor instead.
 func (*AttestRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{20}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AttestRequest) GetPurpose() string {
@@ -1251,7 +1337,7 @@ type AttestResponse struct {
 
 func (x *AttestResponse) Reset() {
 	*x = AttestResponse{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[21]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1263,7 +1349,7 @@ func (x *AttestResponse) String() string {
 func (*AttestResponse) ProtoMessage() {}
 
 func (x *AttestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[21]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1276,7 +1362,7 @@ func (x *AttestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestResponse.ProtoReflect.Descriptor instead.
 func (*AttestResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{21}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *AttestResponse) GetAttestation() []byte {
@@ -1304,7 +1390,7 @@ type VerifyAttestationRequest struct {
 
 func (x *VerifyAttestationRequest) Reset() {
 	*x = VerifyAttestationRequest{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[22]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1316,7 +1402,7 @@ func (x *VerifyAttestationRequest) String() string {
 func (*VerifyAttestationRequest) ProtoMessage() {}
 
 func (x *VerifyAttestationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[22]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1329,7 +1415,7 @@ func (x *VerifyAttestationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyAttestationRequest.ProtoReflect.Descriptor instead.
 func (*VerifyAttestationRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{22}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *VerifyAttestationRequest) GetAttestation() []byte {
@@ -1361,7 +1447,7 @@ type VerifyAttestationResponse struct {
 
 func (x *VerifyAttestationResponse) Reset() {
 	*x = VerifyAttestationResponse{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[23]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1373,7 +1459,7 @@ func (x *VerifyAttestationResponse) String() string {
 func (*VerifyAttestationResponse) ProtoMessage() {}
 
 func (x *VerifyAttestationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[23]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1386,7 +1472,7 @@ func (x *VerifyAttestationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyAttestationResponse.ProtoReflect.Descriptor instead.
 func (*VerifyAttestationResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{23}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *VerifyAttestationResponse) GetSpkiDer() []byte {
@@ -1434,7 +1520,7 @@ type BeginPinReleaseRequest struct {
 
 func (x *BeginPinReleaseRequest) Reset() {
 	*x = BeginPinReleaseRequest{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[24]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1446,7 +1532,7 @@ func (x *BeginPinReleaseRequest) String() string {
 func (*BeginPinReleaseRequest) ProtoMessage() {}
 
 func (x *BeginPinReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[24]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1459,7 +1545,7 @@ func (x *BeginPinReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPinReleaseRequest.ProtoReflect.Descriptor instead.
 func (*BeginPinReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{24}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *BeginPinReleaseRequest) GetRequestId() string {
@@ -1484,7 +1570,7 @@ type BeginPinReleaseResponse struct {
 
 func (x *BeginPinReleaseResponse) Reset() {
 	*x = BeginPinReleaseResponse{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[25]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1496,7 +1582,7 @@ func (x *BeginPinReleaseResponse) String() string {
 func (*BeginPinReleaseResponse) ProtoMessage() {}
 
 func (x *BeginPinReleaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[25]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1509,7 +1595,7 @@ func (x *BeginPinReleaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPinReleaseResponse.ProtoReflect.Descriptor instead.
 func (*BeginPinReleaseResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{25}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *BeginPinReleaseResponse) GetEphemeralPublic() []byte {
@@ -1547,7 +1633,7 @@ type SealPinRequest struct {
 
 func (x *SealPinRequest) Reset() {
 	*x = SealPinRequest{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[26]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1559,7 +1645,7 @@ func (x *SealPinRequest) String() string {
 func (*SealPinRequest) ProtoMessage() {}
 
 func (x *SealPinRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[26]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1572,7 +1658,7 @@ func (x *SealPinRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealPinRequest.ProtoReflect.Descriptor instead.
 func (*SealPinRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{26}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *SealPinRequest) GetRequestText() []byte {
@@ -1610,7 +1696,7 @@ type SealPinResponse struct {
 
 func (x *SealPinResponse) Reset() {
 	*x = SealPinResponse{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[27]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1622,7 +1708,7 @@ func (x *SealPinResponse) String() string {
 func (*SealPinResponse) ProtoMessage() {}
 
 func (x *SealPinResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[27]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1635,7 +1721,7 @@ func (x *SealPinResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealPinResponse.ProtoReflect.Descriptor instead.
 func (*SealPinResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{27}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *SealPinResponse) GetAnswerText() []byte {
@@ -1666,7 +1752,7 @@ type FinishPinReleaseRequest struct {
 
 func (x *FinishPinReleaseRequest) Reset() {
 	*x = FinishPinReleaseRequest{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[28]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1678,7 +1764,7 @@ func (x *FinishPinReleaseRequest) String() string {
 func (*FinishPinReleaseRequest) ProtoMessage() {}
 
 func (x *FinishPinReleaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[28]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1691,7 +1777,7 @@ func (x *FinishPinReleaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishPinReleaseRequest.ProtoReflect.Descriptor instead.
 func (*FinishPinReleaseRequest) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{28}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *FinishPinReleaseRequest) GetAnswerText() []byte {
@@ -1724,7 +1810,7 @@ type FinishPinReleaseResponse struct {
 
 func (x *FinishPinReleaseResponse) Reset() {
 	*x = FinishPinReleaseResponse{}
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[29]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1736,7 +1822,7 @@ func (x *FinishPinReleaseResponse) String() string {
 func (*FinishPinReleaseResponse) ProtoMessage() {}
 
 func (x *FinishPinReleaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[29]
+	mi := &file_atoom_key_v1alpha1_keystore_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1749,7 +1835,7 @@ func (x *FinishPinReleaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishPinReleaseResponse.ProtoReflect.Descriptor instead.
 func (*FinishPinReleaseResponse) Descriptor() ([]byte, []int) {
-	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{29}
+	return file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP(), []int{30}
 }
 
 var File_atoom_key_v1alpha1_keystore_proto protoreflect.FileDescriptor
@@ -1809,33 +1895,40 @@ const file_atoom_key_v1alpha1_keystore_proto_rawDesc = "" +
 	"\x0eEncryptRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12?\n" +
 	"\acontext\x18\x02 \x01(\v2%.atoom.key.v1alpha1.EncryptionContextR\acontext\x12\x1c\n" +
-	"\tplaintext\x18\x03 \x01(\fR\tplaintext\"<\n" +
+	"\tplaintext\x18\x03 \x01(\fR\tplaintext\"f\n" +
 	"\x0fEncryptResponse\x12\x12\n" +
 	"\x04blob\x18\x01 \x01(\fR\x04blob\x12\x15\n" +
-	"\x06key_id\x18\x02 \x01(\tR\x05keyId\"\x7f\n" +
+	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12(\n" +
+	"\x10store_request_id\x18\x03 \x01(\tR\x0estoreRequestId\"\x7f\n" +
 	"\x0eDecryptRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12?\n" +
 	"\acontext\x18\x02 \x01(\v2%.atoom.key.v1alpha1.EncryptionContextR\acontext\x12\x12\n" +
-	"\x04blob\x18\x03 \x01(\fR\x04blob\"F\n" +
+	"\x04blob\x18\x03 \x01(\fR\x04blob\"p\n" +
 	"\x0fDecryptResponse\x12\x1c\n" +
 	"\tplaintext\x18\x01 \x01(\fR\tplaintext\x12\x15\n" +
-	"\x06key_id\x18\x02 \x01(\tR\x05keyId\"\x87\x01\n" +
+	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12(\n" +
+	"\x10store_request_id\x18\x03 \x01(\tR\x0estoreRequestId\"\x87\x01\n" +
 	"\x16GenerateDataKeyRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12?\n" +
 	"\acontext\x18\x02 \x01(\v2%.atoom.key.v1alpha1.EncryptionContextR\acontext\x12\x12\n" +
-	"\x04spec\x18\x03 \x01(\tR\x04spec\"b\n" +
+	"\x04spec\x18\x03 \x01(\tR\x04spec\"\x8c\x01\n" +
 	"\x17GenerateDataKeyResponse\x12\x1c\n" +
 	"\tplaintext\x18\x01 \x01(\fR\tplaintext\x12\x12\n" +
 	"\x04blob\x18\x02 \x01(\fR\x04blob\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\"\x9b\x01\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12(\n" +
+	"\x10store_request_id\x18\x04 \x01(\tR\x0estoreRequestId\"\x9b\x01\n" +
 	"*GenerateDataKeyPairWithoutPlaintextRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12?\n" +
 	"\acontext\x18\x02 \x01(\v2%.atoom.key.v1alpha1.EncryptionContextR\acontext\x12\x12\n" +
-	"\x04spec\x18\x03 \x01(\tR\x04spec\"\x82\x01\n" +
+	"\x04spec\x18\x03 \x01(\tR\x04spec\"\xac\x01\n" +
 	"+GenerateDataKeyPairWithoutPlaintextResponse\x12\x19\n" +
 	"\bspki_der\x18\x01 \x01(\fR\aspkiDer\x12!\n" +
 	"\fprivate_blob\x18\x02 \x01(\fR\vprivateBlob\x12\x15\n" +
-	"\x06key_id\x18\x03 \x01(\tR\x05keyId\")\n" +
+	"\x06key_id\x18\x03 \x01(\tR\x05keyId\x12(\n" +
+	"\x10store_request_id\x18\x04 \x01(\tR\x0estoreRequestId\"1\n" +
+	"\x10StoreRequestInfo\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\")\n" +
 	"\rAttestRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\"a\n" +
 	"\x0eAttestResponse\x12 \n" +
@@ -1902,7 +1995,7 @@ func file_atoom_key_v1alpha1_keystore_proto_rawDescGZIP() []byte {
 	return file_atoom_key_v1alpha1_keystore_proto_rawDescData
 }
 
-var file_atoom_key_v1alpha1_keystore_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_atoom_key_v1alpha1_keystore_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_atoom_key_v1alpha1_keystore_proto_goTypes = []any{
 	(*CapabilitiesRequest)(nil),                         // 0: atoom.key.v1alpha1.CapabilitiesRequest
 	(*CapabilitiesResponse)(nil),                        // 1: atoom.key.v1alpha1.CapabilitiesResponse
@@ -1924,21 +2017,22 @@ var file_atoom_key_v1alpha1_keystore_proto_goTypes = []any{
 	(*GenerateDataKeyResponse)(nil),                     // 17: atoom.key.v1alpha1.GenerateDataKeyResponse
 	(*GenerateDataKeyPairWithoutPlaintextRequest)(nil),  // 18: atoom.key.v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest
 	(*GenerateDataKeyPairWithoutPlaintextResponse)(nil), // 19: atoom.key.v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse
-	(*AttestRequest)(nil),                               // 20: atoom.key.v1alpha1.AttestRequest
-	(*AttestResponse)(nil),                              // 21: atoom.key.v1alpha1.AttestResponse
-	(*VerifyAttestationRequest)(nil),                    // 22: atoom.key.v1alpha1.VerifyAttestationRequest
-	(*VerifyAttestationResponse)(nil),                   // 23: atoom.key.v1alpha1.VerifyAttestationResponse
-	(*BeginPinReleaseRequest)(nil),                      // 24: atoom.key.v1alpha1.BeginPinReleaseRequest
-	(*BeginPinReleaseResponse)(nil),                     // 25: atoom.key.v1alpha1.BeginPinReleaseResponse
-	(*SealPinRequest)(nil),                              // 26: atoom.key.v1alpha1.SealPinRequest
-	(*SealPinResponse)(nil),                             // 27: atoom.key.v1alpha1.SealPinResponse
-	(*FinishPinReleaseRequest)(nil),                     // 28: atoom.key.v1alpha1.FinishPinReleaseRequest
-	(*FinishPinReleaseResponse)(nil),                    // 29: atoom.key.v1alpha1.FinishPinReleaseResponse
-	(*timestamppb.Timestamp)(nil),                       // 30: google.protobuf.Timestamp
+	(*StoreRequestInfo)(nil),                            // 20: atoom.key.v1alpha1.StoreRequestInfo
+	(*AttestRequest)(nil),                               // 21: atoom.key.v1alpha1.AttestRequest
+	(*AttestResponse)(nil),                              // 22: atoom.key.v1alpha1.AttestResponse
+	(*VerifyAttestationRequest)(nil),                    // 23: atoom.key.v1alpha1.VerifyAttestationRequest
+	(*VerifyAttestationResponse)(nil),                   // 24: atoom.key.v1alpha1.VerifyAttestationResponse
+	(*BeginPinReleaseRequest)(nil),                      // 25: atoom.key.v1alpha1.BeginPinReleaseRequest
+	(*BeginPinReleaseResponse)(nil),                     // 26: atoom.key.v1alpha1.BeginPinReleaseResponse
+	(*SealPinRequest)(nil),                              // 27: atoom.key.v1alpha1.SealPinRequest
+	(*SealPinResponse)(nil),                             // 28: atoom.key.v1alpha1.SealPinResponse
+	(*FinishPinReleaseRequest)(nil),                     // 29: atoom.key.v1alpha1.FinishPinReleaseRequest
+	(*FinishPinReleaseResponse)(nil),                    // 30: atoom.key.v1alpha1.FinishPinReleaseResponse
+	(*timestamppb.Timestamp)(nil),                       // 31: google.protobuf.Timestamp
 }
 var file_atoom_key_v1alpha1_keystore_proto_depIdxs = []int32{
 	2,  // 0: atoom.key.v1alpha1.CapabilitiesResponse.purposes:type_name -> atoom.key.v1alpha1.PurposeInfo
-	30, // 1: atoom.key.v1alpha1.EnsureResponse.created_at:type_name -> google.protobuf.Timestamp
+	31, // 1: atoom.key.v1alpha1.EnsureResponse.created_at:type_name -> google.protobuf.Timestamp
 	11, // 2: atoom.key.v1alpha1.EncryptRequest.context:type_name -> atoom.key.v1alpha1.EncryptionContext
 	11, // 3: atoom.key.v1alpha1.DecryptRequest.context:type_name -> atoom.key.v1alpha1.EncryptionContext
 	11, // 4: atoom.key.v1alpha1.GenerateDataKeyRequest.context:type_name -> atoom.key.v1alpha1.EncryptionContext
@@ -1952,11 +2046,11 @@ var file_atoom_key_v1alpha1_keystore_proto_depIdxs = []int32{
 	14, // 12: atoom.key.v1alpha1.KeyStoreService.Decrypt:input_type -> atoom.key.v1alpha1.DecryptRequest
 	16, // 13: atoom.key.v1alpha1.KeyStoreService.GenerateDataKey:input_type -> atoom.key.v1alpha1.GenerateDataKeyRequest
 	18, // 14: atoom.key.v1alpha1.KeyStoreService.GenerateDataKeyPairWithoutPlaintext:input_type -> atoom.key.v1alpha1.GenerateDataKeyPairWithoutPlaintextRequest
-	20, // 15: atoom.key.v1alpha1.KeyStoreService.Attest:input_type -> atoom.key.v1alpha1.AttestRequest
-	22, // 16: atoom.key.v1alpha1.KeyStoreService.VerifyAttestation:input_type -> atoom.key.v1alpha1.VerifyAttestationRequest
-	24, // 17: atoom.key.v1alpha1.KeyStoreService.BeginPinRelease:input_type -> atoom.key.v1alpha1.BeginPinReleaseRequest
-	26, // 18: atoom.key.v1alpha1.KeyStoreService.SealPin:input_type -> atoom.key.v1alpha1.SealPinRequest
-	28, // 19: atoom.key.v1alpha1.KeyStoreService.FinishPinRelease:input_type -> atoom.key.v1alpha1.FinishPinReleaseRequest
+	21, // 15: atoom.key.v1alpha1.KeyStoreService.Attest:input_type -> atoom.key.v1alpha1.AttestRequest
+	23, // 16: atoom.key.v1alpha1.KeyStoreService.VerifyAttestation:input_type -> atoom.key.v1alpha1.VerifyAttestationRequest
+	25, // 17: atoom.key.v1alpha1.KeyStoreService.BeginPinRelease:input_type -> atoom.key.v1alpha1.BeginPinReleaseRequest
+	27, // 18: atoom.key.v1alpha1.KeyStoreService.SealPin:input_type -> atoom.key.v1alpha1.SealPinRequest
+	29, // 19: atoom.key.v1alpha1.KeyStoreService.FinishPinRelease:input_type -> atoom.key.v1alpha1.FinishPinReleaseRequest
 	1,  // 20: atoom.key.v1alpha1.KeyStoreService.Capabilities:output_type -> atoom.key.v1alpha1.CapabilitiesResponse
 	4,  // 21: atoom.key.v1alpha1.KeyStoreService.Ensure:output_type -> atoom.key.v1alpha1.EnsureResponse
 	6,  // 22: atoom.key.v1alpha1.KeyStoreService.Sign:output_type -> atoom.key.v1alpha1.SignResponse
@@ -1966,11 +2060,11 @@ var file_atoom_key_v1alpha1_keystore_proto_depIdxs = []int32{
 	15, // 26: atoom.key.v1alpha1.KeyStoreService.Decrypt:output_type -> atoom.key.v1alpha1.DecryptResponse
 	17, // 27: atoom.key.v1alpha1.KeyStoreService.GenerateDataKey:output_type -> atoom.key.v1alpha1.GenerateDataKeyResponse
 	19, // 28: atoom.key.v1alpha1.KeyStoreService.GenerateDataKeyPairWithoutPlaintext:output_type -> atoom.key.v1alpha1.GenerateDataKeyPairWithoutPlaintextResponse
-	21, // 29: atoom.key.v1alpha1.KeyStoreService.Attest:output_type -> atoom.key.v1alpha1.AttestResponse
-	23, // 30: atoom.key.v1alpha1.KeyStoreService.VerifyAttestation:output_type -> atoom.key.v1alpha1.VerifyAttestationResponse
-	25, // 31: atoom.key.v1alpha1.KeyStoreService.BeginPinRelease:output_type -> atoom.key.v1alpha1.BeginPinReleaseResponse
-	27, // 32: atoom.key.v1alpha1.KeyStoreService.SealPin:output_type -> atoom.key.v1alpha1.SealPinResponse
-	29, // 33: atoom.key.v1alpha1.KeyStoreService.FinishPinRelease:output_type -> atoom.key.v1alpha1.FinishPinReleaseResponse
+	22, // 29: atoom.key.v1alpha1.KeyStoreService.Attest:output_type -> atoom.key.v1alpha1.AttestResponse
+	24, // 30: atoom.key.v1alpha1.KeyStoreService.VerifyAttestation:output_type -> atoom.key.v1alpha1.VerifyAttestationResponse
+	26, // 31: atoom.key.v1alpha1.KeyStoreService.BeginPinRelease:output_type -> atoom.key.v1alpha1.BeginPinReleaseResponse
+	28, // 32: atoom.key.v1alpha1.KeyStoreService.SealPin:output_type -> atoom.key.v1alpha1.SealPinResponse
+	30, // 33: atoom.key.v1alpha1.KeyStoreService.FinishPinRelease:output_type -> atoom.key.v1alpha1.FinishPinReleaseResponse
 	20, // [20:34] is the sub-list for method output_type
 	6,  // [6:20] is the sub-list for method input_type
 	6,  // [6:6] is the sub-list for extension type_name
@@ -1989,7 +2083,7 @@ func file_atoom_key_v1alpha1_keystore_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_atoom_key_v1alpha1_keystore_proto_rawDesc), len(file_atoom_key_v1alpha1_keystore_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
