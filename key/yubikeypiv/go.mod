@@ -7,13 +7,13 @@ toolchain go1.27.5
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/go-piv/piv-go/v2 v2.6.0
-	github.com/truvity/atoom/common v0.19.0
-	github.com/truvity/atoom/key v0.19.0
-	github.com/truvity/atoom/key/conformance v0.19.0
-	github.com/truvity/atoom/key/pinrelease v0.19.0
-	github.com/truvity/atoom/key/pivattest v0.19.0
-	github.com/truvity/atoom/key/slotplan v0.19.0
-	github.com/truvity/atoom/socket v0.19.0
+	github.com/truvity/atoom/common v0.20.0
+	github.com/truvity/atoom/key v0.20.0
+	github.com/truvity/atoom/key/conformance v0.20.0
+	github.com/truvity/atoom/key/pinrelease v0.20.0
+	github.com/truvity/atoom/key/pivattest v0.20.0
+	github.com/truvity/atoom/key/slotplan v0.20.0
+	github.com/truvity/atoom/socket v0.20.0
 	google.golang.org/protobuf v1.36.12
 )
 

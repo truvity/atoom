@@ -5,7 +5,16 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.20.0 - 2026-12-17
+
+One version for the whole repository: every library is tagged 0.20.0, changed or not.
+
+Libraries that changed since v0.19.0:
+- `blocks/state`
+- `policy`
+
+0.20.0 is an additive minor of `blocks/state` and `policy`: a host may load configuration trusted by its delivery path, with no
+publishers and no signature. The signed mode stays the default, so nothing breaks.
 
 ### Added
 

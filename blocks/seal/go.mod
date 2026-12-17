@@ -7,10 +7,10 @@ toolchain go1.27.5
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/go-jose/go-jose/v4 v4.1.7
-	github.com/truvity/atoom/common v0.19.0
-	github.com/truvity/atoom/key v0.19.0
-	github.com/truvity/atoom/socket v0.19.0
-	github.com/truvity/atoom/store v0.19.0
+	github.com/truvity/atoom/common v0.20.0
+	github.com/truvity/atoom/key v0.20.0
+	github.com/truvity/atoom/socket v0.20.0
+	github.com/truvity/atoom/store v0.20.0
 	google.golang.org/protobuf v1.36.12
 )
 
