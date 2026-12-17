@@ -11,6 +11,11 @@
 // file. It has no audit emitter: a driver is private to its owner, and the caller audits what it asks for. It knows nothing of the
 // installation it runs in (record 0021): where keys in files are acceptable is the host's choice, and a host that must not use them
 // somewhere does not mount the driver there.
+//
+// The lab root (Options.LabRoot, root.go) adds the root layer of the port over a root key set in a file of the state directory, so that a
+// development or lab host can run a consumer of the root layer without a key service. It is for development and lab hosts only (record
+// 0049): it is off by default, and a host that issues production tokens never turns it on. A process that holds it follows record 0049's
+// rules for a process that holds a software root (the thin main hardens itself; a host that links the library calls common/harden).
 package software
 
 import (
@@ -44,6 +49,12 @@ type Options struct {
 	// operations (key/purpose). Required. A key file in the state directory of a purpose that is not declared, or of another algorithm
 	// than the declared one, refuses the start. The field Slot of a declaration is read by the card driver only.
 	Purposes []purpose.Declaration
+	// LabRoot turns on the lab root: the root layer of the port (Encrypt, Decrypt, GenerateDataKey and
+	// GenerateDataKeyPairWithoutPlaintext) over a ROOT purpose whose root key set is a file of the state directory (AddRootVersion makes
+	// it). FOR DEVELOPMENT AND LAB HOSTS ONLY (record 0049): the root key set is as copyable as any key file, nothing seals it to hardware,
+	// and a host that issues production tokens never turns it on. Off by default: a ROOT purpose in Purposes is then refused at the start
+	// and the four calls answer unimplemented, as before the lab root.
+	LabRoot bool
 	// Caller names the caller of a call for the journal line of a refusal; none when nil. The host knows its callers.
 	Caller func(context.Context) string
 	// Logger receives every line the driver writes. nil means slog.Default(), read at each line; the host decides where the lines go,
@@ -66,14 +77,20 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseRoot(set); err != nil {
-		return nil, err
+	if !opts.LabRoot {
+		if err := refuseRoot(set); err != nil {
+			return nil, err
+		}
 	}
 	st, err := keystore.Open(opts.StateDir, set, opts.Logger)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: st, purposes: set, caller: opts.Caller, logger: opts.Logger}, nil
+	svc := &Service{store: st, purposes: set, labRoot: opts.LabRoot, caller: opts.Caller, logger: opts.Logger}
+	if opts.LabRoot {
+		svc.log().Warn("the lab root is on: root key sets are files of the state directory; for development and lab hosts only (record 0049)")
+	}
+	return svc, nil
 }
 
 // Handler returns the Connect handler of the key-store service, to mount on a server or an in-memory transport.
@@ -101,27 +118,36 @@ func Run(ctx context.Context, opts Options, host Host) error {
 // Check verifies the state directory and the keys in it against the host's purposes. It reads, and writes nothing. A problem is a
 // *Problems error, and a line of slog.Default() with its path; purposes that are not a declaration are a *purpose.Error.
 func Check(dir string, purposes []purpose.Declaration) error {
-	set, err := purpose.New(purposes)
+	return CheckOptions(Options{StateDir: dir, Purposes: purposes})
+}
+
+// CheckOptions is Check with the options of New: with LabRoot, a ROOT purpose is taken and its root key set file is checked as the start
+// checks it. Only StateDir, Purposes and LabRoot are read.
+func CheckOptions(opts Options) error {
+	set, err := purpose.New(opts.Purposes)
 	if err != nil {
 		return err
 	}
-	if err := refuseRoot(set); err != nil {
-		return err
+	if !opts.LabRoot {
+		if err := refuseRoot(set); err != nil {
+			return err
+		}
 	}
-	if _, problems := keystore.Check(dir, set, nil); len(problems) > 0 {
+	if _, problems := keystore.Check(opts.StateDir, set, nil); len(problems) > 0 {
 		return &Problems{Problems: problems}
 	}
 	return nil
 }
 
-// refuseRoot refuses a ROOT purpose. The root layer of the key port (Encrypt, Decrypt and the calls that make a data key) is a key
-// service's, and the keys of this driver are files of signing and agreement keys. The four calls answer unimplemented, and a host that
-// declares a root purpose is told at the start and not at its first call.
+// refuseRoot refuses a ROOT purpose when the lab root is off. The root layer of the key port (Encrypt, Decrypt and the calls that make a
+// data key) is a key service's, and the keys of this driver are files; only a host that turns on the lab root (Options.LabRoot) gets
+// one. Without it the four calls answer unimplemented, and a host that declares a root purpose is told at the start and not at its
+// first call.
 func refuseRoot(set *purpose.Set) error {
 	var problems []string
 	for i, d := range set.List() {
 		if d.Algorithm == purpose.ROOT {
-			problems = append(problems, fmt.Sprintf("purposes[%d].algorithm: this driver holds no root key", i))
+			problems = append(problems, fmt.Sprintf("purposes[%d].algorithm: this driver holds no root key unless its lab root is on", i))
 		}
 	}
 	if len(problems) > 0 {
@@ -135,6 +161,7 @@ type Service struct {
 	keyv1alpha1connect.UnimplementedKeyStoreServiceHandler
 	store    *keystore.Store
 	purposes *purpose.Set
+	labRoot  bool // Options.LabRoot: the root layer is served
 	caller   func(context.Context) string
 	logger   *slog.Logger
 }
@@ -156,6 +183,11 @@ const (
 	reasonAbsent    = "absent"
 	reasonTaken     = "taken"
 	reasonStore     = "store"
+	// The reasons of the root layer (the lab root, root.go).
+	reasonContext   = "context"
+	reasonPlaintext = "plaintext"
+	reasonBlob      = "blob"
+	reasonSpec      = "spec"
 )
 
 // refuse logs a refusal, with the method and the reason and no value, and returns it.
@@ -166,10 +198,29 @@ func (s *Service) refuse(ctx context.Context, method string, code connect.Code, 
 
 // Capabilities says what the store can do.
 func (s *Service) Capabilities(context.Context, *connect.Request[keyv1alpha1.CapabilitiesRequest]) (*connect.Response[keyv1alpha1.CapabilitiesResponse], error) {
+	algorithms := []string{keystore.ES384, keystore.ES256, keystore.RS256, keystore.ECDHP384}
+	if s.labRoot {
+		algorithms = append(algorithms, keystore.ROOT)
+	}
 	return connect.NewResponse(&keyv1alpha1.CapabilitiesResponse{
-		Store: "software", Attests: false, Algorithms: []string{keystore.ES384, keystore.ES256, keystore.RS256, keystore.ECDHP384},
-		Purposes: s.purposes.Infos(),
+		Store: "software", Attests: false, Algorithms: algorithms, Purposes: s.purposes.Infos(),
 	}), nil
+}
+
+// knownAlgorithm says whether the store serves the algorithm: the four of its key files, and ROOT when the lab root is on.
+func (s *Service) knownAlgorithm(a string) bool {
+	switch a {
+	case keystore.ES384, keystore.ES256, keystore.RS256, keystore.ECDHP384:
+		return true
+	case keystore.ROOT:
+		return s.labRoot
+	}
+	return false
+}
+
+// isSigning says whether the algorithm is one that Sign takes.
+func isSigning(a string) bool {
+	return a == keystore.ES384 || a == keystore.ES256 || a == keystore.RS256
 }
 
 // Ensure makes the key of a purpose when it is absent and returns its public key.
@@ -179,12 +230,19 @@ func (s *Service) Ensure(ctx context.Context, req *connect.Request[keyv1alpha1.E
 	if !ok {
 		return nil, s.refuse(ctx, "Ensure", connect.CodeInvalidArgument, reasonPurpose, "purpose")
 	}
-	if algorithm != keystore.ES384 && algorithm != keystore.ES256 && algorithm != keystore.RS256 && algorithm != keystore.ECDHP384 {
+	if !s.knownAlgorithm(algorithm) {
 		return nil, s.refuse(ctx, "Ensure", connect.CodeInvalidArgument, reasonAlgorithm, "algorithm")
 	}
 	if algorithm != decl.Algorithm {
 		// An existing key has another algorithm, or the purpose is not for this one: the key is never replaced.
 		return nil, s.refuse(ctx, "Ensure", connect.CodeFailedPrecondition, reasonAlgorithm, "algorithm")
+	}
+	if algorithm == keystore.ROOT {
+		// A root is only found, never made (its key set is made by AddRootVersion), and has no public key.
+		if !s.store.HasRoot(name) {
+			return nil, s.refuse(ctx, "Ensure", connect.CodeNotFound, reasonAbsent, "purpose")
+		}
+		return connect.NewResponse(&keyv1alpha1.EnsureResponse{}), nil
 	}
 	spki, created, err := s.store.Ensure(name, algorithm)
 	if err != nil {
@@ -208,8 +266,12 @@ func (s *Service) Sign(ctx context.Context, req *connect.Request[keyv1alpha1.Sig
 	if !ok {
 		return nil, s.refuse(ctx, "Sign", connect.CodeInvalidArgument, reasonPurpose, "purpose")
 	}
+	// A root signs nothing, whatever the algorithm asked (as in the KMS driver).
+	if a := req.Msg.GetAlgorithm(); decl.Algorithm == keystore.ROOT && isSigning(a) {
+		return nil, s.refuse(ctx, "Sign", connect.CodeFailedPrecondition, reasonAlgorithm, "purpose")
+	}
 	// The algorithm must be the purpose's own: ES256 and RS256 sign SHA-256, ES384 SHA-384. The key-agreement purpose signs nothing.
-	if a := req.Msg.GetAlgorithm(); (a != keystore.ES384 && a != keystore.ES256 && a != keystore.RS256) || (decl.Algorithm != keystore.ECDHP384 && a != decl.Algorithm) {
+	if a := req.Msg.GetAlgorithm(); !isSigning(a) || (decl.Algorithm != keystore.ECDHP384 && a != decl.Algorithm) {
 		return nil, s.refuse(ctx, "Sign", connect.CodeInvalidArgument, reasonAlgorithm, "algorithm")
 	}
 	// A purpose declared without the operation is not one this host lets sign.
@@ -231,8 +293,13 @@ func (s *Service) Sign(ctx context.Context, req *connect.Request[keyv1alpha1.Sig
 // PublicKey returns the public key of a purpose.
 func (s *Service) PublicKey(ctx context.Context, req *connect.Request[keyv1alpha1.PublicKeyRequest]) (*connect.Response[keyv1alpha1.PublicKeyResponse], error) {
 	name := req.Msg.GetPurpose()
-	if _, ok := s.purposes.Lookup(name); !ok {
+	decl, ok := s.purposes.Lookup(name)
+	if !ok {
 		return nil, s.refuse(ctx, "PublicKey", connect.CodeInvalidArgument, reasonPurpose, "purpose")
+	}
+	if decl.Algorithm == keystore.ROOT {
+		// A root is a symmetric key: it has no public key to return.
+		return nil, s.refuse(ctx, "PublicKey", connect.CodeFailedPrecondition, reasonAlgorithm, "purpose")
 	}
 	spki, err := s.store.PublicKey(name)
 	if err != nil {
@@ -247,6 +314,9 @@ func (s *Service) Ecdh(ctx context.Context, req *connect.Request[keyv1alpha1.Ecd
 	decl, ok := s.purposes.Lookup(name)
 	if !ok {
 		return nil, s.refuse(ctx, "Ecdh", connect.CodeInvalidArgument, reasonPurpose, "purpose")
+	}
+	if decl.Algorithm == keystore.ROOT {
+		return nil, s.refuse(ctx, "Ecdh", connect.CodeFailedPrecondition, reasonAlgorithm, "purpose")
 	}
 	if decl.Algorithm == keystore.ECDHP384 && !decl.Allows(purpose.Agree) {
 		return nil, s.refuse(ctx, "Ecdh", connect.CodeInvalidArgument, reasonPurpose, "purpose")
@@ -273,6 +343,9 @@ func (s *Service) failed(ctx context.Context, method string, err error) *connect
 		// Another writer placed the key file of the purpose first, and its file cannot be used: the key exists and is not this
 		// store's to replace. The journal line of the store has the path and the problem.
 		return s.refuse(ctx, method, connect.CodeAlreadyExists, reasonTaken, "purpose")
+	case errors.Is(err, keystore.ErrBlob):
+		// Another context, another root, a version the root does not have, or a changed blob: the store does not say which.
+		return s.refuse(ctx, method, connect.CodeInvalidArgument, reasonBlob, "blob")
 	}
 	s.log().Error("store failed", "method", method, "error", err.Error())
 	return refusal.New(connect.CodeInternal, reasonStore, "")

@@ -6,7 +6,7 @@ The driver serves the [key port](../../docs/key-port.md) over private keys held 
 
 ## What it keeps
 
-One key for each purpose that the host declared, in its own file in the state directory. The algorithm of the declaration decides the key:
+One key for each purpose that the host declared, in its own file in the state directory (a `ROOT` purpose, served only with the lab root on, has a root key set file instead: [the lab root](#the-lab-root)). The algorithm of the declaration decides the key:
 
 | Algorithm | Key |
 |---|---|
@@ -43,16 +43,36 @@ The driver refuses to start on a state directory or a file that does not follow 
 
 A call is refused with a reason from the port's list: `purpose`, `algorithm`, `digest` (wrong length: 48 octets for `ES384`, 32 for `ES256` and `RS256`), `peer_public` (not a point on P-384), `absent` (the key is not made), `taken` (`already_exists`: `Ensure` lost the race to another writer whose key file cannot be used, above) and `store` (an I/O error; the journal has the cause, the answer does not). `Attest` and `VerifyAttestation` are refused with `no_attestation`, and the three calls of the PIN release with `unlocked` or `no_pin`: a software store has no PIN and is never locked.
 
+## The lab root
+
+With `Options.LabRoot` (`--lab-root`) the driver serves the root layer of the port for each purpose declared `ROOT`: driver (b) of [record 0048](../../../docs/decisions/0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md). **Development and lab hosts only** ([record 0049](../../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)): the root key set is a file of the state directory, as copyable as a key file, not sealed to hardware, and a host that issues production tokens never turns it on. Without the option a `ROOT` purpose is refused at the start and the four calls answer `unimplemented`.
+
+| Item | Rule |
+|---|---|
+| Root key set file | `<name of the purpose>.root`, with the rules of a key file (mode 0600, owned by the driver's user, a regular file, no link). The line `atoom key/software root key set v1`, then one record for each version, oldest first: the version (4 octets, big-endian: 1, 2, 3 and so on, in order) and its AES-256 key (32 octets). At most 1000 versions. Only `software root-version` (`AddRootVersion`) writes it: it makes the set with version 1 or adds the next version, writes the whole set to a temporary file, syncs it, renames it over the old one and syncs the directory, under an exclusive lock of the directory so that two at once lose no version. A version is never changed or removed. |
+| Read | At the start, with the other files. A new version is served from the next start. |
+| Blob | `0x01`, the version (4 octets, big-endian), a random 32-octet salt, a random 12-octet nonce, and the AES-256-GCM ciphertext with its 16-octet tag. A new blob is made under the newest version. |
+| Subkey | HKDF-SHA384 of the version's key, with the blob's salt and, as the info, `atoom key/software root v1`, a zero octet, the version and the canonical context. Each blob has its own subkey. |
+| Canonical context | `domain`, `installation`, `scope`, `purpose` and `generation` (in decimal), in that order, each key and each value preceded by its length in 4 octets, big-endian. It is in the subkey's info and is the associated data of AES-GCM, so a blob opens only under the context it was made with. |
+| `key_id` | The hex HMAC-SHA256 of version 1's key over `atoom key/software root key_id v1`: one id for the root across its versions, which names the key set without showing it. |
+| Data keys and pairs | `GenerateDataKey` makes 32 random octets in the driver and seals them; `GenerateDataKeyPairWithoutPlaintext` makes the P-256 or P-384 pair in the driver and seals its PKCS#8 DER, which it then clears. The private key is never answered in the clear. |
+
+- **Refusals.** As the port says ([the root layer](../../docs/key-port.md#the-root-layer)): `context`, `plaintext`, `spec`, `purpose` and `algorithm` before the root is used; `absent` (`not_found`) for a `ROOT` purpose that has no key set file, on `Ensure` (which only finds a root) and on the four calls; `blob` for a blob that does not open under the root and the context (another context, another root, a version this start does not have, a changed blob), all alike.
+- **At the start** a `.root` file of a purpose that is not declared, of a purpose that is not `ROOT`, of another mode or owner, or that is not a whole set of versions 1, 2, 3 in order, is a problem, and so is a `.p8` key file of a `ROOT` purpose; each names the purpose and never a path or a byte.
+- **The rules of record 0049 for a process that holds a software root**: the thin main hardens itself before it reads anything (non-dumpable, no core file, no debug endpoint, memory out of swap); a host that links the library calls `common/harden`. The split of the minter (`encrypt` only) and the server (`decrypt` only) is the host's declaration, one process each over the same state directory.
+- **What it does not claim.** It is not a key service: no key policy, no audit log of its own, no request id (`store_request_id` is empty), no automatic rotation. It serves tests, CI and labs that need the root layer without one.
+
 ## Options
 
 | Option | Meaning |
 |---|---|
 | `StateDir` | The directory of the key files. |
 | `Purposes` | The host's declaration: name, algorithm and operations of each purpose. Required; none, or one that is not a declaration, is refused before anything is opened. |
+| `LabRoot` | The lab root (above): serve `ROOT` purposes from root key set files. Development and lab hosts only; off by default. |
 | `Caller` | Names the caller in the journal line of a refusal, when the host knows it. |
 | `Logger` | The host's logger for the lines the driver writes; nil means `slog.Default()`. The thin main does not set it. |
 
-The thin main takes the same as `--state-dir` and `--purposes`, and the flags of the [socket guard](../../../docs/socket-guard.md).
+The thin main takes the same as `--state-dir`, `--purposes` and `--lab-root`, and the flags of the [socket guard](../../../docs/socket-guard.md); `software root-version` makes and rotates a lab root.
 
 ## Where it may run
 

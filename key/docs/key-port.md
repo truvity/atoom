@@ -37,7 +37,7 @@ The store never decides who may ask. The host that serves it decides that (a soc
 `Capabilities` is the first call a caller makes and the one the kit makes. It says:
 
 - `store`: the name of the store (`software`, `yubikey-piv`, `aws-kms`);
-- `algorithms`: the algorithms the store supports, whether or not a purpose uses them (a card holds all four, so does the software store and KMS; a store that can serve a root, KMS, lists `ROOT` as well);
+- `algorithms`: the algorithms the store supports, whether or not a purpose uses them (a card holds all four, so does the software store and KMS; a store that can serve a root, KMS and the software store with its lab root on, lists `ROOT` as well);
 - `purposes`: the purposes the host declared and the store serves, each with its algorithm and operations, and the only names that the other calls accept; a card driver also says `touch`, that every use of the key waits for a person to touch the card, so that a caller can tell the person;
 - `attests`: whether the store can attest where a key lives ([what a store can prove](what-a-store-can-prove.md)).
 
@@ -92,6 +92,7 @@ A refusal is a Connect error whose detail is `atoom.common.v1alpha1.Refusal`: a 
 | `busy`, `canceled` | `resource_exhausted`, `canceled` | a card is doing the RSA signatures it queues; the caller went while its signature waited |
 | `card`, `store` | `unavailable`, `failed_precondition`, `internal` | the card or the store failed; the journal says how, the answer does not |
 | `caller` | `permission_denied` | the [socket guard](../../docs/socket-guard.md) refused the caller |
+| `denied` | `permission_denied` | the key service refused the driver's own identity: a key policy or IAM denied the call (KMS `AccessDeniedException`), on any call. Not the caller's request and not a fault of the store: a permission the deployment did not give, such as a server whose role has no `kms:Encrypt`. The journal has the service's code; the refusal carries the service's request id ([below](#the-store-request-id)) |
 | `interface_busy` | `unavailable` | `key/yubikey`: the card was not found among the cards nobody holds, and another process holds a CCID interface; the driver does not retry |
 | `touch` | `failed_precondition` | `key/yubikey`: the card gave up waiting for a touch (about 15 seconds); a PIN held for the session is kept, a PIN for one operation is spent |
 | `pin_session` | `failed_precondition` | `key/yubikey`: `Unlock` asked for `PIN_HOLD_SESSION` while a declared key has PIN policy always and touch policy never |
@@ -115,8 +116,17 @@ A purpose declared with the algorithm `ROOT` is a **root**: a symmetric key that
 - **The token block is the first caller that makes its own generations on it.** A ring of a working purpose ([record 0050](../../docs/decisions/0050-working-keys-are-wrapped-and-the-token-blocks-ring-mints-its-own-generations.md)) makes a signing pair for each interval with `GenerateDataKeyPairWithoutPlaintext` (the minter, a root declared with `encrypt` only), keeps the private key as the blob in its own ring item, and opens it with `Decrypt` (a server, a root declared with `decrypt` only) to sign in memory; the context's `domain` is `token`, its `purpose` the token purpose and its `generation` the interval's number. The block never calls `Sign` for such a pair. A purpose that the host declares as an anchor refuses this source ([the token block](../../blocks/token/docs/token-block.md#the-wrapped-pair-ring)).
 - **A driver that serves a root with `decrypt` or `encrypt`, or a purpose with `agree`, hardens its process.** `Decrypt` and `GenerateDataKey` answer working keys in the clear and `Encrypt` takes them, and `Ecdh` answers the shared secret from which the host derives its keys, so each passes through the driver's memory as well as the host's. A driver that holds its keys in its own process (software) hardens always; one that fronts a key service (KMS) hardens when its declaration holds such a purpose. The driver's thin main calls [`harden.Process`](../../common/harden/doc.go) first, and does not start when it fails; a host that links the driver in its own process hardens its own `main` instead. A declaration of signing keys only (a signature is not a secret), or a key that allows no operation, does not need it ([record 0055](../../docs/decisions/0055-a-key-driver-that-opens-working-keys-hardens-its-process.md), amending [record 0049](../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)).
 - **A driver never makes a root.** A root is a custody key: the deployment makes it, and `Ensure` (and any other call) of a root that is absent is `not_found` (`absent`), whatever the driver may do for keys of other algorithms.
-- **A driver that has no root** (a card, the files of the software driver) answers the four calls `unimplemented` and refuses a `ROOT` purpose in its declaration at the start.
-- **The refusals** are in the table above: a blob that does not open is one refusal (`blob`) for another context, another root and a changed blob, because the key service cannot tell them apart and the port does not pretend to.
+- **A driver that has no root** (a card, the software driver without its lab root) answers the four calls `unimplemented` and refuses a `ROOT` purpose in its declaration at the start.
+- **The software driver's lab root is for development and lab hosts only.** With `--lab-root` (`Options.LabRoot`) the software driver serves a `ROOT` purpose over a versioned AES-256 root key set in a file of its state directory (driver (b) of [record 0048](../../docs/decisions/0048-a-root-layer-encrypt-and-decrypt-with-an-encryption-context.md); [the software store](../software/docs/software-store.md#the-lab-root)), so that a host on the software key socket can run a consumer of the root layer and the kit's root cases run in CI without a key service. The key set is as copyable as any key file and is not sealed to hardware, so [record 0049](../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md) keeps it off any host that issues production tokens, and it is a wrapped-key source that no anchor purpose may take.
+- **The refusals** are in the table above: a blob that does not open is one refusal (`blob`) for another context, another root and a changed blob, because the key service cannot tell them apart and the port does not pretend to. A key service's refusal of the driver's own identity is `permission_denied`, reason `denied`, and never `blob`.
+
+### The store request id
+
+A driver that fronts a key service names the service's call in what it answers, so that an operator can find the entry of the call in the service's own log (for KMS, the CloudTrail event of the request):
+
+- **On an answer** of `Encrypt`, `Decrypt`, `GenerateDataKey` and `GenerateDataKeyPairWithoutPlaintext`, the field `store_request_id` is the identifier that the service gave the call (the KMS request id).
+- **On a refusal** that followed a call to the service, the error carries the detail `atoom.key.v1alpha1.StoreRequestInfo` beside the `Refusal` detail, with the same identifier, on every call of the port that asked the service (the lookup of a key included). `key/requestid` reads it (`requestid.Of(err)`) and writes it (`requestid.Attach`). A refusal that the driver made before it called the service carries none.
+- **Empty for a store that has no service** (the software driver, a card), and when the service named no call. The identifier is a correlation string, never a secret and never a value of the request; a caller decides nothing on it, and an edge that strips refusals (`refusal.Strip`) drops it with the rest of the detail.
 
 ## The PIN release
 
@@ -138,7 +148,7 @@ The texts and the sealing are [pinrelease](../pinrelease/README.md). The driver 
 
 | Driver | Backend | Attests | Where it fits |
 | --- | --- | --- | --- |
-| [key/software](../software/README.md) | keys in files (P-256, P-384, RSA-2048) | no | development, tests, CI, a local installation |
+| [key/software](../software/README.md) | keys in files (P-256, P-384, RSA-2048); with `--lab-root`, a root key set in a file (development and lab hosts only) | no | development, tests, CI, a local installation |
 | [key/yubikeypiv](../yubikeypiv/README.md) | a YubiKey 5 over PIV and PC/SC (build tag `atoom_card`) | yes | a host with a card: one card, one reader |
 | [key/yubikey](../yubikey/README.md) | a YubiKey 5 (firmware 5.7 or later) over PIV and direct USB, pure Go, Linux; no RSA and no PIN release yet | yes | a host with a card, found by its serial, that declares the PIN and touch policy of each key |
 | [key/awskms](../awskms/README.md) | AWS KMS asymmetric keys, and a symmetric KMS key as a root | no | AWS: Lambda, Kubernetes, EC2 |

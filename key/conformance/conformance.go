@@ -54,8 +54,8 @@ const (
 	PurposeUndeclared = "conformance-undeclared" // the one name that the declaration leaves out
 )
 
-// The root purposes of the kit, which RootDeclaration declares and the cases of the root layer use. They are not in Declaration: a card
-// and a file hold no root, and refuse a declaration that has one.
+// The root purposes of the kit, which RootDeclaration declares and the cases of the root layer use. They are not in Declaration: a card,
+// and the software driver without its lab root, hold no root, and refuse a declaration that has one.
 const (
 	PurposeRoot       = "conformance-root"        // ROOT, encrypt and decrypt
 	PurposeRootOther  = "conformance-root-other"  // ROOT, encrypt and decrypt: a second key, to show that a blob of another root is refused
@@ -79,8 +79,9 @@ func Declaration() []purpose.Declaration {
 
 // RootDeclaration is the declaration of the kit's root purposes, for the host that starts a driver that serves the root layer, in addition
 // to Declaration. The cases that use them run only when the store serves a ROOT purpose, and are skipped for a store that serves none
-// (a card, the files of the software driver). A driver that has KMS keys finds the key of each purpose and never makes it (a root is the
-// deployment's), so the keys of these purposes must exist before the run.
+// (a card, the software driver without its lab root). No driver makes a root (a root is the deployment's): the KMS driver finds the key of
+// each purpose, and the software driver's lab root reads the root key set file of each (software root-version makes it), so the roots of
+// these purposes must exist before the run.
 func RootDeclaration() []purpose.Declaration {
 	both := []purpose.Operation{purpose.Encrypt, purpose.Decrypt}
 	return []purpose.Declaration{

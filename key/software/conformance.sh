@@ -19,9 +19,14 @@ cleanup() {
 }
 trap cleanup EXIT
 go build -o "$tmp/software" ./cmd/software
-# The kit declares its own purposes; the driver is started with them, as a host would declare its own.
-"$kit" --print-declaration >"$tmp/purposes.json"
-"$tmp/software" serve --socket "$tmp/s" --state-dir "$tmp/state" --purposes "$tmp/purposes.json" &
+# The kit declares its own purposes, its root purposes included; the driver is started with them, as a host would declare its own. The
+# root cases run against the lab root (--lab-root, development and lab hosts only, record 0049): the root key set of each root purpose
+# is made first, as a lab makes it, because a driver never makes a root.
+"$kit" --print-declaration --root >"$tmp/purposes.json"
+for p in conformance-root conformance-root-other conformance-root-minter conformance-root-server; do
+    "$tmp/software" root-version --state-dir "$tmp/state" --purposes "$tmp/purposes.json" --purpose "$p" >/dev/null
+done
+"$tmp/software" serve --lab-root --socket "$tmp/s" --state-dir "$tmp/state" --purposes "$tmp/purposes.json" &
 pid=$!
 for _ in $(seq 1 200); do
     [ -S "$tmp/s" ] && break
