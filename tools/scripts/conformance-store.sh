@@ -48,6 +48,19 @@ free_port() { # a loopback port that nothing listens on now
     done
 }
 
+pull_image() { # image: pulled before docker run, three tries, because a public registry refuses an anonymous runner now and then
+    local i
+    for i in 1 2 3; do
+        if docker pull --quiet "$1" >/dev/null; then return 0; fi
+        if [ "$i" -lt 3 ]; then
+            echo "conformance-store: the pull of $1 failed (try $i of 3); trying again in $((i * 10)) seconds" >&2
+            sleep $((i * 10))
+        fi
+    done
+    echo "::error::conformance-store: the pull of $1 failed three times" >&2
+    return 1
+}
+
 run_kit() { # name socket durability
     echo "conformance-store: store-conformance against $1 (durability: $3)"
     "$bin/store-conformance" --socket "$2" --durability "$3" --counter-idempotent
@@ -61,10 +74,12 @@ run_kit "store-memory" "$tmp/memory.sock" lossy
 
 # The DynamoDB driver, against DynamoDB Local. The image is the multi-arch index of amazon/dynamodb-local 3.3.2, pinned by digest (it has
 # linux/amd64 and linux/arm64 manifests, so each native runner pulls its own); it runs in memory, with no data volume, on a random loopback
-# port, and is removed when the script ends. The credentials are placeholders that DynamoDB Local does not check.
-ddb_image=amazon/dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+# port, and is removed when the script ends. The credentials are placeholders that DynamoDB Local does not check. It is pulled from Amazon
+# ECR Public, where AWS publishes the same index under the same digest: Docker Hub refuses shared runner addresses now and then.
+ddb_image=public.ecr.aws/aws-dynamodb-local/aws-dynamodb-local@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     ddb_name=atoom-dynamodb-local-$$
+    pull_image "$ddb_image"
     docker run --detach --rm --name "$ddb_name" --publish 127.0.0.1::8000 "$ddb_image" -jar DynamoDBLocal.jar -inMemory -port 8000 >/dev/null
     ddb_cleanup() { docker rm --force "$ddb_name" >/dev/null 2>&1 || true; }
     trap 'ddb_cleanup; cleanup' EXIT
@@ -94,10 +109,12 @@ fi
 
 # The PostgreSQL driver, against PostgreSQL in a container. The image is the multi-arch index of postgres 18.4-alpine, pinned by digest (it
 # has linux/amd64 and linux/arm64 manifests); it runs on a loopback port chosen here, which stays the same when the crash test starts the
-# container again, and is removed with its volume when the script ends. The password is a placeholder for this throwaway server.
-pg_image=postgres:18.4-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+# container again, and is removed with its volume when the script ends. The password is a placeholder for this throwaway server. It is
+# pulled from the Docker official images' mirror on Amazon ECR Public, which serves the same index under the same digest.
+pg_image=public.ecr.aws/docker/library/postgres:18.4-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     pg_name=atoom-postgres-$$
+    pull_image "$pg_image"
     pg_port=$(free_port)
     docker run --detach --name "$pg_name" --env POSTGRES_PASSWORD=local --publish "127.0.0.1:$pg_port:5432" "$pg_image" >/dev/null
     pg_pids=()
