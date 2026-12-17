@@ -1,6 +1,6 @@
 # 0008. Blocks: contracts built from other ports
 
-Status: accepted, 2026-11-20; partly superseded by [0020](0020-the-token-block-is-stateless.md)
+Status: accepted, 2026-11-20; partly superseded by [0020](0020-the-token-block-is-stateless.md); amended by [0053](0053-a-block-moves-in-at-its-second-consumer-its-origin-adopts-it-and-an-unused-piece-leaves-the-release-table.md): the origin of a block adopts atoom's copy within two of its own releases, a helper moves in at its second copy, and a piece with no consumer is marked
 
 ## Context
 
