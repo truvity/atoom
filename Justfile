@@ -130,12 +130,20 @@ gen:
         buf generate "$port/proto" --template "$t"
     done
 
-# gen must leave no difference: the committed <port>/gen is what the generators make.
+# gen must leave no difference: the committed <port>/gen is what the generators make. The ports are the directories that
+# hold a buf.gen.yaml, as for gen, at any depth (blocks/seal, blocks/state and blocks/token are two deep): a glob such as
+# '*/gen/**' does not cross a '/' and would miss them.
 gen-check: gen
     #!/usr/bin/env bash
     set -euo pipefail
-    git diff --exit-code -- ':(glob)*/gen/**' ':(glob)*/proto/**' || { echo "gen-check: the generated code is not current: run just gen" >&2; exit 1; }
-    test -z "$(git ls-files --others --exclude-standard -- ':(glob)*/gen/**')" || { echo "gen-check: untracked generated files: run just gen and add them" >&2; exit 1; }
+    gens=() protos=()
+    for t in $(git ls-files -- '*/buf.gen.yaml' | sort); do
+        port=${t%/buf.gen.yaml}
+        gens+=("$port/gen") protos+=("$port/proto")
+    done
+    test "${#gens[@]}" -gt 0 || { echo "gen-check: no buf.gen.yaml found" >&2; exit 1; }
+    git diff --exit-code -- "${gens[@]}" "${protos[@]}" || { echo "gen-check: the generated code is not current: run just gen" >&2; exit 1; }
+    test -z "$(git ls-files --others --exclude-standard -- "${gens[@]}")" || { echo "gen-check: untracked generated files: run just gen and add them" >&2; exit 1; }
 
 # The conformance kits (a directory <port>/conformance each; a Go module or, for the Rust ports, a crate with the binary
 # <port>-conformance). Each kit is built once and run against every driver built on this architecture, through the driver's socket:
