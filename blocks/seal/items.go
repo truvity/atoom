@@ -146,6 +146,31 @@ func (b *Block) createWraps(ctx context.Context, items []wrapItem) error {
 	return nil
 }
 
+// createGuarded writes wraps of one data key with conditional creates, all or none, in one transaction whose first condition is that
+// own, this instance's wrap of the key, is still at the version it was listed at. errTaken when any condition fails, the guard or a
+// create (the caller reads the key's wraps again to tell which: wrapMissing).
+func (b *Block) createGuarded(ctx context.Context, own wrapItem, items []wrapItem) error {
+	req := &storev1alpha1.TransactRequest{Conditions: []*storev1alpha1.Condition{{
+		Key: []byte(b.wrapKey(own.ref, own.recipient)), Expect: &storev1alpha1.Condition_Version{Version: own.version},
+	}}}
+	for _, it := range items {
+		v, err := proto.Marshal(it.wrap)
+		if err != nil {
+			return err
+		}
+		k := []byte(b.wrapKey(it.ref, it.recipient))
+		req.Conditions = append(req.Conditions, &storev1alpha1.Condition{Key: k, Expect: &storev1alpha1.Condition_Absent{Absent: true}})
+		req.Puts = append(req.Puts, &storev1alpha1.Put{Key: k, Value: v})
+	}
+	if _, err := b.opts.Items.Transact(ctx, connect.NewRequest(req)); err != nil {
+		if r, ok := refusal.Reason(err); ok && r == "version" && connect.CodeOf(err) == connect.CodeAborted {
+			return errTaken
+		}
+		return errStore
+	}
+	return nil
+}
+
 // deleteWraps removes wraps, in batches the strictest driver takes. It returns how many it removed before a failure.
 func (b *Block) deleteWraps(ctx context.Context, items []wrapItem) (int, error) {
 	done := 0

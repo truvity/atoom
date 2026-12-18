@@ -218,6 +218,11 @@ func (b *Block) dropMarked(ctx context.Context) error {
 		}
 		marked[keyRef{scope: scope, purpose: parts[1], generation: uint32(g)}] = true
 	}
+	if len(marked) > 0 {
+		// Before the drops, as MarkCompromised does: an open of a marked generation that is under way may have read the mark before it
+		// was written, and must not put its key unmarked after the drop.
+		b.staleKeys(func(r keyRef) bool { return marked[r] })
+	}
 	b.cache.mu.Lock()
 	var stale []keyRef
 	for ref, e := range b.cache.m {

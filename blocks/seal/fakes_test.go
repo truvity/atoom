@@ -39,9 +39,25 @@ type fakeKeys struct {
 	agree map[string]*ecdh.PrivateKey
 	ecdhN atomic.Int64
 	fail  atomic.Bool
+	// ecdhGate, when set, holds every Ecdh until the test lets it go (holdEcdh).
+	ecdhGate atomic.Pointer[gate]
 
 	// The root layer (wrapped_fakes_test.go).
 	root root
+}
+
+// holdEcdh makes every Ecdh wait until the returned function is called, and says when one is waiting: an open of a data key is then
+// under way for as long as the test needs.
+func (f *fakeKeys) holdEcdh() (entered <-chan struct{}, release func()) {
+	g := &gate{entered: make(chan struct{}, 64), release: make(chan struct{})}
+	f.ecdhGate.Store(g)
+	var once sync.Once
+	return g.entered, func() {
+		once.Do(func() {
+			f.ecdhGate.Store(nil)
+			close(g.release)
+		})
+	}
 }
 
 func newFakeKeys(decl []purpose.Declaration) *fakeKeys {
@@ -141,8 +157,16 @@ func (f *fakeKeys) Sign(_ context.Context, req *connect.Request[keyv1alpha1.Sign
 	return connect.NewResponse(&keyv1alpha1.SignResponse{SignatureDer: sig, KeyId: keyID(der)}), nil
 }
 
-func (f *fakeKeys) Ecdh(_ context.Context, req *connect.Request[keyv1alpha1.EcdhRequest]) (*connect.Response[keyv1alpha1.EcdhResponse], error) {
+func (f *fakeKeys) Ecdh(ctx context.Context, req *connect.Request[keyv1alpha1.EcdhRequest]) (*connect.Response[keyv1alpha1.EcdhResponse], error) {
 	f.ecdhN.Add(1)
+	if g := f.ecdhGate.Load(); g != nil {
+		g.entered <- struct{}{}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if f.fail.Load() {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("down"))
 	}
@@ -172,6 +196,12 @@ type fakeItems struct {
 	fail  atomic.Bool
 	// beforeTransact, when set, runs before each Transact takes its lock: a test uses it to change the store between a listing and a write.
 	beforeTransact atomic.Pointer[func(*storev1alpha1.TransactRequest)]
+	// afterGet, when set, runs after each Get has read the item and before it answers, with the key: a test uses it to change the store
+	// between a read and what the reader does with it.
+	afterGet atomic.Pointer[func(key string)]
+	// beforeQuery, when set, runs before each Query takes its lock, with the prefix: a test uses it to change the store between two
+	// listings of one caller.
+	beforeQuery atomic.Pointer[func(prefix string)]
 }
 
 func newFakeItems() *fakeItems { return &fakeItems{items: map[string]*storev1alpha1.DriverItem{}} }
@@ -183,8 +213,11 @@ func (f *fakeItems) Get(_ context.Context, req *connect.Request[storev1alpha1.It
 		return nil, f.down()
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	it, ok := f.items[string(req.Msg.GetKey())]
+	f.mu.Unlock()
+	if hook := f.afterGet.Load(); hook != nil {
+		(*hook)(string(req.Msg.GetKey()))
+	}
 	if !ok {
 		return nil, refusal.New(connect.CodeNotFound, "absent", "key")
 	}
@@ -194,6 +227,9 @@ func (f *fakeItems) Get(_ context.Context, req *connect.Request[storev1alpha1.It
 func (f *fakeItems) Query(_ context.Context, req *connect.Request[storev1alpha1.QueryRequest]) (*connect.Response[storev1alpha1.QueryResponse], error) {
 	if f.fail.Load() {
 		return nil, f.down()
+	}
+	if hook := f.beforeQuery.Load(); hook != nil {
+		(*hook)(string(req.Msg.GetPrefix()))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -249,6 +285,27 @@ func (f *fakeItems) Transact(_ context.Context, req *connect.Request[storev1alph
 		out.Items = append(out.Items, it)
 	}
 	return connect.NewResponse(out), nil
+}
+
+// set writes an item with an empty value, as another instance's write would, at the next version. The caller holds no lock: a hook of
+// Transact may call it.
+func (f *fakeItems) set(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v := uint64(1)
+	if old, ok := f.items[key]; ok {
+		v = old.GetVersion() + 1
+	}
+	f.items[key] = &storev1alpha1.DriverItem{Key: []byte(key), Version: v}
+}
+
+// touch moves an item to its next version and keeps its value, as a write of the same bytes by another instance would.
+func (f *fakeItems) touch(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if old, ok := f.items[key]; ok {
+		f.items[key] = &storev1alpha1.DriverItem{Key: old.GetKey(), Version: old.GetVersion() + 1, Value: old.GetValue()}
+	}
 }
 
 // remove deletes an item as another instance's Erase would.

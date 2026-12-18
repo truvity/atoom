@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -70,7 +71,12 @@ type Block struct {
 	pairFlights map[flightRef]*pairFlight
 	// wipeEpoch counts the Forgets, Erases of wrapped purposes, RevokeWrapped calls and Closes (under flightMu): see openPair.
 	wipeEpoch atomic.Uint64
-	makeMu    sync.Mutex
+	// makes holds the makes of data keys that are under way (make), under flightMu, for staleKeys to mark as it marks the flights.
+	makes  map[keyRef]*atomic.Bool
+	makeMu sync.Mutex
+
+	// sweeper wipes what has ended in the two caches; Close stops it, and so does the cleanup of a block dropped without Close.
+	sweeper *sweeper
 
 	// revoked is the set of the wrapped pairs that RevokeWrapped refused, each until the end of its generation's window (isRevoked,
 	// refusePair). It is in memory only: a restart forgets it.
@@ -136,12 +142,71 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 			return nil, fmt.Errorf("seal: the key of the purpose %q: %w", p.Name, err)
 		}
 	}
-	return &Block{
+	b := &Block{
 		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping),
 		cache: newCache(opts.CacheTTL, opts.Now), flights: map[keyRef]*flight{}, budgets: map[keyRef]*budget{},
 		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[flightRef]*pairFlight{},
 		rootKeyID: opts.RootKeyID, revoked: map[revokedRef]time.Time{},
-	}, nil
+		makes: map[keyRef]*atomic.Bool{},
+	}
+	b.sweeper = startSweeper(b.cache, b.pairs)
+	// A block that its host drops without Close is still collected: the sweeper holds the two caches and not the block, and the
+	// cleanup stops it.
+	runtime.AddCleanup(b, func(s *sweeper) { s.signal() }, b.sweeper)
+	return b, nil
+}
+
+// sweepEvery is how often the sweeper wipes the entries of the two caches whose time has ended.
+const sweepEvery = time.Minute
+
+// sweeper wipes, each minute, every opened data key and every opened pair whose time has ended, by the block's clock (Options.Now). A
+// lookup wipes an entry that has ended too, but an entry that no call looks up again (a key of a scope that is no longer used, a pair
+// whose generation's window has ended) would otherwise stay in memory until Forget or Close. It runs from New until Close, or until the
+// block is collected. It holds the two caches and its channels, never the block.
+type sweeper struct {
+	cache *cache
+	pairs *pairCache
+	once  sync.Once
+	stop  chan struct{}
+	kick  chan chan struct{} // runs one pass now and closes the channel it is given: a seam of the tests
+	done  chan struct{}      // closed when the goroutine has ended
+}
+
+func startSweeper(c *cache, p *pairCache) *sweeper {
+	s := &sweeper{cache: c, pairs: p, stop: make(chan struct{}), kick: make(chan chan struct{}), done: make(chan struct{})}
+	go s.run()
+	return s
+}
+
+func (s *sweeper) run() {
+	defer close(s.done)
+	t := time.NewTicker(sweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			s.sweep()
+		case done := <-s.kick:
+			s.sweep()
+			close(done)
+		}
+	}
+}
+
+func (s *sweeper) sweep() {
+	s.cache.sweep()
+	s.pairs.sweep()
+}
+
+// signal tells the goroutine to end, once, and does not wait.
+func (s *sweeper) signal() { s.once.Do(func() { close(s.stop) }) }
+
+// halt ends the goroutine and waits for it.
+func (s *sweeper) halt() {
+	s.signal()
+	<-s.done
 }
 
 // Handler returns the path and the handler of SealService, to mount on a socket's mux or on an in-memory transport.
@@ -160,15 +225,19 @@ func (b *Block) WrappingKey() *ecdh.PublicKey { return b.wrapping }
 // It also wipes every opened signing pair of SignWrapped. It does not forget the pairs that RevokeWrapped refused: a refusal ends only at
 // the end of its generation's window.
 func (b *Block) Forget() {
-	b.staleFlights(func(flightRef) bool { return true }) // before the drop, so that an open under way cannot put its pair after it
+	// Before the drops, so that an open under way cannot put its key or its pair after them.
+	b.staleFlights(func(flightRef) bool { return true })
+	b.staleKeys(func(keyRef) bool { return true })
 	b.cache.forget()
 	b.pairs.forget()
 }
 
 // Close wipes every cached data key and keeps none after it: the end of the host. A call after Close still works, opening its key from
-// its wrap each time (and a SignWrapped, opening its pair through the root each time).
+// its wrap each time (and a SignWrapped, opening its pair through the root each time). It stops the sweeper, and may be called again.
 func (b *Block) Close() {
+	b.sweeper.halt()
 	b.staleFlights(func(flightRef) bool { return true })
+	b.staleKeys(func(keyRef) bool { return true })
 	b.cache.close()
 	b.pairs.close()
 }
@@ -214,6 +283,8 @@ func (b *Block) failure(ctx context.Context, op Op, p string, err error, forOpen
 		return b.refuse(ctx, op, p, connect.CodeFailedPrecondition, ReasonRecipients, "")
 	case errors.Is(err, errNotWrapped), errors.Is(err, errNoSelf):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonWrap, "")
+	case errors.Is(err, errKeyStale):
+		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonStale, "")
 	case errors.Is(err, errStore):
 		return b.refuse(ctx, op, p, connect.CodeUnavailable, ReasonStore, "")
 	case errors.Is(err, errKeyPort):
@@ -529,7 +600,8 @@ func (b *Block) Rotate(ctx context.Context, req *connect.Request[sealv1alpha1.Ro
 	return connect.NewResponse(&sealv1alpha1.RotateResponse{Generation: g}), nil
 }
 
-// Erase deletes every wrap of a scope, for the purposes named or for every data-key purpose: every generation and every recipient. What
+// Erase deletes every wrap of a scope, for the purposes named or for every data-key purpose: every generation and every recipient. It
+// lists and deletes until a listing finds no wrap, so a wrap that a Rewrap elsewhere wrote between a listing and its delete goes too. What
 // was sealed under them no longer opens, because the wrap was the only route to the key. A later Seal that may make a key makes a new
 // one, which opens nothing sealed under the erased one. Another instance stops opening at its next Rewrap, or when its cache entry ends.
 // The opened signing pairs of the scope and of the wrapped purposes named (SignWrapped; every wrapped purpose when none is named) are
@@ -628,6 +700,7 @@ func (b *Block) MarkCompromised(ctx context.Context, req *connect.Request[sealv1
 	if err := b.writeMark(ctx, ref); err != nil {
 		return nil, b.failure(ctx, OpMark, p.Name, err, false)
 	}
+	b.staleKeys(func(r keyRef) bool { return r == ref }) // an open under way read the mark before it was written: it is not kept
 	b.cache.drop(ref)
 	b.observe(ctx, Event{Action: EventMark, Purpose: p.Name, Scope: l.scope, Generation: ref.generation})
 	if cur == ref.generation {
@@ -639,7 +712,9 @@ func (b *Block) MarkCompromised(ctx context.Context, req *connect.Request[sealv1
 }
 
 // Rewrap runs one rewrap pass: every data key that this instance opens is wrapped for each recipient that lacks a wrap, and keys whose
-// wrap for this instance is gone are dropped from the cache. A host runs it on a timer, and after a change of its recipients.
+// wrap for this instance is gone are dropped from the cache. The wraps of a key are written only while this instance's own wrap of it is
+// as the pass read it, so a key that an Erase removed meanwhile gets no wrap back. A host runs it on a timer, and after a change of its
+// recipients.
 //
 // With RemoveUnlisted the pass also removes, once the wraps of the listed recipients are written, the wraps of every recipient that the
 // list does not hold, for each data key this instance opens: the wraps then match the list. Called again with the same list it does

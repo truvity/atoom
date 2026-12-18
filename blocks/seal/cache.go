@@ -25,16 +25,19 @@ type entry struct {
 	dead    bool
 	// compromised is the generation's mark as the block read it when it put the entry (docs/seal-block.md, "Compromised generations").
 	compromised bool
+	// from is the identity of this instance's wrap that the key was opened from, or that the make wrote (wrapID). It is set when the
+	// entry is made and never changed: a Rewrap holds the wrap it lists against it (dropErased, wrapMissing).
+	from []byte
 }
 
-// use runs fn with the key and the mark. It returns used == false when the entry was wiped before fn could run.
-func (e *entry) use(fn func(key []byte, compromised bool) error) (used bool, err error) {
+// use runs fn with the key, the mark and the identity of its wrap. It returns used == false when the entry was wiped before fn could run.
+func (e *entry) use(fn func(key []byte, compromised bool, from []byte) error) (used bool, err error) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	if e.dead {
 		return false, nil
 	}
-	return true, fn(e.key, e.compromised)
+	return true, fn(e.key, e.compromised, e.from)
 }
 
 // wipe zeroes the key. Go gives no guarantee that no copy of the bytes lives elsewhere (the garbage collector may have moved the
@@ -84,10 +87,18 @@ func (c *cache) get(ref keyRef) *entry {
 	return e
 }
 
-// put stores the key under ref and takes ownership of the slice. A key already there is replaced and wiped.
-func (c *cache) put(ref keyRef, key []byte, compromised bool) *entry {
-	e := &entry{key: key, expires: c.now().Add(c.ttl), compromised: compromised}
+// put stores the key under ref, with the identity of the wrap it came from, and takes ownership of the slice. A key already there is
+// replaced and wiped. It returns nil, keeps nothing and zeroes the key when stale says so: a Forget, an Erase, a Rewrap's drop, a mark or
+// a Close marked the open or the make that read the key (staleKeys). The check is made under the lock that the drops take, and the mark
+// is set before they run, so a key is either dropped after it is put, or never put.
+func (c *cache) put(ref keyRef, key, from []byte, compromised bool, stale func() bool) *entry {
+	e := &entry{key: key, expires: c.now().Add(c.ttl), compromised: compromised, from: from}
 	c.mu.Lock()
+	if stale != nil && stale() {
+		c.mu.Unlock()
+		clear(key)
+		return nil
+	}
 	if c.closed {
 		c.mu.Unlock()
 		return e // the block is closed: the call uses the key, and the cache does not keep it
@@ -154,6 +165,29 @@ func (c *cache) drop(ref keyRef) {
 	delete(c.m, ref)
 	c.mu.Unlock()
 	if e != nil {
+		e.wipe()
+	}
+}
+
+// sweep drops every entry whose time to live has ended and wipes its key, and forgets the current generations that have ended: the
+// block's sweeper calls it each minute, so an entry that no call looks up again is still wiped on time. It wipes before it returns.
+func (c *cache) sweep() {
+	now := c.now()
+	c.mu.Lock()
+	var dead []*entry
+	for ref, e := range c.m {
+		if !now.Before(e.expires) {
+			delete(c.m, ref)
+			dead = append(dead, e)
+		}
+	}
+	for l, g := range c.current {
+		if !now.Before(g.expires) {
+			delete(c.current, l)
+		}
+	}
+	c.mu.Unlock()
+	for _, e := range dead {
 		e.wipe()
 	}
 }

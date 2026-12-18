@@ -32,7 +32,7 @@ const (
 	ReasonContext   = "context"   // a field of the context that the key port would refuse: empty, or over 1024 octets
 	ReasonAlgorithm = "algorithm" // not ES256 or ES384, not the purpose's algorithm, or not the algorithm of the opened key's curve
 	ReasonRoot      = "root"      // the root layer of the key port did not answer, or answered with another key than the block's root
-	ReasonStale     = "stale"     // a Forget, an Erase or a Close ended while the pair was being opened: the call is refused, and may be made again
+	ReasonStale     = "stale"     // a Forget, an Erase or a Close ended while the pair (or, on every attempt of a call, the data key) was being opened: the call is refused, and may be made again
 	ReasonRevoked   = "revoked"   // RevokeWrapped named the pair: it is refused until the end of its generation's window, whoever holds its blob
 )
 
@@ -247,6 +247,25 @@ func (c *pairCache) dropPair(r revokedRef) {
 	var dead []*pairEntry
 	for ref, e := range c.m {
 		if ref.purpose == r.purpose && ref.scope == r.scope && ref.generation == r.generation && e.kid == r.kid {
+			delete(c.m, ref)
+			dead = append(dead, e)
+		}
+	}
+	c.mu.Unlock()
+	for _, e := range dead {
+		e.wipe()
+	}
+}
+
+// sweep drops every entry that has ended, at its time to live or at the end of its generation's window, and zeroes its scalar: the
+// block's sweeper calls it each minute, so a pair whose window has ended, which SignWrapped never looks up again, is still wiped on time.
+// It wipes before it returns.
+func (c *pairCache) sweep() {
+	now := c.now()
+	c.mu.Lock()
+	var dead []*pairEntry
+	for ref, e := range c.m {
+		if !now.Before(e.expires) {
 			delete(c.m, ref)
 			dead = append(dead, e)
 		}
