@@ -118,8 +118,8 @@ fn assert_refused_as_caller(status: u16, answer: &str) {
 
 fn assert_admitted(status: u16, answer: &str) {
     assert!(
-        status != 403 && !answer.contains("permission_denied"),
-        "the guard refused a caller it should admit: {answer}"
+        status != 0 && status != 403 && !answer.contains("permission_denied"),
+        "the guard refused, or closed without an answer, a caller it should admit: {answer}"
     );
 }
 
