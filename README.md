@@ -2,7 +2,7 @@
 
 > **The name.** *atoom* is Dutch for "atom" (plural *atomen*): the small building block each library here is. Pronounced /aːˈtoːm/, roughly "ah-TOHM". [Hear it](https://commons.wikimedia.org/wiki/File:Nl-atoom.ogg) · [Wiktionary](https://en.wiktionary.org/wiki/atoom)
 
-Ports, drivers, blocks and kits shared by [sluis](https://github.com/truvity/sluis), [session](https://github.com/truvity/session), [audit](https://github.com/truvity/audit), [ritueel](https://github.com/truvity/ritueel), [quota](https://github.com/truvity/quota) and [url-shortener](https://github.com/truvity/url-shortener).
+Ports, drivers, blocks and kits shared by the products in [Built on atoom](#built-on-atoom).
 
 - **Ports** are abstract interfaces. A port is a Protobuf contract, its ConnectRPC stubs (Go, Rust), its documentation and a conformance kit.
 - **Drivers** are implementations of one port. A driver is a library (the ConnectRPC handler and its logic) plus a thin main that serves it on a socket. A release carries each driver in every form it can run in: library, tarball, `.deb` and `.rpm` package, OCI image and, where Lambda can run it, an extension zip.
@@ -15,16 +15,29 @@ A consumer calls a port or a block through its generated client, always, also wh
 
 atoom owns the contracts and the implementations of the parts. It does not own a product:
 
-- **sluis** (identity) keeps its actors, its registry, its grants and its release train. Its key and store actors are thin hosts around the `seal` and `state` blocks.
+- **sluis** (identity) keeps its actors, its registry, its grants and its release train. In the parked v2 built on atoom, its key and store actors are thin hosts around the `seal` and `state` blocks.
 - **session** (browser sessions) keeps its session contract, and builds its core as a block inside session first.
 - **audit** keeps its model, its records, its classes and its operations. atoom's blob, transport and index ports serve it, and name none of it: the host declares what it needs ([record 0025](docs/decisions/0025-generic-blob-transport-and-index.md)).
 - **ritueel** keeps its ceremonies and its OpenPGP keyring.
 
 What atoom proves, and what each consumer proves, is [record 0014](docs/decisions/0014-what-atoom-proves.md).
 
+## Built on atoom
+
+Each product keeps its own repository and pins the atoom version it uses. The table was checked against the products' `go.mod` and `Cargo.toml` files on 2026-12-18; the pins move with each product's own releases.
+
+| Product | What it uses from atoom | Status |
+| --- | --- | --- |
+| [session](https://github.com/truvity/session) | 16 Go modules at 0.21.0: the `seal` and `token` blocks, the key, store, source and transport ports with their drivers, [policy](policy/README.md) and [socket](socket/README.md). It runs a `seal` block, mints tokens and hardens its process. | In use, on 0.21.0. |
+| [audit](https://github.com/truvity/audit) | The `seal` block, with its key and store drivers, in its seal service; blob, store and transport drivers in its writer; the source driver in its config reader; the transport port in its emitter. | In use, on 0.21.0 in Go. The Rust crates at the repository root are on 0.13.0. |
+| [quota](https://github.com/truvity/quota) | The store port, [common](common/README.md), [socket](socket/README.md) and the transport port. quota is a block that lives in its own repository and moves here at its second consumer. | In use, on 0.21.0. |
+| [url-shortener](https://github.com/truvity/url-shortener) | quota, and from atoom the store port with its postgres driver, the transport port with its NATS driver, [common](common/README.md) and [socket](socket/README.md). It is quota's first consumer. | In use, on older pins (0.17 and 0.18). |
+| [ritueel](https://github.com/truvity/ritueel) | The key port and its [software](key/software/README.md) driver, in process, for the keys of a test root. | In use, pinned at 0.10.0 on purpose. |
+| [sluis](https://github.com/truvity/sluis) | Nothing yet: sluis v1 does not use atoom. A v2 built on atoom exists and is parked. | Planned. |
+
 ## Status
 
-atoom 0.16.1 is the latest release (2026-12-11); the [changelog](CHANGELOG.md) says what is on `master` since, and the tags are the source of the current version. Seven ports with kits and their drivers are built, one version for the whole repository:
+The current version is the latest tag on the [releases page](https://github.com/truvity/atoom/releases); the [changelog](CHANGELOG.md) says what each release holds and what is on `master` since. Seven ports with kits and their drivers are built, one version for the whole repository:
 
 | Port | What it abstracts | Drivers built |
 | --- | --- | --- |
@@ -48,6 +61,7 @@ Planned: the block `export`, the rest of the block `state`, the rest of the Yubi
 
 ## Documents
 
+- [Documentation index](docs/README.md): every document, the port, block and driver pages included.
 - [Architecture](docs/architecture.md): the layout of the repository, the kinds of thing in it and the dependency rules.
 - [Decision records](docs/decisions/README.md): what was decided and why; the two newest are what atoom proves and versioning and consumption.
 - [The plan](docs/plan.md): what is built, and the steps that come next; [session as a consumer](docs/plan.md#session-as-a-consumer) lists what truvity/session asks of atoom.
