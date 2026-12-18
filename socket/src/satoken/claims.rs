@@ -85,6 +85,10 @@ pub(crate) fn claims(b: &[u8], e: &Expect<'_>) -> Result<Identity, Error> {
     if !has_audience(json::get(&c, "aud"), e.audience) {
         return Err(Error::Audience);
     }
+    // An ID token is not an access token: a nonce or an at_hash, of any value, refuses it, as the Go verifier does.
+    if json::get(&c, "nonce").is_some() || json::get(&c, "at_hash").is_some() {
+        return Err(Error::Claims);
+    }
     let (Ok(Some(exp)), Ok(Some(iat))) = (numeric_date(&c, "exp"), numeric_date(&c, "iat")) else {
         return Err(Error::Claims);
     };

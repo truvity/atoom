@@ -61,7 +61,7 @@ pub use net::{
     Authenticator, DETAIL_KEYS, REASON_KEYS, REASON_TOKEN, TlsConfig, TlsState, TokenAuthenticator,
     serve_tls,
 };
-pub use server::{ServerConfig, serve};
+pub use server::{DEFAULT_READ_MAX_BYTES, ServerConfig, serve};
 
 /// The version of this build: the version stamped at build time through the environment variable `ATOOM_VERSION` (a release build
 /// sets it), and the version of the workspace otherwise. What the `version` command of a thin main prints.

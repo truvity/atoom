@@ -324,6 +324,22 @@ async fn each_rule_refuses_with_its_word() {
             Err(claims(&|c| remove(c, &["aud"]))),
             Error::Audience,
         ),
+        // An ID token is not an access token: a nonce or an at_hash, of any value, refuses it (the Go jwks ErrIDToken).
+        (
+            "a nonce",
+            Err(claims(&|c| set(c, &["nonce"], json!("n-1")))),
+            Error::Claims,
+        ),
+        (
+            "a nonce that is null",
+            Err(claims(&|c| set(c, &["nonce"], Value::Null))),
+            Error::Claims,
+        ),
+        (
+            "an at_hash",
+            Err(claims(&|c| set(c, &["at_hash"], json!("h")))),
+            Error::Claims,
+        ),
         (
             "no exp (a legacy Secret token)",
             Err(claims(&|c| remove(c, &["exp"]))),
@@ -755,6 +771,10 @@ fn only_usable_keys_are_kept() {
             &ec(&ECDSA_P256_SHA256_FIXED_SIGNING, "P-256"),
             &[("kid", "off-curve"), ("y", &b64(&[1; 32]))]
         ),
+        // A modulus that is missing, empty or all zero has no bits, and is no key.
+        json!({"kty": "RSA", "kid": "no-n", "e": "AQAB"}),
+        json!({"kty": "RSA", "kid": "empty-n", "n": "", "e": "AQAB"}),
+        json!({"kty": "RSA", "kid": "zero-n", "n": b64(&[0; 256]), "e": "AQAB"}),
     ]);
     let set = fetch::parse_key_set(json!({ "keys": keys }).to_string().as_bytes()).unwrap();
     let mut kept: Vec<_> = set.keys().cloned().collect();
@@ -770,4 +790,113 @@ fn only_usable_keys_are_kept() {
         fetch::parse_key_set(b"not json").is_err(),
         "a set that is no JSON"
     );
+    assert!(
+        fetch::parse_key_set(br#"{"keys":[{"kty":"RSA","kid":"k","e":"AQAB"}]}"#).is_err(),
+        "a set whose only key has no modulus is no set, so that the last good one is kept"
+    );
+}
+
+#[test]
+fn a_key_set_of_more_than_64_keys_is_refused() {
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+    let k = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+    let raw = k.public_key().as_ref().to_vec();
+    let set = |n: usize| {
+        let keys: Vec<Value> = (0..n)
+            .map(|i| {
+                json!({"kty": "EC", "crv": "P-256", "kid": format!("k{i}"),
+                    "x": URL_SAFE_NO_PAD.encode(&raw[1..33]), "y": URL_SAFE_NO_PAD.encode(&raw[33..])})
+            })
+            .collect();
+        json!({ "keys": keys }).to_string()
+    };
+    assert_eq!(
+        fetch::parse_key_set(set(64).as_bytes()).unwrap().len(),
+        64,
+        "64 keys are taken"
+    );
+    assert!(
+        fetch::parse_key_set(set(65).as_bytes()).is_err(),
+        "a set of 65 keys was taken"
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    // The key-set URL answers 302 to the key set of the same server: a verifier that followed it would be ready.
+    let iss = Issuer::start().await;
+    let mut o = Options::new("kubernetes-issuer", AUDIENCE);
+    o.jwks_url = Some(format!("{}/redirect/openid/v1/jwks", iss.url));
+    o.jwks_ca_file = Some(iss.ca_file().to_path_buf());
+    let err = fetch::fetch(&o, "")
+        .await
+        .expect_err("a redirect was followed");
+    assert!(format!("{err:#}").contains("status 302"), "{err:#}");
+    assert_eq!(iss.fetches(), 0, "the key set was fetched");
+    let v = Verifier::new(o).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !v.ready() && iss.fetches() == 0,
+        "a verifier took a key set through a redirect"
+    );
+}
+
+#[tokio::test]
+async fn a_key_endpoint_on_a_refused_address_is_not_dialled() {
+    // 0.0.0.0 reaches the loopback on Linux; it is refused before any connection, whatever answers there.
+    let iss = Issuer::start().await;
+    let port = iss.url.rsplit(':').next().unwrap();
+    for host in [
+        "0.0.0.0",
+        "[::]",
+        "169.254.169.254",
+        "[fe80::1]",
+        "224.0.0.1",
+    ] {
+        let mut o = Options::new("kubernetes-issuer", AUDIENCE);
+        o.jwks_url = Some(format!("https://{host}:{port}/openid/v1/jwks"));
+        o.jwks_ca_file = Some(iss.ca_file().to_path_buf());
+        let err = fetch::fetch(&o, "")
+            .await
+            .expect_err("a refused address was fetched from");
+        assert!(
+            format!("{err:#}").contains("the address is refused"),
+            "{host}: {err:#}"
+        );
+    }
+    assert_eq!(iss.fetches(), 0);
+}
+
+#[test]
+fn the_refused_addresses_are_the_go_verifiers() {
+    // The rule of the Go jwks fetch for an issuer that allows private addresses, as satoken's does (the API server of the cluster).
+    for (ip, refused) in [
+        ("0.0.0.0", true),
+        ("0.1.2.3", true),
+        ("::", true),
+        ("169.254.169.254", true),
+        ("::ffff:169.254.169.254", true),
+        ("fe80::1", true),
+        ("224.0.0.1", true),
+        ("ff02::1", true),
+        ("240.0.0.1", true),
+        ("255.255.255.255", true),
+        ("64:ff9b::a9fe:a9fe", true),
+        ("2002:a9fe:a9fe::1", true),
+        ("2001:0:4136:e378::1", true),
+        ("127.0.0.1", false),
+        ("::1", false),
+        ("::ffff:127.0.0.1", false),
+        ("10.0.0.1", false),
+        ("172.16.0.1", false),
+        ("192.168.1.1", false),
+        ("fd00::1", false),
+        ("100.64.0.1", false),
+        ("198.18.0.1", false),
+        ("93.184.216.34", false),
+        ("2001:db8::1", false),
+        ("2606:4700::1111", false),
+    ] {
+        assert_eq!(fetch::blocked_address(ip.parse().unwrap()), refused, "{ip}");
+    }
 }

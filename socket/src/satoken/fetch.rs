@@ -1,5 +1,6 @@
 //! The fetch of the key set: through the issuer's discovery document, or at the configured URL, over https only.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -17,8 +18,55 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use super::claims::{ALG_ES256, ALG_RS256};
 use super::{FETCH_TIMEOUT, Keys, MAX_KEY_SET_SIZE, MAX_MAX_AGE, Options, PublicKey};
 
-/// The most redirects followed, each to an https URL.
-const MAX_REDIRECTS: usize = 3;
+/// The most entries a key set may have, as the Go verifier's `jwks.MaxKeys`.
+pub(crate) const MAX_KEYS: usize = 64;
+
+/// Whether a resolved address is outside what a key fetch may reach, by the rule of the Go verifier for an issuer that allows private
+/// addresses (satoken's does, since the key endpoint is the cluster's API server): unspecified, multicast, link-local (the metadata
+/// address among them), `0.0.0.0/8`, `240.0.0.0/4` and the IPv6 forms that embed another IPv4 address (NAT64 `64:ff9b::/96`, 6to4
+/// `2002::/16`, Teredo `2001::/32`) are refused always; loopback and private addresses are taken.
+pub(crate) fn blocked_address(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 @ IpAddr::V4(_) => v4,
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_link_local()
+                || o[0] == 0
+                || o[0] >= 240
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+                || s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0)
+        }
+    }
+}
+
+/// Resolves `host` and connects to the first of its addresses that is not refused ([`blocked_address`]): the address is checked after
+/// the name is resolved, on every attempt, as the Go verifier's dialer does.
+async fn connect(host: &str, port: u16) -> anyhow::Result<tokio::net::TcpStream> {
+    let mut last = None;
+    for addr in tokio::net::lookup_host((host, port)).await? {
+        if blocked_address(addr.ip()) {
+            last.get_or_insert_with(|| anyhow!("the address is refused"));
+            continue;
+        }
+        match tokio::net::TcpStream::connect(addr).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e.into()),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow!("the host has no address")))
+}
 
 /// The `host:port` of an https URL with a host, or `None`.
 pub(crate) fn https_authority(url: &str) -> Option<String> {
@@ -139,38 +187,22 @@ struct Getter<'a> {
 }
 
 impl Getter<'_> {
-    /// Fetches one document over https: a status of 200, at most [`MAX_KEY_SET_SIZE`] bytes, at most [`MAX_REDIRECTS`] redirects to
-    /// https URLs. The bearer token goes only to the host of the configured source.
+    /// Fetches one document over https: a status of 200, at most [`MAX_KEY_SET_SIZE`] bytes. No redirect is followed: the answer of a
+    /// redirect is not a 200 and is refused, as the Go verifier does. The bearer token goes only to the host of the configured source.
     async fn get(&self, url: &str) -> anyhow::Result<(Bytes, Option<Duration>)> {
-        let mut url = url.to_owned();
-        for _ in 0..=MAX_REDIRECTS {
-            let res = self.once(&url).await?;
-            let status = res.status();
-            if status.is_redirection() {
-                let next = res
-                    .headers()
-                    .get(http::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if https_authority(next).is_none() {
-                    bail!("a redirect that is not https");
-                }
-                url = next.to_owned();
-                continue;
-            }
-            if status != http::StatusCode::OK {
-                bail!("status {}", status.as_u16());
-            }
-            let max_age = max_age_of(
-                res.headers()
-                    .get(http::header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or(""),
-            );
-            let body = read_limited(res.into_body()).await?;
-            return Ok((body, max_age));
+        let res = self.once(url).await?;
+        let status = res.status();
+        if status != http::StatusCode::OK {
+            bail!("status {}", status.as_u16());
         }
-        bail!("too many redirects")
+        let max_age = max_age_of(
+            res.headers()
+                .get(http::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(""),
+        );
+        let body = read_limited(res.into_body()).await?;
+        Ok((body, max_age))
     }
 
     async fn once(&self, url: &str) -> anyhow::Result<http::Response<hyper::body::Incoming>> {
@@ -179,12 +211,15 @@ impl Getter<'_> {
             bail!("not an https URL");
         }
         let authority = uri.authority().context("a URL with no host")?.clone();
+        if authority.as_str().contains('@') {
+            bail!("not an https URL");
+        }
         let host = authority
             .host()
             .trim_start_matches('[')
             .trim_end_matches(']');
         let port = authority.port_u16().unwrap_or(443);
-        let tcp = tokio::net::TcpStream::connect((host, port)).await?;
+        let tcp = connect(host, port).await?;
         let name = ServerName::try_from(host.to_owned()).context("the host's name")?;
         let mut tls = (*self.tls).clone();
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -272,13 +307,17 @@ pub(crate) fn max_age_of(h: &str) -> Option<Duration> {
 }
 
 /// The usable keys of a key set: RSA keys of 2048 bits or more for RS256, P-256 keys for ES256, each with a kid, for signatures. A key
-/// that is not usable is left out; a set with no usable key is a failure, so that the last good one is kept.
+/// that is not usable is left out; a set with no usable key, or with more than [`MAX_KEYS`] entries, is a failure, so that the last
+/// good one is kept.
 pub(crate) fn parse_key_set(body: &[u8]) -> anyhow::Result<Keys> {
     let set: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| anyhow!("the key set is not JSON"))?;
     let Some(keys) = set.get("keys").and_then(|k| k.as_array()) else {
         bail!("the key set is not JSON");
     };
+    if keys.len() > MAX_KEYS {
+        bail!("the key set has too many keys");
+    }
     let mut out = Keys::new();
     for k in keys {
         let Some((kid, pk)) = usable(k) else { continue };
@@ -323,8 +362,10 @@ fn usable(k: &serde_json::Value) -> Option<(String, PublicKey)> {
             if e.is_empty() || e.len() > 4 {
                 return None;
             }
+            // A modulus that is missing, empty or all zero has no first byte, and is no key.
             let n = strip_zeros(&n);
-            let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+            let first = n.first()?;
+            let bits = n.len() * 8 - first.leading_zeros() as usize;
             let ev = e.iter().fold(0u64, |a, b| (a << 8) | u64::from(*b));
             if bits < 2048 || ev < 3 || ev % 2 == 0 {
                 return None;

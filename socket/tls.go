@@ -26,6 +26,11 @@ const maxHeaderBytes = 32 << 10
 // reloadEvery is how often the server reads its certificate and key again, and a client its CA file. A variable for the tests.
 var reloadEvery = 30 * time.Second
 
+// idleTimeout is how long the network listener keeps a connection with no request in flight (HTTP/1.1 between requests, HTTP/2 with no
+// open stream): a peer that completes the handshake and goes silent, or stays after a refusal, holds no connection longer. The Rust
+// listener closes one after the same time. A variable for the tests.
+var idleTimeout = 2 * time.Minute
+
 // TLSConfig is the configuration of one server on the network listener ([ServeTLS]).
 type TLSConfig struct {
 	// Listen is the TCP address to listen on, host:port (":8443" listens on every address).
@@ -47,6 +52,9 @@ type TLSConfig struct {
 	OnRefused func(Refused)
 	// DefaultDeadline, when not 0, is the deadline of a call that carries none, as Config.DefaultDeadline is.
 	DefaultDeadline time.Duration
+	// ReadMaxBytes is the most bytes the server reads of one request message, on the wire and once it is decompressed, as
+	// Config.ReadMaxBytes is: 0 means [DefaultReadMaxBytes] (4 MiB).
+	ReadMaxBytes int64
 }
 
 // ServeTLS listens on cfg.Listen with TLS 1.3 only, serves h at path (HTTP/2 and HTTP/1.1 by ALPN: Connect unary, Connect streaming
@@ -55,11 +63,12 @@ type TLSConfig struct {
 // decoded, cfg.Authenticator says who the caller is (a refusal is unauthenticated with the reason "token", or unavailable with the
 // reason "keys" while it has no keys), then cfg.Allow, the host's rule of [AllowCaller], decides (permission_denied with the rule's
 // reason), and cfg.OnRefused is told of each refusal. A refusal is answered in the shape of the protocol the caller spoke, and no byte
-// of the message is read. An admitted call reaches h with its [Caller] in the context ([CallerFromContext]; [PeerFromContext] is false
-// here), the correlation id of the request and the caller's deadline, or cfg.DefaultDeadline.
+// of the message is read. An admitted call reads at most cfg.ReadMaxBytes (4 MiB by default) of a message, compressed or not, and
+// reaches h with its [Caller] in the context ([CallerFromContext]; [PeerFromContext] is false here), the correlation id of the request
+// and the caller's deadline, or cfg.DefaultDeadline. A connection with no request in flight for 2 minutes is closed.
 //
-// It returns an error at once when the configuration is incomplete, when cfg.Allow decides by uid, or when the certificate cannot be
-// read.
+// It returns an error at once when the configuration is incomplete, when cfg.Allow decides by uid, when cfg.ReadMaxBytes is negative,
+// or when the certificate cannot be read.
 func ServeTLS(ctx context.Context, cfg TLSConfig, path string, h http.Handler) error {
 	switch {
 	case cfg.Listen == "":
@@ -70,6 +79,10 @@ func ServeTLS(ctx context.Context, cfg TLSConfig, path string, h http.Handler) e
 		return errors.New("socket: ServeTLS needs an authenticator")
 	case cfg.Allow.kind != callerRule:
 		return errors.New("socket: ServeTLS takes only AllowCaller: a rule that decides by uid does not serve the network listener")
+	}
+	limit, err := readMaxBytes(cfg.ReadMaxBytes)
+	if err != nil {
+		return err
 	}
 	certs := &certReloader{certFile: cfg.CertFile, keyFile: cfg.KeyFile, kick: make(chan struct{}, 1)}
 	if err := certs.load(); err != nil {
@@ -96,10 +109,11 @@ func ServeTLS(ctx context.Context, cfg TLSConfig, path string, h http.Handler) e
 	protocols.SetHTTP2(true)
 	g := netGuard{auth: cfg.Authenticator, admit: cfg.Allow.admitCaller, onRefused: cfg.OnRefused}
 	srv := &http.Server{
-		Handler:           g.middleware(newDenyHandlers(), defaultDeadline(cfg.DefaultDeadline, call.Inherit(mux))),
+		Handler:           g.middleware(newDenyHandlers(), limitBody(limit, defaultDeadline(cfg.DefaultDeadline, call.Inherit(mux)))),
 		Protocols:         &protocols,
 		TLSConfig:         tc,
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          log.New(handshakeWatch{kick: certs.kick}, "", log.LstdFlags),
 	}
