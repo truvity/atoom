@@ -22,21 +22,28 @@ const (
 	StepMemoryLock = "memory-lock"
 )
 
-// The two ways in which the memory-lock step can have been satisfied, as Report.MemoryPath carries them.
+// The three ways in which the memory-lock step can have been satisfied, as Report.MemoryPath carries them. Each is a stable string that a
+// host prints in its start line (Report.String ends in "memory path: " and the path) and may use as a metric label.
 const (
 	// MemoryMlocked means that mlockall locked every page of the process into RAM.
 	MemoryMlocked = "mlocked"
 	// MemoryNoSwap means that mlockall was refused for want of a privilege or a limit (EPERM or ENOMEM), that the host has no swap at all,
 	// and that a watcher re-checks this while the process runs (SwapRecheckInterval).
 	MemoryNoSwap = "no-swap"
+	// MemoryCgroupNoSwap means that mlockall was refused for want of a privilege or a limit (EPERM or ENOMEM), that the host has swap (or
+	// cannot be shown to have none), and that the process is in a cgroup v2 that cannot swap: memory.swap.max of its cgroup or of an
+	// ancestor is 0, and memory.swap.current of its cgroup is 0. A watcher re-checks this while the process runs (SwapRecheckInterval).
+	// This is the path of a Kubernetes pod under the restricted Pod Security Standard on a node that has swap and gives the pod none.
+	MemoryCgroupNoSwap = "cgroup-no-swap"
 )
 
-// SwapRecheckInterval is the longest time between two checks of a watcher that guards the no-swap path: it reads /proc/swaps and
-// /proc/meminfo again at least this often.
+// SwapRecheckInterval is the longest time between two checks of a watcher that guards the no-swap or the cgroup-no-swap path: it reads
+// again, at least this often, /proc/swaps and /proc/meminfo (no-swap), or /proc/self/cgroup, /proc/self/mountinfo and the cgroup's
+// memory.swap.max and memory.swap.current (cgroup-no-swap).
 const SwapRecheckInterval = 60 * time.Second
 
 // ExitCodeSwapLoss is the exit status of a process whose watcher found swap, or could not tell whether there is swap, while the process ran
-// on the no-swap path (the value of EX_SOFTWARE in sysexits.h).
+// on the no-swap or the cgroup-no-swap path (the value of EX_SOFTWARE in sysexits.h).
 const ExitCodeSwapLoss = 70
 
 // swapLossWait bounds the time that the hook of OnSwapLoss has before the process exits.
@@ -47,8 +54,8 @@ const swapLossWait = 5 * time.Second
 type Report struct {
 	// Steps holds one entry for each applied step: the step's name and, after a colon, what was set and read back.
 	Steps []string
-	// MemoryPath is MemoryMlocked or MemoryNoSwap once the memory-lock step has been applied, and empty before. Process never returns a nil
-	// error with an empty MemoryPath.
+	// MemoryPath is MemoryMlocked, MemoryNoSwap or MemoryCgroupNoSwap once the memory-lock step has been applied, and empty before. Process
+	// never returns a nil error with an empty MemoryPath.
 	MemoryPath string
 }
 
@@ -69,10 +76,10 @@ var (
 	swapLossHook func(error)
 )
 
-// OnSwapLoss registers the hook that the watcher of the no-swap path calls when it finds swap, or cannot read or parse what tells it, and
-// that is called with the reason. The host wipes or drops its opened keys there; the hook has a few seconds (swapLossWait), and then the
-// process exits with ExitCodeSwapLoss whether it has returned or not. A nil hook removes it. The hook is optional, and it is never called
-// on the mlocked path. Register it as early as the host can: the watcher's first look is one SwapRecheckInterval after Process, and a
+// OnSwapLoss registers the hook that the watcher of the no-swap or the cgroup-no-swap path calls when it finds swap, or cannot read or
+// parse what tells it, and that is called with the reason. The host wipes or drops its opened keys there; the hook has a few seconds
+// (swapLossWait), and then the process exits with ExitCodeSwapLoss whether it has returned or not. A nil hook removes it. The hook is
+// optional, and it is never called on the mlocked path. Register it as early as the host can: the watcher's first look is one SwapRecheckInterval after Process, and a
 // loss before the hook is registered exits without it.
 func OnSwapLoss(hook func(error)) {
 	swapLossMu.Lock()

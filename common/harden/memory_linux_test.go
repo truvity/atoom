@@ -26,22 +26,34 @@ const (
 )
 
 // seams points the package at files of the test's own, with the given contents, and at an mlockall that answers with the errors in turn
-// (the last answer repeats), and counts the watchers that would start. It restores everything at the end of the test.
+// (the last answer repeats), and counts the watchers that would start, with the check each would run. /proc/self/cgroup is a file that
+// does not exist, so the cgroup-no-swap path is closed unless a test opens it (fakeCgroup in cgroup_linux_test.go): no test depends on the
+// cgroup the test itself runs in. It restores everything at the end of the test.
 type seams struct {
 	swaps, meminfo string
+	selfCgroup     string
+	mountinfo      string
 	flags          []int
 	watchers       int
+	checks         []func() error
 }
 
 func newSeams(t *testing.T, swaps, meminfo string, mlockErrs ...error) *seams {
 	t.Helper()
-	s := &seams{swaps: filepath.Join(t.TempDir(), "swaps"), meminfo: filepath.Join(t.TempDir(), "meminfo")}
+	dir := t.TempDir()
+	s := &seams{
+		swaps: filepath.Join(dir, "swaps"), meminfo: filepath.Join(dir, "meminfo"),
+		selfCgroup: filepath.Join(dir, "self-cgroup"), mountinfo: filepath.Join(dir, "mountinfo"),
+	}
 	s.write(t, swaps, meminfo)
 	oldMlockall, oldSwaps, oldMeminfo, oldWatch := mlockall, swapsPath, meminfoPath, startSwapWatcherFn
+	oldSelfCgroup, oldMountinfo, oldFS := selfCgroupPath, mountinfoPath, cgroup2FS
 	t.Cleanup(func() {
 		mlockall, swapsPath, meminfoPath, startSwapWatcherFn = oldMlockall, oldSwaps, oldMeminfo, oldWatch
+		selfCgroupPath, mountinfoPath, cgroup2FS = oldSelfCgroup, oldMountinfo, oldFS
 	})
 	swapsPath, meminfoPath = s.swaps, s.meminfo
+	selfCgroupPath, mountinfoPath = s.selfCgroup, s.mountinfo
 	mlockall = func(flags int) error {
 		s.flags = append(s.flags, flags)
 		i := len(s.flags) - 1
@@ -50,7 +62,7 @@ func newSeams(t *testing.T, swaps, meminfo string, mlockErrs ...error) *seams {
 		}
 		return mlockErrs[i]
 	}
-	startSwapWatcherFn = func() { s.watchers++ }
+	startSwapWatcherFn = func(check func() error) { s.watchers++; s.checks = append(s.checks, check) }
 	return s
 }
 
@@ -58,13 +70,19 @@ func newSeams(t *testing.T, swaps, meminfo string, mlockErrs ...error) *seams {
 func (s *seams) write(t *testing.T, swaps, meminfo string) {
 	t.Helper()
 	for path, content := range map[string]string{s.swaps: swaps, s.meminfo: meminfo} {
-		tmp := path + ".new"
-		if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			t.Fatal(err)
-		}
+		writeAtOnce(t, path, content)
+	}
+}
+
+// writeAtOnce replaces a file by a rename, so that a watcher never reads half of it.
+func writeAtOnce(t *testing.T, path, content string) {
+	t.Helper()
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -107,6 +125,14 @@ func TestWhereMlockallIsRefusedForWantOfAPrivilegeAndThereIsNoSwapTheMemoryHasTh
 		}
 		if !strings.Contains(what, "no swap") || !strings.Contains(what, errno.Error()) {
 			t.Errorf("%v: the report line is %q", errno, what)
+		}
+		// The watcher re-checks the host's swap: its check passes now and fails once swap appears.
+		if err := s.checks[0](); err != nil {
+			t.Fatalf("%v: the watcher's check fails on a host with no swap: %v", errno, err)
+		}
+		s.write(t, swapsFile, swapMemory)
+		if err := s.checks[0](); err == nil {
+			t.Errorf("%v: the watcher's check passes on a host with swap", errno)
 		}
 	}
 }
@@ -219,12 +245,18 @@ func newWatcherSeams(t *testing.T, hook func(error)) *watcherSeams {
 	return w
 }
 
+// startWatching runs the watcher of the no-swap path (the check of /proc/swaps and /proc/meminfo).
 func (w *watcherSeams) startWatching(t *testing.T) {
+	t.Helper()
+	w.startWatchingWith(t, noSwap)
+}
+
+func (w *watcherSeams) startWatchingWith(t *testing.T, check func() error) {
 	t.Helper()
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); watchSwap(5*time.Millisecond, stop) }()
+	go func() { defer wg.Done(); watchSwap(5*time.Millisecond, check, stop) }()
 	t.Cleanup(func() { close(stop); wg.Wait() })
 }
 
@@ -314,15 +346,25 @@ func TestTheReportNamesThePathAndASuccessNeverHasNone(t *testing.T) {
 	if got := (Report{MemoryPath: MemoryMlocked}).String(); got != "memory path: mlocked" {
 		t.Fatalf("report = %q", got)
 	}
-	if MemoryMlocked == MemoryNoSwap || MemoryMlocked == "" || MemoryNoSwap == "" {
-		t.Fatal("the two paths are not two distinct names")
+	if MemoryMlocked == MemoryNoSwap || MemoryMlocked == MemoryCgroupNoSwap || MemoryNoSwap == MemoryCgroupNoSwap ||
+		MemoryMlocked == "" || MemoryNoSwap == "" || MemoryCgroupNoSwap == "" {
+		t.Fatal("the three paths are not three distinct names")
 	}
-	// Every success of the step names one of the two paths: that is what Process checks before it returns a nil error.
-	for _, errs := range [][]error{{nil}, {syscall.EPERM}, {syscall.ENOMEM}, {syscall.EINVAL, nil}} {
-		newSeams(t, noSwapsFile, noSwapMemory, errs...)
-		path, _, err := keepOutOfSwap()
-		if err == nil && path != MemoryMlocked && path != MemoryNoSwap {
-			t.Errorf("%v: no error and the path is %q", errs, path)
+	// Every success of the step names one of the three paths: that is what Process checks before it returns a nil error.
+	for _, swap := range []bool{false, true} {
+		for _, errs := range [][]error{{nil}, {syscall.EPERM}, {syscall.ENOMEM}, {syscall.EINVAL, nil}} {
+			s := newSeams(t, noSwapsFile, noSwapMemory, errs...)
+			if swap {
+				s.write(t, swapsFile, swapMemory)
+				s.fakeCgroup(t, "0::/\n", "/", map[string]string{"memory.swap.max": "0\n", "memory.swap.current": "0\n"})
+			}
+			path, _, err := keepOutOfSwap()
+			if err != nil {
+				t.Errorf("%v, host swap %t: %v", errs, swap, err)
+			}
+			if err == nil && path != MemoryMlocked && path != MemoryNoSwap && path != MemoryCgroupNoSwap {
+				t.Errorf("%v: no error and the path is %q", errs, path)
+			}
 		}
 	}
 }

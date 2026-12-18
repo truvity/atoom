@@ -14,20 +14,21 @@
 //  3. no-debug: runtime.MemProfileRate is set to 0 (the heap is not sampled), and http.DefaultServeMux must hold no handler for
 //     /debug/pprof/ or /debug/vars. A program that links net/http/pprof or expvar registers them on the default mux, and such a
 //     program does not start. A host that serves on a mux or a handler of its own checks each one with CheckNoDebug.
-//  4. memory-lock: the memory is kept out of swap, by one of two paths. The first is
+//  4. memory-lock: the memory is kept out of swap, by one of three paths. The first is
 //     mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT): every page of the process is locked into RAM when it is first touched, and so
 //     never swapped out. This is how the Go heap is locked: the seal block's opened scalars live there, and a Go heap cannot be
 //     locked page by page. If the kernel rejects MCL_ONFAULT (before Linux 4.4) the call is made once more with
-//     MCL_CURRENT|MCL_FUTURE only. The second path is for a host that cannot lock: when the last mlockall error is EPERM or ENOMEM
-//     (no CAP_IPC_LOCK, and a RLIMIT_MEMLOCK below the size of the address space), and only then, the step accepts a host with no
-//     swap at all, and a watcher keeps checking that (below). Any other mlockall error is a refusal, and so is any doubt about the
-//     swap: the step fails closed.
+//     MCL_CURRENT|MCL_FUTURE only. The second and third paths are for a process that cannot lock: when the last mlockall error is
+//     EPERM or ENOMEM (no CAP_IPC_LOCK, and a RLIMIT_MEMLOCK below the size of the address space), and only then, the step accepts
+//     a host with no swap at all, and failing that a process whose cgroup v2 cannot swap (memory.swap.max 0), and a watcher keeps
+//     checking the one that was accepted (below). Any other mlockall error is a refusal, and so is any doubt about the swap: the
+//     step fails closed.
 //
 // The order is not arbitrary. The process is made non-dumpable and its core limit is zero before anything else, so that a crash in
 // a later step leaves no dump. The memory step is last because it is the step that depends on the environment (the next
 // sections), and a process that is already closed to dumps and debug is the one that may fail there.
 //
-// # The memory step: mlockall, or no swap
+// # The memory step: mlockall, no swap, or a cgroup that cannot swap
 //
 // mlockall counts against RLIMIT_MEMLOCK unless the process has CAP_IPC_LOCK. With MCL_CURRENT the kernel compares the size of
 // the whole address space of the process, not what is resident, with the limit, and a Go program reserves much more than it uses.
@@ -43,20 +44,46 @@
 // number is 0. A file that cannot be read or parsed is a refusal. zram and zswap count as swap, and the check does not try to
 // tell a disk from RAM.
 //
-// While the process runs on the no-swap path, one watcher goroutine reads both files again at least every SwapRecheckInterval (60
-// seconds). When swap has appeared, or a file cannot be read or parsed, it calls the hook that the host registered with
-// OnSwapLoss, if any, with the reason (the host wipes or drops its opened keys there; the hook has a few seconds), and then exits
-// the process with ExitCodeSwapLoss (70) by os.Exit. On the first path no watcher runs. Register the hook as early as possible:
-// the first check is one interval after Process.
+// A host that has swap, and cannot lock, takes the third path (record 0054) if the cgroup of the process cannot swap. This is a Kubernetes pod
+// under the restricted Pod Security Standard (no CAP_IPC_LOCK, an RLIMIT_MEMLOCK of 8 MiB) on a node that has swap, zram included,
+// and gives the pod none: the kubelet then sets the pod's memory.swap.max to 0. The kernel charges a page that it swaps out to the
+// swap counter of the page's cgroup and of every ancestor, and refuses the swap-out when one of them is at its limit, so a page
+// charged to a cgroup that is at 0, or under one, stays in RAM. The step accepts this when all of the following hold, and refuses
+// otherwise, with an error that names the check that failed:
 //
-// The platform condition belongs to the deployment, and this package cannot see it all: no swap on the nodes, swap switched off at
-// the orchestrator, and no hibernation that writes memory to disk.
+//   - /proc/self/cgroup has exactly one line, "0::<path>", with an absolute and clean path: the process is in a cgroup v2 unified
+//     hierarchy and in nothing else. A cgroup v1 or a hybrid host is refused. In a container with its own cgroup namespace the
+//     path is "/".
+//   - /proc/self/mountinfo has a mount of type cgroup2 whose root holds that path; the cgroup's directory is the path under the
+//     mount point (which is read from the file, not assumed to be /sys/fs/cgroup), and statfs says it is on a cgroup2 file system.
+//   - memory.swap.max of that cgroup reads a number or "max", and it, or memory.swap.max of an ancestor up to the root of the
+//     mount, is 0. An ancestor whose file cannot be read or parsed proves nothing and is passed over; in a container the root of
+//     the mount is the root of the cgroup namespace, and the cgroups above it cannot be read.
+//   - memory.swap.current of that cgroup is 0: nothing of it is in swap already.
+//
+// "max", any other number, garbage, and a file that is missing or cannot be read are refusals.
+//
+// What the third path covers is the anonymous memory charged to the process's cgroup, the Go heap included. It does not cover kernel
+// memory, memory charged to another cgroup (a page that the process touched before it was moved into its cgroup stays charged where
+// it was), or a file's page cache, which is written back to its file and not to swap. Hibernation writes all memory to disk and is
+// the deployment's to rule out, as on the second path.
+//
+// While the process runs on the second or the third path, one watcher goroutine runs the check of that path again at least every
+// SwapRecheckInterval (60 seconds): /proc/swaps and /proc/meminfo on the second, /proc/self/cgroup, /proc/self/mountinfo and the
+// cgroup's files on the third, so a move to another cgroup is seen too. When swap has appeared, or a file cannot be read or parsed,
+// it calls the hook that the host registered with OnSwapLoss, if any, with the reason (the host wipes or drops its opened keys
+// there; the hook has a few seconds), and then exits the process with ExitCodeSwapLoss (70) by os.Exit. On the first path no
+// watcher runs. Register the hook as early as possible: the first check is one interval after Process.
+//
+// The platform condition belongs to the deployment, and this package cannot see it all: no swap on the nodes or none for the pod,
+// swap switched off at the orchestrator, and no hibernation that writes memory to disk.
 //
 // # Reporting the path
 //
-// Report.MemoryPath is MemoryMlocked or MemoryNoSwap, and Process never returns a nil error with neither. A host puts the Report
-// (String is one line) in its start log, and the path in a metric, so that a fleet that runs on the second path can be seen as
-// such. This package logs nothing.
+// Report.MemoryPath is one of three stable strings: MemoryMlocked ("mlocked"), MemoryNoSwap ("no-swap") or MemoryCgroupNoSwap
+// ("cgroup-no-swap"), and Process never returns a nil error with none of them. A host puts the Report (String is one line, which ends
+// in "memory path: " and the path) in its start log, and the path in a metric, so that a fleet that runs on the second or the third
+// path can be seen as such. This package logs nothing.
 //
 // # Why there is no opt-out
 //

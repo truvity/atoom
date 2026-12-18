@@ -117,7 +117,7 @@ func TestProcessClosesTheProcessToDumpsAndLocksItsMemory(t *testing.T) {
 		if t.Failed() {
 			return
 		}
-		t.Skipf("SKIP: mlockall is not allowed here (RLIMIT_MEMLOCK too low and no CAP_IPC_LOCK) and the host has swap: %s", c["RESULT"])
+		t.Skipf("SKIP: mlockall is not allowed here (RLIMIT_MEMLOCK too low and no CAP_IPC_LOCK), the host has swap and so may the cgroup: %s", c["RESULT"])
 	}
 	if c["RESULT"] != "ok" {
 		t.Fatalf("Process in the child: %s", c["RESULT"])
@@ -126,13 +126,15 @@ func TestProcessClosesTheProcessToDumpsAndLocksItsMemory(t *testing.T) {
 	if c["MEMPROFILE"] != "0" {
 		t.Errorf("MemProfileRate in the child is %s, want 0", c["MEMPROFILE"])
 	}
-	// The report names the path: mlocked where the limit allows it, and no-swap where it does not and the host has no swap. Which of the
-	// two it is depends on the machine, and the test says which.
+	// The report names the path: mlocked where the limit allows it, no-swap where it does not and the host has no swap, and cgroup-no-swap
+	// where the host has swap and the process's cgroup cannot swap. Which of the three it is depends on the machine, and the test says which.
 	switch {
 	case strings.HasSuffix(c["REPORT"], "memory path: "+MemoryMlocked):
 		t.Log("the memory was locked (mlockall)")
 	case strings.HasSuffix(c["REPORT"], "memory path: "+MemoryNoSwap):
 		t.Log("the memory was not locked, and the host has no swap (the no-swap path, with its watcher)")
+	case strings.HasSuffix(c["REPORT"], "memory path: "+MemoryCgroupNoSwap):
+		t.Log("the memory was not locked, and the cgroup of the process cannot swap (the cgroup-no-swap path, with its watcher)")
 	default:
 		t.Errorf("the report %q names no memory path", c["REPORT"])
 	}

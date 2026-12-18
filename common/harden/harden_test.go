@@ -82,6 +82,18 @@ func TestCheckNoDebugNamesThePath(t *testing.T) {
 	}
 }
 
+func TestTheMemoryPathsHaveStableNames(t *testing.T) {
+	// A host prints these in its start line and may use them as metric labels: they do not change.
+	for path, want := range map[string]string{MemoryMlocked: "mlocked", MemoryNoSwap: "no-swap", MemoryCgroupNoSwap: "cgroup-no-swap"} {
+		if path != want {
+			t.Errorf("a memory path is %q, want %q", path, want)
+		}
+		if got := (Report{Steps: []string{"memory-lock: x"}, MemoryPath: path}).String(); got != "memory-lock: x, memory path: "+want {
+			t.Errorf("the report of %s is %q", want, got)
+		}
+	}
+}
+
 func TestAStepErrorNamesItsStepAndUnwraps(t *testing.T) {
 	cause := errors.New("boom")
 	err := error(&StepError{Step: StepMemoryLock, Err: cause})

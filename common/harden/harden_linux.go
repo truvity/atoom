@@ -27,6 +27,9 @@ var (
 	mlockall           = syscall.Mlockall
 	swapsPath          = "/proc/swaps"
 	meminfoPath        = "/proc/meminfo"
+	selfCgroupPath     = "/proc/self/cgroup"
+	mountinfoPath      = "/proc/self/mountinfo"
+	cgroup2FS          = checkCgroup2FS
 	recheckInterval    = SwapRecheckInterval
 	swapLossHookWait   = swapLossWait
 	exitProcess        = os.Exit
@@ -34,9 +37,10 @@ var (
 )
 
 // Process hardens the process, in the order the package comment gives: non-dumpable, no core file, no heap profile and no debug
-// endpoint on the default mux, and the memory out of swap (mlockall, or a host with no swap at all that is watched). It is called once,
-// first thing in main, before any key is opened, and a host that gets an error does not start. The Report names the steps that were
-// applied and the memory path; when Process fails, it names those that were applied before the step that failed.
+// endpoint on the default mux, and the memory out of swap (mlockall; or a host with no swap at all, or a cgroup that cannot swap, either
+// of them watched). It is called once, first thing in main, before any key is opened, and a host that gets an error does not start. The
+// Report names the steps that were applied and the memory path; when Process fails, it names those that were applied before the step that
+// failed.
 func Process() (Report, error) {
 	var r Report
 	steps := []struct {
@@ -60,7 +64,7 @@ func Process() (Report, error) {
 	}
 	r.Steps = append(r.Steps, StepMemoryLock+": "+what)
 	r.MemoryPath = path
-	if r.MemoryPath != MemoryMlocked && r.MemoryPath != MemoryNoSwap {
+	if r.MemoryPath != MemoryMlocked && r.MemoryPath != MemoryNoSwap && r.MemoryPath != MemoryCgroupNoSwap {
 		// Not reachable: keepOutOfSwap returns a path with every nil error. The check is here so that a later change cannot turn it into a
 		// Process that succeeds with the memory neither locked nor known to be out of swap.
 		return r, &StepError{Step: StepMemoryLock, Err: errors.New("neither locked nor out of swap")}
@@ -111,9 +115,10 @@ func setNoDebug() (string, error) {
 }
 
 // keepOutOfSwap locks every page of the process, present and future, into RAM; or, when mlockall is refused for want of a privilege or a
-// limit (EPERM, ENOMEM) and nothing else, it accepts a host that has no swap at all and starts the watcher that keeps checking it. Any
-// other error, and any doubt about the swap, is a refusal: the step fails closed. It returns the path (MemoryMlocked or MemoryNoSwap) and
-// a line for the report.
+// limit (EPERM, ENOMEM) and nothing else, it accepts a host that has no swap at all, and failing that a process whose cgroup v2 cannot swap
+// (memory.swap.max 0), and starts the watcher that keeps checking the one that was accepted. The order keeps a host that passed before
+// on the path it had. Any other error, and any doubt about the swap, is a refusal: the step fails closed. It returns the path
+// (MemoryMlocked, MemoryNoSwap or MemoryCgroupNoSwap) and a line for the report.
 func keepOutOfSwap() (path, what string, err error) {
 	flags := syscall.MCL_CURRENT | syscall.MCL_FUTURE | mclOnFault
 	what = "mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)"
@@ -130,11 +135,17 @@ func keepOutOfSwap() (path, what string, err error) {
 	if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.ENOMEM) {
 		return "", "", fmt.Errorf("%s: %w: the memory is neither locked nor known to be out of swap", what, err)
 	}
-	if swapErr := noSwap(); swapErr != nil {
-		return "", "", fmt.Errorf("%s: %w: the host needs RLIMIT_MEMLOCK unlimited (LimitMEMLOCK=infinity) or CAP_IPC_LOCK, or no swap at all (%w)", what, err, swapErr)
+	swapErr := noSwap()
+	if swapErr == nil {
+		startSwapWatcherFn(noSwap)
+		return MemoryNoSwap, fmt.Sprintf("no swap on this host, so no lock (%s: %v); re-checked every %s", what, err, recheckInterval), nil
 	}
-	startSwapWatcherFn()
-	return MemoryNoSwap, fmt.Sprintf("no swap on this host, so no lock (%s: %v); re-checked every %s", what, err, recheckInterval), nil
+	where, cgroupErr := cgroupNoSwap()
+	if cgroupErr == nil {
+		startSwapWatcherFn(checkCgroupNoSwap)
+		return MemoryCgroupNoSwap, fmt.Sprintf("the cgroup of this process cannot swap (%s), so no lock (%s: %v); re-checked every %s", where, what, err, recheckInterval), nil
+	}
+	return "", "", fmt.Errorf("%s: %w: the host needs RLIMIT_MEMLOCK unlimited (LimitMEMLOCK=infinity) or CAP_IPC_LOCK, or no swap at all (%w), or a cgroup v2 whose memory.swap.max is 0 (%w)", what, err, swapErr, cgroupErr)
 }
 
 // noSwap reads /proc/swaps and /proc/meminfo and returns nil only when both say that the host has no swap. A file that cannot be read or
@@ -184,15 +195,15 @@ func noSwapIn(swaps, meminfo []byte) error {
 	return errors.New("swap: /proc/meminfo has no SwapTotal")
 }
 
-// startSwapWatcher starts the one goroutine that guards the no-swap path.
-func startSwapWatcher() {
-	go watchSwap(recheckInterval, nil)
+// startSwapWatcher starts the one goroutine that guards the no-swap or the cgroup-no-swap path, with the check of that path.
+func startSwapWatcher(check func() error) {
+	go watchSwap(recheckInterval, check, nil)
 }
 
-// watchSwap checks the swap every interval until stop is closed (a nil stop never is), and when swap appears, or the files cannot be
-// read or parsed, it calls the hook of OnSwapLoss with the reason, waits for it for at most swapLossHookWait and exits the process with
+// watchSwap runs check every interval until stop is closed (a nil stop never is), and when it fails (swap appears, or a file cannot be
+// read or parsed), it calls the hook of OnSwapLoss with the reason, waits for it for at most swapLossHookWait and exits the process with
 // ExitCodeSwapLoss.
-func watchSwap(interval time.Duration, stop <-chan struct{}) {
+func watchSwap(interval time.Duration, check func() error, stop <-chan struct{}) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -201,7 +212,7 @@ func watchSwap(interval time.Duration, stop <-chan struct{}) {
 			return
 		case <-t.C:
 		}
-		if err := noSwap(); err != nil {
+		if err := check(); err != nil {
 			loseSwap(err)
 			return
 		}
