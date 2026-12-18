@@ -1,0 +1,14 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a matrix list that goes on to the next line, whose
+# second value the check does not read.
+name: ci
+on:
+  pull_request:
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04,
+          self-hosted-arm64]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: "true"

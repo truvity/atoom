@@ -1,0 +1,7 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: `uses :`, a call the check would not follow.
+name: ci
+on:
+  pull_request:
+jobs:
+  hardware:
+    uses : ./.github/workflows/hardware.yaml

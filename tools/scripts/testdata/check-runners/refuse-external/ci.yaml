@@ -1,0 +1,10 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: workflow_run calls a reusable workflow of another
+# repository, whose runners the check cannot see.
+name: ci
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+jobs:
+  shared:
+    uses: example/shared/.github/workflows/build.yaml@0000000000000000000000000000000000000000

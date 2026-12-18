@@ -11,7 +11,9 @@
 # `push` writes dist/release-images.txt, `<registry>/atoom-<id>:<version>@sha256:<digest>` one a line, and `dist/pushed.txt` as it goes.
 # The registry is ghcr.io/truvity unless ATOOM_REGISTRY or the argument says otherwise (the rehearsal pushes to a throw-away registry
 # on a loopback port). An image that is already in the registry under this tag is kept if its revision label is this commit (a run of the
-# same release that failed after the push, run again) and refused otherwise: a tag is never moved. Each image carries a BuildKit
+# same release that failed after the push, run again) AND it is an index of exactly the release's platforms whose every image has the
+# config the release builds and the tarball's executable byte for byte (the label alone is the word of whoever pushed it); it is refused
+# otherwise: a tag is never moved. Its other layers (the base, the libraries) are not proven. Each image carries a BuildKit
 # provenance attestation (mode max). Nothing is built here from source: the context holds the executable of the tarball and the template
 # of deploy/release (docs/packages.md, "Images").
 set -euo pipefail
@@ -96,6 +98,70 @@ revision_of() {
         jq -r 'if type == "object" and has("config") then . else (to_entries[0].value // {}) end | .config.Labels["org.opencontainers.image.revision"] // empty' 2>/dev/null || true
 }
 
+# this_release REPO DIGEST ID: the image REPO@DIGEST (the index the push read, so every check reads the same bytes) is this release's
+# image of ID, as far as this can tell without building it. The revision label is the image's own word, and anyone who can push to the
+# package can write it, so it proves nothing; this holds the image to what the release builds:
+#   - an index whose platforms are exactly the release's architectures (attestations aside), none more and none missing;
+#   - for each platform, the config the rendered Dockerfile of the context makes: its ENTRYPOINT exactly, its USER, no Cmd, and the Env and
+#     WorkingDir of the base image the Dockerfile names (pinned by digest) for that platform (a template that sets ENV, WORKDIR or CMD is
+#     refused here, since this does not compute them);
+#   - for each platform, /usr/bin/<name> byte for byte the executable of the context (dist/images/<id>/linux/<arch>/<name>, the tarball's).
+# The other layers (the base, a library such as libpcsclite1) are NOT proven: an image that holds the right executable and config over
+# another base passes. Each platform's image is pulled by digest and read from a container that is created and never started, so nothing
+# of it runs. Says why and returns 1 when anything differs or cannot be read.
+this_release() {
+    local repo=$1 have=$2 id=$3 name raw arch arches digest img cid got want dockerfile entry user base basecfg cfg extra
+    name=$(binary_name "$id")
+    dockerfile=$ctxroot/$id/Dockerfile
+    arches=$(release_arches)
+    [ -n "$arches" ] || { echo "images: the release has no architecture: nothing to hold $repo@$have to" >&2; return 1; }
+    if grep -qE '^(ENV|WORKDIR|CMD)[[:space:]]' "$dockerfile"; then
+        echo "images: $dockerfile sets ENV, WORKDIR or CMD, which the check of a kept image does not compute" >&2
+        return 1
+    fi
+    entry=$(sed -n 's/^ENTRYPOINT[[:space:]]*//p' "$dockerfile" | tail -n 1 | jq -c . 2>/dev/null) || entry=
+    user=$(sed -n 's/^USER[[:space:]]*//p' "$dockerfile" | tail -n 1)
+    base=$(awk '$1 == "FROM" { for (i = 2; i <= NF; i++) if ($i !~ /^--/) { ref = $i; break } } END { print ref }' "$dockerfile")
+    [ -n "$entry" ] && [ -n "$user" ] && [[ "$base" == *@sha256:* ]] ||
+        { echo "images: $dockerfile: no ENTRYPOINT, USER or digest-pinned base to hold the image to" >&2; return 1; }
+    basecfg=$(docker buildx imagetools inspect --format '{{json .Image}}' "$base") || { echo "images: the base $base cannot be read" >&2; return 1; }
+
+    raw=$(docker buildx imagetools inspect --raw "$repo@$have") || { echo "images: $repo@$have: the index cannot be read" >&2; return 1; }
+    jq -e '.manifests | type == "array"' <<<"$raw" >/dev/null 2>&1 || { echo "images: $repo@$have is not an index of platforms" >&2; return 1; }
+    extra=$(jq -r --arg want "$(for a in $arches; do printf 'linux/%s ' "$a"; done)" '
+        [.manifests[] | select((.annotations["vnd.docker.reference.type"] // "") != "attestation-manifest")
+         | "\(.platform.os)/\(.platform.architecture)" | select(. as $p | ($want | split(" ") | index($p)) == null)] | join(" ")' <<<"$raw")
+    [ -z "$extra" ] || { echo "images: $repo@$have holds platforms the release does not build: $extra" >&2; return 1; }
+
+    for arch in $arches; do
+        digest=$(jq -r --arg a "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest] | if length == 1 then .[0] else empty end' <<<"$raw")
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "images: $repo@$have has no single linux/$arch image" >&2; return 1; }
+        img=$repo@$digest
+        docker pull --quiet --platform "linux/$arch" "$img" >/dev/null || { echo "images: $img cannot be pulled" >&2; return 1; }
+        cfg=$(docker image inspect --format '{{json .Config}}' "$img") || cfg='{}'
+        if ! jq -e --argjson entry "$entry" --arg user "$user" --arg a "linux/$arch" --argjson base "$basecfg" '
+                ($base | if type == "object" and has("config") then . else (to_entries | map(select(.key == $a or (.key | startswith($a + "/")))) | .[0].value // {}) end | .config // {}) as $b
+                | (.Entrypoint == $entry)
+                  and ((.Cmd // []) | length == 0)
+                  and (((.Env // []) | sort) == (($b.Env // []) | sort))
+                  and (.User == $user)
+                  and (((.WorkingDir // "") | if . == "" then "/" else . end) == (($b.WorkingDir // "") | if . == "" then "/" else . end))' <<<"$cfg" >/dev/null; then
+            echo "images: $img: the config is not the one the release builds (entrypoint $entry, user $user, no Cmd, the Env and WorkingDir of $base); it has: $(jq -c '{Entrypoint, Cmd, Env, User, WorkingDir}' <<<"$cfg")" >&2
+            docker image rm "$img" >/dev/null 2>&1 || true
+            return 1
+        fi
+        cid=$(docker create --platform "linux/$arch" "$img") || { echo "images: $img: no container can be created to read it" >&2; return 1; }
+        got=$(docker cp "$cid:/usr/bin/$name" - 2>/dev/null | tar -xOf - "$name" 2>/dev/null | sha256sum | cut -d' ' -f1) || got=
+        docker rm "$cid" >/dev/null 2>&1 || true
+        docker image rm "$img" >/dev/null 2>&1 || true
+        want=$(sha256sum <"$ctxroot/$id/linux/$arch/$name" | cut -d' ' -f1)
+        if [ -z "$got" ] || [ "$got" != "$want" ]; then
+            echo "images: $img: /usr/bin/$name has sha256 ${got:-(unreadable)}, the tarball's executable has $want" >&2
+            return 1
+        fi
+    done
+}
+
 push() {
     local version=$1 registry=${2:-${ATOOM_REGISTRY:-ghcr.io/truvity}} id ref bld meta digest commit have platforms
     platforms=$(for a in $(release_arches); do printf 'linux/%s,' "$a"; done)
@@ -109,9 +175,13 @@ push() {
         ref=$registry/$(image_name "$id"):$version
         have=$(docker buildx imagetools inspect "$ref" 2>/dev/null | awk '/^Digest:/ { print $2; exit }' || true)
         if [ -n "$have" ]; then
-            [ "$(revision_of "$ref")" = "$commit" ] ||
+            [[ "$have" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "images: refused: $ref has the digest '$have', which is not one" >&2; return 1; }
+            # Every check below reads the index by this digest, not the tag, so a tag moved meanwhile is not mixed in.
+            [ "$(revision_of "${ref%:*}@$have")" = "$commit" ] ||
                 { echo "images: refused: $ref exists and was not built from $commit; a tag is never moved" >&2; return 1; }
-            echo "images: $ref is already there from this commit: kept ($have)"
+            this_release "${ref%:*}" "$have" "$id" ||
+                { echo "images: refused: $ref says it is from $commit but is not this release's image (above); a tag is never moved" >&2; return 1; }
+            echo "images: $ref is already there from this commit, with this release's platforms, config and executable: kept ($have)"
             digest=$have
         else
             meta=$(mktemp)

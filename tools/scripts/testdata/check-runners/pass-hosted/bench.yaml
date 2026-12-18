@@ -1,0 +1,10 @@
+# A fixture of tools/scripts/check-runners-test.sh: workflow_call only, and only hardware.yaml (trusted) calls it, so its self-hosted
+# runner is allowed.
+name: bench
+on:
+  workflow_call:
+jobs:
+  bench:
+    runs-on: [self-hosted, bench]
+    steps:
+      - run: "true"

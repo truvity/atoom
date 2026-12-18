@@ -1,0 +1,9 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: `on :`, a form the check does not read.
+name: ci
+on :
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"

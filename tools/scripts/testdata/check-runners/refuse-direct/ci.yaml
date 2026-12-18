@@ -1,0 +1,9 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a pull request runs on a self-hosted runner.
+name: ci
+on:
+  pull_request:
+jobs:
+  build:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - run: "true"

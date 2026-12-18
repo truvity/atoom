@@ -27,3 +27,9 @@ allow = [
 confidence-threshold = 0.9
 # The list is the estate's; a licence that no current dependency uses is not a warning.
 unused-allowed-license = "allow"
+
+# Every crate comes from crates.io (the default allowed registry). A crate from another registry or from a git repository is refused, so a
+# lock file update cannot swap a crate's source unnoticed.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

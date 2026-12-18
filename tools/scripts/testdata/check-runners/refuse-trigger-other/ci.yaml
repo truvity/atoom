@@ -1,0 +1,11 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a trigger outside push, schedule, workflow_dispatch
+# and workflow_call puts the workflow in scope, whatever its name.
+name: ci
+on:
+  push:
+  discussion:
+jobs:
+  build:
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: "true"

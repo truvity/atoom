@@ -1,0 +1,8 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: the triggers in flow style.
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"

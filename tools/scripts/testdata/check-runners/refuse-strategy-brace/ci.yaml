@@ -1,0 +1,12 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a matrix made by an expression, whose values the
+# check cannot see.
+name: ci
+on:
+  merge_group:
+jobs:
+  build:
+    strategy:
+      matrix: ${{ fromJSON(vars.RUNNERS) }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: "true"

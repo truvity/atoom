@@ -1,0 +1,11 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: pull_request_target with a runner chosen by an
+# expression that the check cannot resolve.
+name: ci
+on:
+  pull_request_target:
+    types: [opened]
+jobs:
+  build:
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || 'bench' }}
+    steps:
+      - run: "true"

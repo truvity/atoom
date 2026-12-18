@@ -1,0 +1,30 @@
+# A fixture of tools/scripts/check-runners-test.sh: called by ci.yaml, so a pull request reaches it; its matrices name hosted labels only.
+name: candidate
+on:
+  workflow_call:
+jobs:
+  native:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: "true"
+  windows:
+    strategy:
+      matrix:
+        system:
+          - windows-2025
+          - windows-latest
+    runs-on: ${{ matrix.system }}
+    permissions: {}
+    steps:
+      - run: |
+          # a script is a block scalar: text, not YAML, so these words are not read
+          echo "runs-on: self-hosted, uses: x, &anchor *alias {a: b} ${HOME}"
+        env:
+          A: ${{ github.sha }}
