@@ -5,6 +5,22 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Changed
+
+- **`key/software`: no macOS tarball.** The thin main hardens every command but `version` (record 0049), and the hardening is Linux only, so the darwin tarballs could only print their version. The release table (`tools/release/drivers.tsv`) and [the packages page](docs/packages.md#what-runs-where) list it for Linux only; the library still builds and tests on macOS. `key/awskms` keeps its macOS tarball for signing and agreement keys.
+
+### Fixed
+
+- **`key/awskms`: the thin main hardens its process when it serves a root that decrypts or encrypts.** `Decrypt` and `GenerateDataKey` answer working keys in the clear, and the main passed them through a process that could dump core, be read by another process of its user, and swap. When the `--purposes` declaration holds a `ROOT` purpose with `decrypt` or `encrypt`, `serve` (the Lambda extension mode included) now calls `harden.Process` before it makes the AWS client, ends with status 1 when a step fails, names the steps and the memory path in its start line (`awskms: process hardened: ...`), and stops serving (status 70) when the watcher of a path without the lock finds swap. A declaration of signing and agreement keys only, or a root with no operation, is not hardened, and `version` never is. A host that links the library in its own process with such a purpose hardens its own `main` ([record 0055](docs/decisions/0055-a-key-driver-that-opens-working-keys-hardens-its-process.md)). See [the root layer](key/awskms/README.md#the-root-layer).
+- **`key/yubikeypiv`: the example systemd unit starts.** It hid `/proc/swaps` and `/proc/meminfo` (`ProcSubset=pid`) and set no `LimitMEMLOCK`, so the main's hardening could neither lock its memory under the default 8 MiB nor prove that the host has no swap, refused to start, and `Restart=on-failure` started it again for ever. The unit now sets `LimitMEMLOCK=infinity` (no capability needed), and a test (`tools/units`) fails for any example unit under `*/docs/examples/` that runs a hardened main without `LimitMEMLOCK=infinity` (a finite limit, `0` or `64M`, makes `mlockall` fail for a Go process). [`common/harden`](common/harden/doc.go) says which files the paths without the lock need to see. See [the examples](key/yubikeypiv/docs/examples/README.md).
+
+### Upgrade (breaking)
+
+- **`key/awskms`: a thin main that serves a root with `decrypt` or `encrypt` needs what any hardened main needs.** On a host with swap, give it `RLIMIT_MEMLOCK` unlimited (`LimitMEMLOCK=infinity`) or `CAP_IPC_LOCK`, or run it where the host has no swap or its cgroup v2 cannot swap (`memory.swap.max` 0); otherwise it exits with status 1 at the start. On macOS such a declaration no longer starts. As a Lambda extension the expected memory path is `no-swap` (`RLIMIT_MEMLOCK` is small there, so the step reads `/proc/swaps` and `/proc/meminfo` and finds no swap); this is expected, not yet verified on a live Lambda function, and an extension that cannot harden fails the function's init. A host that links the library in process and serves such a purpose calls `harden.Process` first in its `main` ([record 0055](docs/decisions/0055-a-key-driver-that-opens-working-keys-hardens-its-process.md)).
+- **`key/software`: the macOS tarballs (`atoom-key-software_<version>_darwin_<amd64|arm64>.tar.gz`) are gone.** Whoever downloaded them runs the driver on Linux (tarball, package or image), or builds the thin main from the module themselves; on macOS it serves nothing either way, since its hardening is Linux only.
+
 ## v0.21.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.21.0, changed or not.

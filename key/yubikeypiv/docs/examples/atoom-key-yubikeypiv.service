@@ -29,6 +29,10 @@ ExecStart=/usr/bin/atoom-key-yubikeypiv serve --purposes /etc/atoom/key-yubikeyp
 #ExecStart=/usr/bin/atoom-key-yubikeypiv serve --allow-factory-defaults --purposes /etc/atoom/key-yubikeypiv-purposes.json --node %H --socket /run/atoom-key-yubikeypiv/key-store.sock --admin-socket /run/atoom-key-yubikeypiv/admin.sock --admin-uid ${ATOOM_ADMIN_UID} --state-dir /var/lib/atoom-key-yubikeypiv --socket-gid ${ATOOM_KEY_CALLERS_GID}
 Restart=on-failure
 RestartSec=2s
+# The main hardens its process first (common/harden, record 0049) and does not start when a step fails. Its memory step locks every page
+# (mlockall), which needs this limit and no capability: the default (8 MiB) makes mlockall fail, and the paths without the lock read
+# /proc/swaps, /proc/meminfo and the cgroup's files, which ProcSubset=pid below hides. Without it the unit never starts and restarts for ever.
+LimitMEMLOCK=infinity
 
 # Hardening
 NoNewPrivileges=yes
