@@ -21,8 +21,14 @@ const (
 	// MaxDropped is how many tombstones a ring keeps; beyond it the oldest drop is forgotten, and a driver that presents that key again
 	// adds it as a new key.
 	MaxDropped = 256
-	// MaxRingItem is the largest ring item the block writes (the strictest store driver, DynamoDB, takes 400 KB).
+	// MaxRingItem is the largest ring item the block writes (the strictest store driver, DynamoDB, takes 400 KB). A write that would
+	// pass it forgets the oldest tombstones first, as beyond MaxDropped, and fails only when no tombstone is left to forget.
 	MaxRingItem = 256 << 10
+	// MaxRevoked is how many kids revoked ahead of time (a Revoke of a kid that the ring did not hold) a ring holds before a Revoke of
+	// another unseen kid is refused (resource_exhausted, reason ring, field kid). A Revoke of a kid that the ring holds is always taken and
+	// never counts: it adds no entry, and it makes its entry smaller. Revocations of unseen kids so cannot fill the item and stop every
+	// later write, and revocations of the ring's own keys never use up the bound.
+	MaxRevoked = 256
 	// ringAttempts is how many times a lost race on the ring item is read and planned again.
 	ringAttempts = 3
 )
@@ -40,6 +46,8 @@ const (
 var (
 	errRing      = errors.New("token: the ring cannot be read or written")
 	errNotActive = errors.New("token: this node holds no active key of the ring")
+	// errRevokedFull is a Revoke of a kid that the ring does not hold, when the ring holds MaxRevoked kids revoked ahead of time already.
+	errRevokedFull = errors.New("token: the ring holds as many kids revoked ahead of time as it keeps")
 )
 
 // published is whether a key of this state is in the key set.
@@ -139,6 +147,63 @@ func dropExpired(st *tokenv1alpha1.RingState, r *Ring, now time.Time) []change {
 		}
 	}
 	return out
+}
+
+// fit forgets the oldest tombstones, one at a time, while the item would be larger than MaxRingItem: a tombstone is what a ring may
+// forget (beyond MaxDropped it does), so a write that the tombstones would take past the limit does not fail while one is left.
+func fit(st *tokenv1alpha1.RingState) []change {
+	if proto.Size(st) <= MaxRingItem {
+		return nil
+	}
+	var drops []*tokenv1alpha1.RingKey
+	for _, k := range st.GetKeys() {
+		if k.GetState() == stateDropped {
+			drops = append(drops, k)
+		}
+	}
+	sort.SliceStable(drops, func(i, j int) bool { return drops[i].GetStateSinceUnixMs() < drops[j].GetStateSinceUnixMs() })
+	var out []change
+	for _, d := range drops {
+		if proto.Size(st) <= MaxRingItem {
+			break
+		}
+		st.Keys = slices.DeleteFunc(st.Keys, func(k *tokenv1alpha1.RingKey) bool { return k == d })
+		out = append(out, change{kid: d.GetKid(), what: ChangeForgotten, state: stateDropped})
+	}
+	return out
+}
+
+// revokedAhead is whether a ring entry is a kid revoked ahead of time: one that the ring did not hold when it was revoked. Such an entry
+// has no source and no slot. An entry of a key that the ring held has its source (a slot key's is marked KEY_SOURCE_SLOT when it is
+// compacted, and a wrapped pair's is KEY_SOURCE_WRAPPED_PAIR), or, written before the mark, its slot (a revoked slot key kept it then).
+func revokedAhead(k *tokenv1alpha1.RingKey) bool {
+	return k.GetState() == stateRevoked && k.GetSource() == tokenv1alpha1.KeySource_KEY_SOURCE_UNSPECIFIED && k.GetSlot() == ""
+}
+
+// revokedAheadCount is the number of kids revoked ahead of time in a ring: what MaxRevoked bounds.
+func revokedAheadCount(st *tokenv1alpha1.RingState) int {
+	n := 0
+	for _, k := range st.GetKeys() {
+		if revokedAhead(k) {
+			n++
+		}
+	}
+	return n
+}
+
+// compactRevoked keeps of a revoked entry what stops its key from joining again: the kid, and the key_id when it is not the kid (the
+// ring finds a key by its key_id, and else by its kid). The public key, the blob, the node and the slot go, so that a revoked entry is
+// small. A wrapped pair keeps its generation and its window, which say when it may be forgotten. A slot key is marked with its source
+// (KEY_SOURCE_SLOT; a slot key joins with none), the mark that tells it from a kid revoked ahead of time once its slot is gone: two octets,
+// fewer than the slot name it replaces, so the entry still shrinks.
+func compactRevoked(k *tokenv1alpha1.RingKey) {
+	k.SpkiDer, k.WrappedBlob, k.Node, k.Slot, k.ConfirmedUnixMs = nil, nil, "", "", 0
+	if k.GetKeyId() == k.GetKid() {
+		k.KeyId = ""
+	}
+	if k.GetSource() == tokenv1alpha1.KeySource_KEY_SOURCE_UNSPECIFIED {
+		k.Source = tokenv1alpha1.KeySource_KEY_SOURCE_SLOT
+	}
 }
 
 // plan applies the rules of record 0024 to st, in place, for node, with the keys its slots hold now, and says what changed. Nothing is
@@ -326,6 +391,7 @@ func (b *Block) mutate(ctx context.Context, op Op, name string, fn func(*tokenv1
 		if len(changes) == 0 {
 			return st, nil, nil
 		}
+		changes = append(changes, fit(st)...)
 		switch err := b.writeRing(ctx, name, st, version); {
 		case err == nil:
 			for _, c := range changes {
@@ -399,6 +465,8 @@ func (b *Block) ringFailure(ctx context.Context, op Op, p string, err error) err
 		return b.refuse(ctx, op, p, connect.CodeInternal, ReasonContext, "context")
 	case errors.Is(err, errRingMismatch):
 		return b.refuse(ctx, op, p, connect.CodeInternal, ReasonKey, "")
+	case errors.Is(err, errRevokedFull):
+		return b.refuse(ctx, op, p, connect.CodeResourceExhausted, ReasonRing, "kid")
 	}
 	return b.sealFailure(ctx, op, p, err)
 }
@@ -522,16 +590,21 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 		return nil, err
 	}
 	now := b.now()
-	// pair is the generation of the kid when the ring holds it as a wrapped pair: the seal block is told to refuse it (below).
+	// pair is the generation of the kid when the ring holds it as a wrapped pair: the seal block is told to refuse it (below). full says
+	// the kid is not in the ring and the ring holds MaxRevoked kids revoked ahead of time already.
 	var generation uint64
-	var pair bool
+	var pair, full bool
 	_, changes, err := b.mutate(ctx, OpRevoke, p.Name, func(st *tokenv1alpha1.RingState) []change {
-		generation, pair = 0, false
+		generation, pair, full = 0, false, false
 		i := slices.IndexFunc(st.GetKeys(), func(k *tokenv1alpha1.RingKey) bool { return k.GetKid() == m.GetKid() })
 		if i >= 0 && isWrapped(st.Keys[i]) {
 			generation, pair = st.Keys[i].GetGeneration(), true
 		}
 		if i < 0 {
+			if revokedAheadCount(st) >= MaxRevoked {
+				full = true
+				return nil
+			}
 			k := &tokenv1alpha1.RingKey{Kid: m.GetKid(), Algorithm: p.Algorithm, State: stateRevoked, AddedUnixMs: ms(now), StateSinceUnixMs: ms(now)}
 			st.Keys = append(st.Keys, k)
 			return []change{{kid: k.GetKid(), what: ChangeRevoked, state: stateRevoked}}
@@ -541,26 +614,35 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 			return nil
 		}
 		enter(k, stateRevoked, now)
-		k.SpkiDer = nil
+		compactRevoked(k)
 		return []change{{kid: k.GetKid(), what: ChangeRevoked, state: stateRevoked}}
 	})
-	if err != nil {
-		return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
-	}
 	// A revoked pair is never named to the seal block again by this block: every Sign reads the ring first. A copy of its blob is
 	// another matter: a server tells the seal block to refuse the pair (RevokeWrapped), which drops it from memory and refuses it until
 	// the end of its generation's window. It does so also when the kid was revoked already, so that a Revoke that failed here is made
-	// again by repeating it. A failure of the seal block fails the Revoke: the ring has the revocation, and the call is not a success
-	// until the seal block has it. A minter holds no seal block and only moves the ring; a server's reads of the ring tell the seal
-	// block of it (refuseRetired).
+	// again by repeating it, and also when the ring was read and its write failed: the seal block's refusal does not wait for the store,
+	// and the Revoke then fails with the ring's error, to be made again. That includes a read that held the pair and lost the race,
+	// followed by a read that failed: the pair and the generation of the last read that succeeded are used. Only when no read of this Revoke
+	// succeeded is the generation unknown and no call made. A failure of the seal block fails the Revoke: the call is not a
+	// success until the seal block has it. A minter holds no seal block and only moves the ring; a server's reads of the ring tell the
+	// seal block of it (refuseRetired).
 	if pair && p.wrapped() != nil && b.opts.Role == RoleServer {
-		if err := b.revokePair(ctx, OpRevoke, p, generation, m.GetKid()); err != nil {
-			return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
+		if serr := b.revokePair(ctx, OpRevoke, p, generation, m.GetKid()); serr != nil {
+			if err == nil {
+				err = serr
+			}
+		} else {
+			b.refusedMu.Lock()
+			b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = struct{}{}
+			delete(b.sealBackoff, refusedPair{purpose: p.Name, kid: m.GetKid()})
+			b.refusedMu.Unlock()
 		}
-		b.refusedMu.Lock()
-		b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = struct{}{}
-		delete(b.sealBackoff, refusedPair{purpose: p.Name, kid: m.GetKid()})
-		b.refusedMu.Unlock()
+	}
+	switch {
+	case err != nil:
+		return nil, b.ringFailure(ctx, OpRevoke, p.Name, err)
+	case full:
+		return nil, b.ringFailure(ctx, OpRevoke, p.Name, errRevokedFull)
 	}
 	return connect.NewResponse(&tokenv1alpha1.RevokeResponse{Changed: len(changes) > 0}), nil
 }

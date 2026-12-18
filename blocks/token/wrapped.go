@@ -34,6 +34,10 @@ import (
 // ReasonWindow is the reason of a pair retired because its not_before is not the start of its generation.
 const ReasonWindow = "window"
 
+// ReasonFallback is the reason of a token.sign by the earlier wrapped pair after the seal block refused the generation of the newer one
+// (its clock is behind): the fact names both generations, so that a seal host that is routinely behind is seen.
+const ReasonFallback = "fallback"
+
 // maxBlob is the largest wrapped private key the block accepts from the root layer (a P-384 key in a KMS blob is about 300 octets).
 const maxBlob = 8 << 10
 
@@ -90,10 +94,10 @@ func (b *Block) checkRoots(ctx context.Context) error {
 
 // checkSealPurposes holds a server's seal block to the wrapped-pair purposes of the declaration (record 0050), from the Capabilities the
 // block read at the start: each is a purpose of the seal block that signs with a wrapped pair (sign_wrapped), of class working, of the
-// purpose's algorithm and of the ring's interval, with an overlap of at most SealOverlap: the ring signs only inside the generation, so
-// a pair is always inside the window that the seal block holds the generation to, and a longer overlap would only let a copied or revoked
-// blob sign for longer. A misfit is failed_precondition, reason seal_purpose, with a
-// message that names the purpose and the figure; it never names a value of a request.
+// purpose's algorithm and of the ring's interval, with an overlap of at most SealOverlap: the ring signs inside the generation, and past
+// its end only within SealOverlap when the seal block refuses the next one, so a pair is always inside the window that the seal block
+// holds the generation to, and a longer overlap would only let a copied or revoked blob sign for longer. A misfit is failed_precondition,
+// reason seal_purpose, with a message that names the purpose and the figure; it never names a value of a request.
 func checkSealPurposes(purposes []Purpose, served map[string]*sealv1alpha1.PurposeInfo) error {
 	for _, p := range purposes {
 		w := p.wrapped()
@@ -114,7 +118,7 @@ func checkSealPurposes(purposes []Purpose, served map[string]*sealv1alpha1.Purpo
 		case int64(s.GetIntervalSeconds()) != seconds(w.interval()):
 			why = fmt.Sprintf("the seal block's interval is %ds, and the ring's is %ds: the generations would not be the same", s.GetIntervalSeconds(), seconds(w.interval()))
 		case int64(s.GetOverlapSeconds()) > seconds(SealOverlap):
-			why = fmt.Sprintf("the seal block's overlap is %ds, longer than the %ds allowed for clock skew: the ring never signs after its generation ends, and a longer overlap only lengthens the time that a copied or revoked blob can sign", s.GetOverlapSeconds(), seconds(SealOverlap))
+			why = fmt.Sprintf("the seal block's overlap is %ds, longer than the %ds allowed for clock skew: the ring signs past its generation's end only within that allowance, and a longer overlap only lengthens the time that a copied or revoked blob can sign", s.GetOverlapSeconds(), seconds(SealOverlap))
 		}
 		if why != "" {
 			ce := connect.NewError(connect.CodeFailedPrecondition, fmt.Errorf("token: the purpose %q of a wrapped-pair ring: %s", p.Name, why))
@@ -226,8 +230,11 @@ func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change
 	add := func(k *tokenv1alpha1.RingKey, what, reason string) {
 		out = append(out, change{kid: k.GetKid(), what: what, state: k.GetState(), reason: reason})
 	}
+	// A pair can sign here when it is active and its generation holds on this node's clock: started, and not ended. Another node whose
+	// clock is ahead may have activated a pair whose generation has not started here; it is not this node's to sign with yet, and does not
+	// count as the newest.
 	eligible := func(k *tokenv1alpha1.RingKey) bool {
-		return isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && now.Before(end(p, k))
+		return isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && !now.Before(begin(p, k)) && now.Before(end(p, k))
 	}
 
 	// 0. A pair whose not_before is not the start of its generation was changed in the item: it never signs, and it retires.
@@ -271,21 +278,35 @@ func planWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) []change
 			if !isWrapped(k) || k.GetGeneration() >= newest.GetGeneration() {
 				continue
 			}
-			if k.GetState() == statePre || (k.GetState() == stateActive && !now.Before(since.Add(r.Overlap))) {
+			// An active pair of an older generation retires after the overlap, and not before its seal window (its generation's end and
+			// SealOverlap) has ended on this clock: a node whose clock is behind by up to SealOverlap still holds that generation, and signs
+			// with it until the next one starts on its own clock.
+			if k.GetState() == statePre || (k.GetState() == stateActive && !now.Before(since.Add(r.Overlap)) && !now.Before(end(p, k).Add(SealOverlap))) {
 				enter(k, stateRetiring, now)
 				add(k, ChangeRetired, "")
 			}
 		}
 	}
+	// 4. A revoked pair is forgotten once its seal window (its generation's end and SealOverlap) has ended on this clock: the seal block
+	// refuses its generation, it is in no key set and no verification, and no minter makes the same pair again, so it stops no rejoin.
+	st.Keys = slices.DeleteFunc(st.Keys, func(k *tokenv1alpha1.RingKey) bool {
+		if !isWrapped(k) || k.GetState() != stateRevoked || now.Before(end(p, k).Add(SealOverlap)) {
+			return false
+		}
+		add(k, ChangeForgotten, "")
+		return true
+	})
 	return append(out, dropExpired(st, r, now)...)
 }
 
-// signingWrapped is the pair a server signs with: the active pair of the newest generation whose generation still lasts. None is
-// errNotActive.
+// signingWrapped is the pair a server signs with: the active pair of the newest generation that holds on this node's clock (started, and
+// not ended). A pair that another node, whose clock is ahead, activated before its generation started here is not picked: the seal block
+// of this node would refuse its generation. None is errNotActive.
 func signingWrapped(st *tokenv1alpha1.RingState, p Purpose, now time.Time) (*tokenv1alpha1.RingKey, error) {
 	var best *tokenv1alpha1.RingKey
 	for _, k := range st.GetKeys() {
-		if isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && now.Before(end(p, k)) && len(k.GetWrappedBlob()) > 0 &&
+		if isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && !now.Before(begin(p, k)) && now.Before(end(p, k)) &&
+			len(k.GetWrappedBlob()) > 0 &&
 			(best == nil || k.GetGeneration() >= best.GetGeneration()) {
 			best = k
 		}
@@ -366,7 +387,9 @@ func (b *Block) reconcileWrapped(ctx context.Context, op Op, p Purpose) (*tokenv
 // active pair of the newest generation whose generation still lasts and hands its blob to the seal block's SignWrapped, with the five
 // fields of the pair's context, the kid of the ring's public key and the algorithm. The seal block asks its host's rules, opens the pair
 // under its own root and signs in its own memory; this block opens nothing and calls no Decrypt. It verifies the signature under the
-// ring's public key before it answers. The ring is read at every call, so a revoked pair is never named after the revocation.
+// ring's public key before it answers. The ring is read at every call, so a revoked pair is never named after the revocation. When the
+// seal block refuses the generation of the pair picked (its clock is behind), within token.SealOverlap of that generation's start, the
+// server signs with the earlier pair once (earlierWrapped).
 func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
 	if b.opts.Role != RoleServer {
 		return nil, b.refuse(ctx, OpSign, p.Name, connect.CodeFailedPrecondition, ReasonRole, "")
@@ -375,17 +398,43 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, 
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
 	}
-	k, err := signingWrapped(st, p, b.now())
+	now := b.now()
+	k, err := signingWrapped(st, p, now)
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
 	}
+	res, err := b.signWithPair(ctx, p, k, typ, claims, authorization)
+	ev := Event{Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: k.GetKid(), Generation: k.GetGeneration()}
+	// A seal block on another host whose clock is behind refuses the generation of the pair this node picked at its own start of it.
+	// Within token.SealOverlap of that start the node signs with the earlier pair instead, while it is still active and inside its own
+	// seal window: the window that the seal block holds it to, so the fallback signs nothing that the seal block would not. The fact says
+	// so (ReasonFallback, with both generations).
+	if err != nil && generationRefused(err) {
+		if older := earlierWrapped(st, p, k, now); older != nil {
+			res, err = b.signWithPair(ctx, p, older, typ, claims, authorization)
+			ev = Event{
+				Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: older.GetKid(), Reason: ReasonFallback,
+				Generation: older.GetGeneration(), RefusedGeneration: k.GetGeneration(),
+			}
+		}
+	}
+	if err != nil {
+		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
+	}
+	b.observeEvent(ctx, ev)
+	return res, nil
+}
+
+// signWithPair signs with one wrapped pair of the ring through the seal block's SignWrapped, and verifies the signature under the ring's
+// public key. Its errors are the ring's (ringFailure reads them). The caller makes the fact.
+func (b *Block) signWithPair(ctx context.Context, p Purpose, k *tokenv1alpha1.RingKey, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
 	pub, err := parsePublic(p.Algorithm, k.GetSpkiDer())
 	if err != nil || k.GetKid() != pub.thumbprint() {
-		return nil, b.ringFailure(ctx, OpSign, p.Name, errInconsistent)
+		return nil, errInconsistent
 	}
 	c := b.rootContext(p, k.GetGeneration())
 	if purpose.ValidateContext(c) != "" {
-		return nil, b.ringFailure(ctx, OpSign, p.Name, errContext)
+		return nil, errContext
 	}
 	input := b64.EncodeToString(marshal(header{Alg: p.Algorithm, Kid: k.GetKid(), Typ: typ})) + "." + b64.EncodeToString(claims)
 	res, err := b.opts.Seal.SignWrapped(ctx, connect.NewRequest(&sealv1alpha1.SignWrappedRequest{
@@ -393,14 +442,39 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, 
 		Blob: k.GetWrappedBlob(), Kid: k.GetKid(), Algorithm: p.Algorithm, Content: []byte(input), Authorization: authorization,
 	}))
 	if err != nil {
-		return nil, b.ringFailure(ctx, OpSign, p.Name, wrappedSealError(err))
+		return nil, wrappedSealError(err)
 	}
 	sig := res.Msg.GetSignatureRaw()
 	if res.Msg.GetKid() != k.GetKid() || res.Msg.GetAlgorithm() != p.Algorithm || !pub.verify([]byte(input), sig) {
-		return nil, b.ringFailure(ctx, OpSign, p.Name, errInconsistent)
+		return nil, errInconsistent
 	}
-	b.observeEvent(ctx, Event{Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: k.GetKid()})
 	return &tokenv1alpha1.SignResponse{Token: input + "." + b64.EncodeToString(sig), Kid: k.GetKid(), Algorithm: p.Algorithm}, nil
+}
+
+// generationRefused is a refusal of the seal block's SignWrapped for a generation outside its window (failed_precondition, reason
+// generation).
+func generationRefused(err error) bool {
+	reason, _ := refusal.Reason(err)
+	return connect.CodeOf(err) == connect.CodeFailedPrecondition && reason == seal.ReasonGeneration
+}
+
+// earlierWrapped is the pair a server falls back to when the seal block refused the generation of the pair it picked (newer): only within
+// token.SealOverlap of newer's start, the active pair of the newest earlier generation whose seal window (its generation's start to its end
+// and token.SealOverlap) holds now, with its blob. Step 3 of planWrapped keeps such a pair active until its seal window has ended. None is
+// nil.
+func earlierWrapped(st *tokenv1alpha1.RingState, p Purpose, newer *tokenv1alpha1.RingKey, now time.Time) *tokenv1alpha1.RingKey {
+	if !now.Before(begin(p, newer).Add(SealOverlap)) {
+		return nil
+	}
+	var best *tokenv1alpha1.RingKey
+	for _, k := range st.GetKeys() {
+		if isWrapped(k) && k.GetState() == stateActive && windowHeld(p, k) && k.GetGeneration() < newer.GetGeneration() &&
+			!now.Before(begin(p, k)) && now.Before(end(p, k).Add(SealOverlap)) && len(k.GetWrappedBlob()) > 0 &&
+			(best == nil || k.GetGeneration() > best.GetGeneration()) {
+			best = k
+		}
+	}
+	return best
 }
 
 // wrappedSealError reads a refusal of the seal block's SignWrapped for what it says of the ring. A pair that the seal block cannot open

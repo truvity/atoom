@@ -107,8 +107,9 @@ const (
 	DefaultInterval = 24 * time.Hour
 	// SealOverlap is the overlap that SealPurposes declares to the seal block for a wrapped purpose, and the longest that a server's
 	// token.New accepts in the seal block's declaration: a small allowance for the difference between the clock of the ring and the
-	// seal block's, so that a signature made at the last moment of a generation is not refused. The ring never signs after its
-	// generation ends, so a longer overlap would only lengthen the time that a copied or revoked blob can sign in the seal block.
+	// seal block's, so that a signature made at the last moment of a generation is not refused. The ring signs after its generation
+	// ends only within SealOverlap of the end, and only when a seal block whose clock is behind refuses the next generation, so a longer
+	// overlap would only lengthen the time that a copied or revoked blob can sign in the seal block.
 	SealOverlap = 5 * time.Second
 )
 
@@ -194,7 +195,9 @@ type Purpose struct {
 // timings rest on are the host's: the block holds Lead to CacheMaxAge and Retain to TokenLifetime, and has no defaults.
 type Ring struct {
 	// Slots are the seal block's signing purposes that hold the purpose's keys on this node, in order; none is the purpose's own name.
-	// The host rotates with a key published before it signs by putting a new key in a spare slot and making it Current.
+	// The host rotates with a key published before it signs by putting a new key in a spare slot and making it Current. The revoked keys
+	// of a ring of slots are never forgotten (record 0056): about 500 revocations fill the item (MaxRingItem) when the kids are MaxKid
+	// long, about 2,000 when they are about 100 octets, and the host then gives the purpose another RingPrefix.
 	Slots []string
 	// Current is the slot whose key is to sign; the first slot when empty. Only its key joins the ring.
 	Current string
@@ -228,8 +231,9 @@ type Ring struct {
 	//
 	// A server opens no pair: it hands the active generation's blob to the seal block's SignWrapped, which opens it under its own root,
 	// keeps the opened pair in its own memory for no longer than that generation's window, and signs there. Overlap must not be longer
-	// than the Wrapped.Interval. The ring signs only inside the generation, so the seal block's declaration of the purpose has an overlap
-	// of at most SealOverlap, a clock-skew allowance, and not the ring's (token.New checks it for a server). The rules of record 0049
+	// than the Wrapped.Interval. The ring signs inside the generation, and past its end only within SealOverlap (a seal block whose clock
+	// is behind), so the seal block's declaration of the purpose has an overlap of at most SealOverlap, a clock-skew allowance, and not
+	// the ring's (token.New checks it for a server). The rules of record 0049
 	// for a process that holds opened keys apply to the seal host.
 	Wrapped *Wrapped
 }
@@ -316,9 +320,15 @@ type Event struct {
 	Op      Op
 	Purpose string
 	Kid     string // EventSign: the kid of the token; EventRing, EventSealRevoke: the key that changed or was refused
-	Reason  string // EventRefuse: the refusal's reason; EventRing: ReasonShortcut when the key skipped its lead; EventSealRevoke: the seal block's reason when it did not take the call, or "unavailable"
+	Reason  string // EventRefuse: the refusal's reason; EventRing: ReasonShortcut when the key skipped its lead; EventSealRevoke: the seal block's reason when it did not take the call, or "unavailable"; EventSign: ReasonFallback when a wrapped pair of an earlier generation signed
 	Change  string // EventRing: what happened to the key (ChangeJoined and the rest)
 	State   string // EventRing: the state the key is in after it
+
+	// Generation is, for an EventSign by a wrapped pair, the generation of the pair that signed.
+	Generation uint64
+	// RefusedGeneration is, for an EventSign with ReasonFallback, the newer generation that the seal block refused (its clock was behind)
+	// before the earlier pair (Generation) signed.
+	RefusedGeneration uint64
 }
 
 // The actions of an Event.

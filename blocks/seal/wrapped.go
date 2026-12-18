@@ -505,7 +505,8 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 // and the kid; the call carries no blob. The order is fixed:
 //
 //  1. the form of the call: a wrapped purpose, a scope by the key port's context rule, a kid, and a generation whose window the block can
-//     compute (the same rules as SignWrapped; a generation that has not started is accepted, so that a pair made ahead can be revoked);
+//     compute (the same rules as SignWrapped; a generation that has not started is accepted, so that a pair made ahead can be revoked,
+//     but not one that starts more than the interval and the overlap after now: a ring makes nothing further ahead);
 //  2. the host's rules, with the operation revoke_wrapped, the purpose, the scope, the generation and the kid: a refusal is the end, and
 //     nothing is dropped or stored;
 //  3. the pair is put in the set of the revoked until the end of its generation's window (its start, the interval and the overlap: the
@@ -527,8 +528,12 @@ func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1al
 	case !validKid(m.GetKid()):
 		return nil, b.refuse(ctx, OpRevokeWrapped, p.Name, connect.CodeFailedPrecondition, ReasonKey, "kid")
 	}
-	_, end, ok := window(p, m.GetGeneration())
-	if !ok {
+	// A generation beyond the next one is refused: a ring makes its pairs at most one generation ahead, and an entry of a far-future
+	// generation would stay in the set until that window ended, so that the set grew with every such call. The purpose's overlap is the
+	// allowance for a caller whose clock is ahead of this block's; with an Overlap of 0 there is none, and such a call is refused until
+	// this block's clock catches up (SignWrapped refuses that generation meanwhile too: it has not started here).
+	start, end, ok := window(p, m.GetGeneration())
+	if !ok || start.After(b.opts.Now().Add(p.Interval+p.Overlap)) {
 		return nil, b.refuse(ctx, OpRevokeWrapped, p.Name, connect.CodeFailedPrecondition, ReasonGeneration, "generation")
 	}
 	if _, err := b.decide(ctx, Request{

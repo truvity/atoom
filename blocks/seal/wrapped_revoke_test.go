@@ -165,6 +165,42 @@ func TestRevokeWrappedRefusals(t *testing.T) {
 	}
 }
 
+// A generation further ahead than the next one (and the purpose's overlap, a clock-skew allowance) is refused as a generation and stores
+// nothing: a ring makes its pairs at most one generation ahead, and a far-future generation's window would keep its entry in the set for
+// as long as that window lasts, so that the set grew with every such call.
+func TestRevokeWrappedRefusesAGenerationBeyondTheNext(t *testing.T) {
+	rules := &countingRules{}
+	e := startW(t, setup{purposes: wrappedOnly(func(p *seal.Purpose) { p.Overlap = 0 }), rules: rules})
+	p := e.mint(t, wsES256, "tenant-1", wGen)
+	with := func(gen uint64) error {
+		r := p.revokeRequest()
+		r.Generation = gen
+		return e.revokeWrapped(r)
+	}
+	for name, gen := range map[string]uint64{
+		"two generations ahead":     wGen + 2,
+		"a generation near the end": uint64(math.MaxInt64 / seal.DefaultInterval.Milliseconds()), //nolint:gosec // a positive quotient
+		"a generation of 1e11":      100_000_000_000,
+	} {
+		wantRefusal(t, name, with(gen), connect.CodeFailedPrecondition, seal.ReasonGeneration, "generation")
+	}
+	if n := rules.n.Load(); n != 0 {
+		t.Fatalf("the rules were asked %d times for a generation beyond the next", n)
+	}
+	if n := e.block.RevokedCount(); n != 0 {
+		t.Fatalf("%d pairs in the set after refusals, want 0", n)
+	}
+	// The current generation and the next one (made ahead) are taken.
+	for _, gen := range []uint64{wGen, wGen + 1} {
+		if err := with(gen); err != nil {
+			t.Fatalf("generation %d: %v", gen-wGen, err)
+		}
+	}
+	if n := e.block.RevokedCount(); n != 2 {
+		t.Fatalf("%d pairs in the set, want 2", n)
+	}
+}
+
 // A refusal ends where its generation's window ends, which is where SignWrapped's own refusal begins, so the set holds only the windows
 // that are open: an entry whose window has ended goes at the next revocation, with no job. A revocation of a generation whose window has
 // ended is accepted and keeps nothing, and one of a generation that has not started is kept.
