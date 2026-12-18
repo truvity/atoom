@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -74,7 +76,8 @@ func (o *Object) Num(k string) (string, bool) {
 }
 
 // ParseObject reads bytes as one JSON object, and nothing after it. Bytes that are not UTF-8 are refused, as the Rust reader does;
-// encoding/json would replace them.
+// encoding/json would replace them. A number too large for a 64-bit float (1e400) is refused, as the Rust reader does; encoding/json
+// with UseNumber would keep its text.
 func ParseObject(b []byte) (*Object, bool) {
 	if !utf8.Valid(b) || loneSurrogate(b) {
 		return nil, false
@@ -139,6 +142,14 @@ func loneSurrogate(b []byte) bool {
 	return false
 }
 
+// finite reports whether a number is one a 64-bit float holds: one whose magnitude rounds to infinity (1e400, an integer of 400
+// digits) is refused, as the Rust reader refuses it, and one that rounds to zero (1e-400) is read, as there. The text is kept as
+// it is; only its range is checked.
+func finite(n json.Number) bool {
+	f, err := strconv.ParseFloat(string(n), 64)
+	return err == nil || !math.IsInf(f, 0)
+}
+
 func readAt(d *json.Decoder, depth int) (any, error) {
 	if depth > MaxDepth {
 		return nil, errors.New("too deep")
@@ -146,6 +157,9 @@ func readAt(d *json.Decoder, depth int) (any, error) {
 	t, err := d.Token()
 	if err != nil {
 		return nil, err
+	}
+	if n, isNum := t.(json.Number); isNum && !finite(n) {
+		return nil, errors.New("a number too large to hold")
 	}
 	delim, isDelim := t.(json.Delim)
 	if !isDelim {

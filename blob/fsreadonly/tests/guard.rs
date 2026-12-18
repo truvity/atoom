@@ -74,15 +74,29 @@ fn call(socket: &Path, procedure: &str) -> (u16, String) {
     let mut s = UnixStream::connect(socket).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let body = b"{}";
-    write!(
-        s,
+    let head = format!(
         "POST {procedure} HTTP/1.1\r\nHost: unix\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
-    )
-    .unwrap();
-    s.write_all(body).unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
+    );
+    // The guard refuses before it reads the body, answers and closes, so a write can meet a closed socket. The answer it
+    // wrote before closing is still in this end's buffer, and is read all the same.
+    let closed = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+        )
+    };
+    for part in [head.as_bytes(), &body[..]] {
+        if let Err(e) = s.write_all(part) {
+            assert!(closed(&e), "{e}");
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    if let Err(e) = s.read_to_end(&mut out) {
+        assert!(closed(&e), "{e}");
+    }
+    let out = String::from_utf8(out).unwrap();
     let status = out
         .split_whitespace()
         .nth(1)

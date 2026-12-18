@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Write as _;
 use std::str::FromStr as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Entities, Entity, EntityId, EntityTypeName,
@@ -14,8 +15,13 @@ use cedar_policy::{
 
 use crate::bundle::{Bundle, Class, Fault, fault};
 
+/// The number of the next set compiled in this process: what ties [`CheckedEntities`] to the set that checked them.
+static NEXT_SET: AtomicU64 = AtomicU64::new(1);
+
 /// A compiled policy set. It never changes; a reload builds a new one.
 pub struct Set {
+    /// This set's number in the process, never 0 and never reused.
+    number: u64,
     digest: String,
     schema: Schema,
     policies: PolicySet,
@@ -54,6 +60,33 @@ impl fmt::Display for Misfit {
 }
 
 impl std::error::Error for Misfit {}
+
+/// The entities of one request as a set checked them against its schema, with the action entities of the schema added: what
+/// [`Set::entities`] and [`Set::entities_from_json`] return and the only entities [`Set::decide`] takes. Entities a host built
+/// another way (`Entities::from_json_value(v, None)`, `Entities::empty()`) cannot reach a decision, so a mistyped attribute is a
+/// [`Misfit`], never a forbid that errors and so does not apply. They are for the set that checked them: [`Set::decide`] of
+/// another set (a reload) takes them as a misfit of its own rule, `the entities of another set`.
+///
+/// ```compile_fail
+/// # fn f(set: &atoom_policy::Set, p: atoom_policy::cedar_policy::EntityUid) {
+/// use atoom_policy::cedar_policy::{Context, Entities};
+/// // Entities that skipped the check do not type-check as the entities of a decision.
+/// let _ = set.decide(p.clone(), p.clone(), p, Context::empty(), &Entities::empty());
+/// # }
+/// ```
+#[derive(Clone, Debug)]
+pub struct CheckedEntities {
+    set: u64,
+    entities: Entities,
+}
+
+impl CheckedEntities {
+    /// The entities, to read; a decision takes the checked form only.
+    #[must_use]
+    pub fn as_entities(&self) -> &Entities {
+        &self.entities
+    }
+}
 
 fn misfit<T>(rule: &'static str) -> Result<T, Misfit> {
     Err(Misfit { rule })
@@ -168,6 +201,7 @@ impl Set {
         let mut ids: Vec<String> = set.policies().map(|p| p.id().to_string()).collect();
         ids.sort();
         Ok(Self {
+            number: NEXT_SET.fetch_add(1, Ordering::Relaxed),
             digest: String::new(),
             schema,
             policies: set,
@@ -195,13 +229,20 @@ impl Set {
         &self.schema
     }
 
+    fn checked(&self, entities: Entities) -> CheckedEntities {
+        CheckedEntities {
+            set: self.number,
+            entities,
+        }
+    }
+
     /// The entities of one request, from the JSON entity format of Cedar, checked against the schema, with the action entities of the
     /// schema added. The caller gives no action entity.
     ///
     /// # Errors
     ///
     /// [`Misfit`] when an entity does not fit the schema or is an action.
-    pub fn entities_from_json(&self, json: serde_json::Value) -> Result<Entities, Misfit> {
+    pub fn entities_from_json(&self, json: serde_json::Value) -> Result<CheckedEntities, Misfit> {
         let gives_action = json.as_array().is_some_and(|a| {
             a.iter().any(|e| {
                 e.pointer("/uid/type")
@@ -213,7 +254,9 @@ impl Set {
         if gives_action {
             return misfit("the caller gives an action entity");
         }
-        Entities::from_json_value(json, Some(&self.schema)).or_else(|_| misfit("the entities"))
+        Entities::from_json_value(json, Some(&self.schema))
+            .map(|e| self.checked(e))
+            .or_else(|_| misfit("the entities"))
     }
 
     /// The entities of one request, checked against the schema, with the action entities of the schema added.
@@ -221,7 +264,10 @@ impl Set {
     /// # Errors
     ///
     /// [`Misfit`] when an entity does not fit the schema or is an action.
-    pub fn entities(&self, entities: impl IntoIterator<Item = Entity>) -> Result<Entities, Misfit> {
+    pub fn entities(
+        &self,
+        entities: impl IntoIterator<Item = Entity>,
+    ) -> Result<CheckedEntities, Misfit> {
         let given: Vec<Entity> = entities.into_iter().collect();
         if given
             .iter()
@@ -236,6 +282,7 @@ impl Set {
             .or_else(|_| misfit("the entities"))?;
         given
             .add_entities(actions, None)
+            .map(|e| self.checked(e))
             .or_else(|_| misfit("the entities"))
     }
 
@@ -253,26 +300,29 @@ impl Set {
             .or_else(|_| misfit("the context"))
     }
 
-    /// Evaluates one request. The request is checked against the schema first; the entities are those of [`Set::entities`] or
-    /// [`Set::entities_from_json`]. It does no I/O.
+    /// Evaluates one request. The request is checked against the schema first; the entities are this set's [`CheckedEntities`],
+    /// from [`Set::entities`] or [`Set::entities_from_json`], so they were checked against the schema too. It does no I/O.
     ///
     /// # Errors
     ///
-    /// [`Misfit`] when the request does not fit the schema: a denial.
+    /// [`Misfit`] when the request does not fit the schema, or the entities were checked by another set: a denial.
     pub fn decide(
         &self,
         principal: EntityUid,
         action: EntityUid,
         resource: EntityUid,
         context: Context,
-        entities: &Entities,
+        entities: &CheckedEntities,
     ) -> Result<Decision, Misfit> {
         let Ok(req) = Request::new(principal, action, resource, context, Some(&self.schema)) else {
             return misfit("the request");
         };
+        if entities.set != self.number {
+            return misfit("the entities of another set");
+        }
         let resp = self
             .authorizer
-            .is_authorized(&req, &self.policies, entities);
+            .is_authorized(&req, &self.policies, &entities.entities);
         let mut reasons: Vec<String> = resp
             .diagnostics()
             .reason()

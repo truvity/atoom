@@ -31,7 +31,7 @@ The bundle is not signed ([record 0052](../../docs/decisions/0052-configuration-
 ## Deciding
 
 - The caller gives the principal, the action, the resource, the context and the entities the request touches. The action entities come from the schema: the caller does not give them.
-- Go: `Set.Decide(Request{...})` with cedar-go's types (`types.EntityUID`, `types.Record`, `types.EntityMap`). Rust: build the entities with `Set::entities` or `Set::entities_from_json` and the context with `Set::context_from_json`, then `Set::decide`; entities built another way lack the actions of the schema.
+- Go: `Set.Decide(Request{...})` with cedar-go's types (`types.EntityUID`, `types.Record`, `types.EntityMap`). Rust: build the entities with `Set::entities` or `Set::entities_from_json` and the context with `Set::context_from_json`, then `Set::decide`. The entity builders return `CheckedEntities`, the only entities `Set::decide` takes, so entities are checked against the schema in both languages: entities built another way (`Entities::from_json_value(v, None)`, `Entities::empty()`) do not compile as the entities of a decision, and `CheckedEntities` of another set (taken before a reload) are a misfit of their own rule, `the entities of another set`, apart from the schema's `the entities`.
 - A request, a context or an entity that does not fit the schema is a **misfit** (`*Misfit` in Go, `Err(Misfit)` in Rust): deny.
 - A decision carries `Allow`, the policies that determined it (`Reasons`), the policies that errored (`Errors`, which count as neither permit nor forbid), and the `Digest` of its set. Put the digest in the audit record of the decision.
 - A decision does no I/O: take the set once (`Current()`, `current()`) and decide as often as needed.

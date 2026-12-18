@@ -98,6 +98,37 @@ async fn own(d: &Directory, root: &std::path::Path) -> Result<()> {
         "a half write shows"
     );
     ensure!(d.sweep()? == 1, "the sweep did not find the stray file");
+    records_do_not_collide(d, root).await?;
     println!("ok: the directory's own cases");
+    Ok(())
+}
+
+/// The record of `a` is `meta/a.json`, a file, and the records of `a.json/...` need `meta/a.json` to be a directory. Such
+/// a pair is refused before the document is in place, in either order: a document is never public without a record,
+/// which would leave it out of reach of `delete` and `list`.
+async fn records_do_not_collide(d: &Directory, root: &std::path::Path) -> Result<()> {
+    use atoom_destination_conformance::Error;
+    for (first, second) in [("pair/a", "pair/a.json/b"), ("pair/c.json/d", "pair/c")] {
+        d.put(doc(first, b"{}")).await?;
+        let got = d.put(doc(second, b"{}")).await;
+        ensure!(
+            matches!(got, Err(Error::Invalid("address"))),
+            "{second} after {first}: {got:?}, not invalid: address"
+        );
+        ensure!(
+            !root.join(second).exists(),
+            "{second} is public with no record"
+        );
+        let listed: Vec<_> = d
+            .list("pair/", None, 0)
+            .await?
+            .documents
+            .into_iter()
+            .map(|l| l.address)
+            .collect();
+        ensure!(listed == [first], "listed after the refusal: {listed:?}");
+        ensure!(d.delete(first).await?, "{first} was not removed");
+    }
+    ensure!(!root.join("pair").exists(), "left behind under pair/");
     Ok(())
 }

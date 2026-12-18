@@ -1,5 +1,5 @@
 {
- "description": "Test vectors of the strict JSON reader (records 0019, 0032 and 0052): each case gives the text exactly (or its bytes, in text_base64, where they are not UTF-8) and whether it is read as one JSON object (read) or refused. The Go module and the Rust crate run the same file; the nesting bound of 64 is tested in the code of each, which builds the deep texts.",
+ "description": "Test vectors of the strict JSON reader (records 0019, 0032 and 0052): each case gives the text exactly (or its bytes, in text_base64, where they are not UTF-8) and whether it is read as one JSON object (read) or refused. The Go module and the Rust crate run the same file. A number too large for a 64-bit float is refused and one that rounds to zero is read (record 0057). The nesting bound of 64 is tested in the code of each, which builds the deep texts.",
  "cases": [
   {"name": "an empty object", "text": "{}", "read": true},
   {"name": "an object of every kind of value", "text": "{\"s\":\"x\",\"n\":1,\"f\":1.5,\"e\":1e3,\"neg\":-2,\"t\":true,\"no\":false,\"z\":null,\"a\":[1,[2],{}],\"o\":{\"k\":\"v\"}}", "read": true},
@@ -29,6 +29,13 @@
   {"name": "a lone low surrogate escape", "text": "{\"a\":\"\\udc00\"}", "read": false},
   {"name": "a high surrogate escape before a letter", "text": "{\"a\":\"\\ud800x\"}", "read": false},
   {"name": "a byte that is not UTF-8", "text_base64": "eyJhIjoi/yJ9", "read": false},
-  {"name": "an encoded surrogate, not UTF-8", "text_base64": "eyJhIjoi7aCAIn0=", "read": false}
+  {"name": "an encoded surrogate, not UTF-8", "text_base64": "eyJhIjoi7aCAIn0=", "read": false},
+  {"name": "the largest finite number", "text": "{\"a\":1.7976931348623157e308,\"b\":-1.7976931348623157e308}", "read": true},
+  {"name": "a number too small to hold, which reads as zero", "text": "{\"a\":1e-400,\"b\":-1e-400}", "read": true},
+  {"name": "an integer wider than 64 bits", "text": "{\"a\":123456789012345678901234567890}", "read": true},
+  {"name": "a number too large to hold", "text": "{\"a\":1e400}", "read": false},
+  {"name": "a negative number too large to hold", "text": "{\"a\":-1e400}", "read": false},
+  {"name": "a number too large to hold, deep in the object", "text": "{\"schema\":\"x\",\"policies\":{\"p\":[1E400]}}", "read": false},
+  {"name": "an integer of 400 digits", "text": "{\"a\":1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000}", "read": false}
  ]
 }

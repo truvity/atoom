@@ -5,6 +5,22 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Fixed
+
+- **`destination/dir`: a write whose record cannot be written is refused before its document is public.** The record of an address `a` is the file `state/meta/a.json`, and the records of `a.json/...` sit in the directory `state/meta/a.json`, so the two cannot both be the driver's, though they do not collide in `root`. The second of such a pair (`a` then `a.json/b`, or the other order) renamed its document into `root`, where it was served, and then failed to write its record with `unavailable` on every retry: `Delete` answered `false` and `List` did not show it, so a withdrawn key could stay published with no way to remove it. `Put` now checks that the record's place is free, and makes the record's directory before it renames the document in; the second of such a pair is `invalid_argument` / `address` with nothing changed. A first write (no record yet) whose record then fails to be written removes its document again, so a refused or failed `Put` never leaves a public document with no record; a crash in that gap still can, and the next `Put` of the address repairs it. Directories with no record in them, left at the place of a record by a crash, no longer block the address: `Put` removes them. The on-disk layout does not change, and the model is one driver per `state` directory. The driver's own suite and tests gain the cases. See [how the dir driver works](destination/dir/docs/dir.md).
+- **`strictjson` (Go): a number too large for a 64-bit float is refused, as the Rust reader refuses it** (record 0057). `ParseObject` read `1e400`, `-1e400` or an integer of 400 digits, because `UseNumber` keeps the text, while `atoom_strictjson::parse` refused the document. So one document was a `payload` fault with the id `""` in the Rust policy loader and with the id `policies` in the Go one. Go now parses each number to check its range. A number that rounds to zero (`1e-400`) is still read by both. The shared vectors (`strictjson/testdata/strict-json.json`) and the bundle vectors (`policy/testdata/bundles.json`) gain the cases. See [the strict JSON reader](strictjson/docs/strict-json.md).
+
+### Security
+
+- **`atoom-policy` (Rust): a decision takes only entities that its set checked against the schema**, as the Go `Set.Decide` and record 0019 ("Deciding") require. `Set::decide` took any `&Entities`, so a host that built them with `Entities::from_json_value(v, None)`, `Entities::from_entities(.., None)` or `Entities::empty()` skipped the check: an attribute of the wrong type made a `forbid` error, an erroring policy counts as neither permit nor forbid, and a `permit` gave an allow where Go answers a misfit. Entities without the schema's action entities also kept a `forbid` on an action group from applying. `Set::entities` and `Set::entities_from_json` now return `CheckedEntities`, the only entities `Set::decide` takes, and entities checked by another set are a misfit of their own rule (`the entities of another set`), apart from a misfit of the schema (`the entities`). See [deciding](policy/docs/policy-loader.md#deciding).
+
+### Upgrade (breaking)
+
+- **`atoom-policy` (Rust):** `Set::decide` takes `&CheckedEntities` where it took `&cedar_policy::Entities`, and `Set::entities` and `Set::entities_from_json` return `Result<CheckedEntities, Misfit>` where they returned `Result<Entities, Misfit>`. A host that already built its entities with these two passes them unchanged (`&set.entities_from_json(v)?`). A host that built `Entities` another way builds them with one of the two instead; one that read the entities reads `CheckedEntities::as_entities()`. Build the entities with the set you decide with: after a reload, entities from the earlier set are a misfit (`the entities of another set`). The Go module is unchanged.
+- **`strictjson` (Go):** `ParseObject` now refuses a document with a number too large for a 64-bit float anywhere in it (`1e400`, `-1e400`, an integer of 400 digits), as the Rust reader does (record 0057); the policy loader refuses such a bundle as a `payload` fault with the id `""`. A document that needs such a number writes it as a string.
+
 ## v0.21.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.21.0, changed or not.
