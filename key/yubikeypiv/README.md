@@ -54,6 +54,8 @@ The driver runs unchanged inside a larger system, which keeps what is its own an
 
 **The driver can be unlocked only on Linux.** It holds the PIN in locked memory (`mlock`, `MADV_DONTDUMP`) and reads the peer's uid off the admin socket (`SO_PEERCRED`); on another system it builds, starts and stays locked, and the tests that serve the unlock service skip there with that reason.
 
+**The thin main hardens its process first** ([`common/harden`](../../common/harden/doc.go), [record 0049](../../docs/decisions/0049-keys-that-never-leave-a-store-and-the-rules-for-processes-that-hold-opened-keys.md)), for every command but `version`, and exits with status 1 when a step fails. Its memory step needs `RLIMIT_MEMLOCK` unlimited (`LimitMEMLOCK=infinity` in a systemd unit, no capability needed) or `CAP_IPC_LOCK`; without either it accepts a host with no swap, which it reads from `/proc/swaps` and `/proc/meminfo`, or a cgroup v2 that cannot swap, read from `/proc/self/cgroup`, `/proc/self/mountinfo` and the cgroup's `memory.swap.*` files. A sandbox that hides those files (systemd's `ProcSubset=pid` hides the first two) leaves only the lock, so the [example unit](docs/examples/atoom-key-yubikeypiv.service) sets `LimitMEMLOCK=infinity`; `tools/units` fails the tests for an example unit of a hardened main that does not.
+
 The tests use the fake card of `internal/card/cardtest` (a test PKI of its own, factory state, PIN `123456`). No real card or PIN is used in CI. `just go-card` builds, vets, lints and tests with the tag. The run against a real card is `just card-bench READER="<reader>" SERIAL=<serial>`, by hand, on a card in factory state ([docs/bench.md](docs/bench.md)).
 
 ## Documentation

@@ -30,7 +30,9 @@ type EntrySettings struct {
 
 // Entry is the driver as a registry binds it (package driver, record 0037), in process: it makes the KMS client from the SDK's default
 // configuration (credentials, endpoint and the rest are the host's environment) and mounts the handler on an in-memory transport. New
-// calls nothing, so the start does not know whether the keys are there: the first call that needs a key looks it up.
+// calls nothing, so the start does not know whether the keys are there: the first call that needs a key looks it up. A host that binds
+// it with a ROOT purpose that allows decrypt or encrypt sees working keys in the clear in its own process, and hardens its own main first
+// (github.com/truvity/atoom/common/harden, records 0049 and 0055); the entry does not.
 func Entry() driver.Entry[keyv1alpha1connect.KeyStoreServiceClient] {
 	return driver.Entry[keyv1alpha1connect.KeyStoreServiceClient]{
 		Name: EntryName,

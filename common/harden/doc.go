@@ -75,6 +75,17 @@
 // there; the hook has a few seconds), and then exits the process with ExitCodeSwapLoss (70) by os.Exit. On the first path no
 // watcher runs. Register the hook as early as possible: the first check is one interval after Process.
 //
+// # What the paths need to see
+//
+// The first path reads no file: it needs only the limit or the capability. The second and the third read the files above, so the
+// process must see them: /proc/swaps and /proc/meminfo for no-swap; /proc/self/cgroup, /proc/self/mountinfo and memory.swap.max and
+// memory.swap.current of its cgroup (and of the ancestors that carry the 0) under the cgroup2 mount for cgroup-no-swap. A sandbox that
+// hides them makes those paths refuse, at start or at the watcher's next look. systemd's ProcSubset=pid hides /proc/swaps and
+// /proc/meminfo, so a unit that sets it has only the first path and the cgroup path left (its own /proc/self stays visible), and a unit
+// with neither the limit nor a cgroup at 0 (MemorySwapMax=0) never starts, and Restart=on-failure starts it again and again. A unit says
+// LimitMEMLOCK=infinity, which needs no capability, or keeps /proc whole (no ProcSubset=pid) and runs on a host with no swap.
+// ProtectControlGroups=yes leaves the cgroup files readable.
+//
 // The platform condition belongs to the deployment, and this package cannot see it all: no swap on the nodes or none for the pod,
 // swap switched off at the orchestrator, and no hibernation that writes memory to disk.
 //
