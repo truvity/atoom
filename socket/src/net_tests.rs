@@ -330,8 +330,12 @@ async fn an_unverified_caller_is_unauthenticated_in_every_shape_before_the_handl
     n.stop().await;
 }
 
-/// One request over HTTP/1.1 and TLS with a raw body: the status and the answer.
-async fn raw_post(addr: &str, ca: &Ca, authorization: Option<&str>, body: &[u8]) -> (u16, String) {
+/// A TLS 1.3 connection to the listener, trusting `ca`, with this ALPN protocol.
+async fn tls_to(
+    addr: &str,
+    ca: &Ca,
+    alpn: &[u8],
+) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
     let mut roots = rustls::RootCertStore::empty();
     for c in CertificateDer::pem_slice_iter(ca.pem.as_bytes()) {
         roots.add(c.unwrap()).unwrap();
@@ -343,12 +347,298 @@ async fn raw_post(addr: &str, ca: &Ca, authorization: Option<&str>, body: &[u8])
     .unwrap()
     .with_root_certificates(roots)
     .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    cfg.alpn_protocols = vec![alpn.to_vec()];
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    let mut s = tokio_rustls::TlsConnector::from(Arc::new(cfg))
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
         .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
         .await
+        .unwrap()
+}
+
+/// Reads the head of an HTTP/1.1 answer and returns its status, or `None` when no head came in 5 seconds.
+async fn status_within(s: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<u16> {
+    let read = async {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !out.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&out)
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The head of a Connect unary call over HTTP/1.1 that announces a gzip body of 4 MiB, and the first kilobyte of that body: what a peer
+/// sends to make a server hold or inflate a body before it knows who calls.
+pub(crate) fn announced_gzip_body(authorization: Option<&str>) -> (String, Vec<u8>) {
+    let auth = authorization.map_or(String::new(), |a| format!("Authorization: {a}\r\n"));
+    let head = format!(
+        "POST /atoom.test.v1.Who/Ask HTTP/1.1\r\nHost: seal\r\nContent-Type: application/proto\r\nConnect-Protocol-Version: 1\r\nContent-Encoding: gzip\r\n{auth}Content-Length: {}\r\n\r\n",
+        4 << 20
+    );
+    // The start of a gzip member (the magic, deflate, no flags) and zeros: the rest of the body never comes.
+    let mut first = vec![0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff];
+    first.resize(1024, 0);
+    (head, first)
+}
+
+#[tokio::test]
+async fn a_refused_call_is_answered_before_its_body_is_read() {
+    let n = serve_net(base(), None).await;
+    let mut s = tls_to(&n.addr, &n.ca, b"http/1.1").await;
+    let (head, first) = announced_gzip_body(None);
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(&first).await.unwrap();
+    s.flush().await.unwrap();
+    // The connection stays open and the body unfinished: a server that read the body first would answer only at its deadline.
+    assert_eq!(
+        status_within(&mut s).await,
+        Some(401),
+        "the refusal waited for the body"
+    );
+    assert_eq!(n.calls(), 0);
+    let heard = n.refusals();
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(
+        (heard[0].reason, heard[0].detail),
+        (REASON_TOKEN, Some("missing"))
+    );
+    drop(s);
+    n.stop().await;
+}
+
+/// Calls `Ask` with a message of about `size` bytes, in `protocol`, compressed with gzip or not.
+pub(crate) async fn ask_big(
+    transport: &crate::Transport,
+    config: connectrpc::client::ClientConfig,
+    spec: connectrpc::Spec,
+    protocol: Protocol,
+    gzip: bool,
+    size: usize,
+) -> Result<Refusal, ConnectError> {
+    let mut config = config.with_protocol(protocol);
+    if gzip {
+        config = config.compress_requests("gzip");
+    }
+    let m = Refusal {
+        reason: "a".repeat(size),
+        ..Refusal::default()
+    };
+    call_unary::<_, Refusal, RefusalView>(transport, &config, spec, m, CallOptions::default())
+        .await
+        .map(|r| r.into_view().to_owned_message())
+}
+
+/// A server that reads at most `limit` bytes of a message takes `under` and refuses `over` as `resource_exhausted`, in the Connect
+/// unary and gRPC shapes, plain and compressed.
+pub(crate) async fn check_read_limit(
+    c: &Client,
+    spec: connectrpc::Spec,
+    under: usize,
+    over: usize,
+) {
+    for protocol in [Protocol::Connect, Protocol::Grpc] {
+        for gzip in [false, true] {
+            let what = format!("{protocol:?} gzip={gzip}");
+            if let Err(e) = ask_big(&c.transport(), c.config(), spec, protocol, gzip, under).await {
+                panic!("{what}: a message of {under} bytes: {e:?}");
+            }
+            let err = ask_big(&c.transport(), c.config(), spec, protocol, gzip, over)
+                .await
+                .expect_err(&what);
+            assert_eq!(err.code, ErrorCode::ResourceExhausted, "{what}: {err:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_network_listener_reads_at_most_4_mib_of_a_message_unless_raised() {
+    const MIB: usize = 1 << 20;
+    let n = serve_net(base(), None).await;
+    check_read_limit(&n.dial("ns/a"), ASK, 3 * MIB, 5 * MIB).await;
+    n.stop().await;
+    let n = serve_net(base().with_read_max_bytes(8 * MIB), None).await;
+    check_read_limit(&n.dial("ns/a"), ASK, 5 * MIB, 9 * MIB).await;
+    n.stop().await;
+}
+
+/// Reads until the server closes the connection; false when it did not within `within`.
+async fn closed_within(s: &mut (impl tokio::io::AsyncRead + Unpin), within: Duration) -> bool {
+    let drain = async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
+            }
+        }
+    };
+    tokio::time::timeout(within, drain).await.is_ok()
+}
+
+#[tokio::test]
+async fn an_idle_connection_is_closed() {
+    let mut cfg = base();
+    cfg.idle_timeout = Duration::from_millis(300);
+    let n = serve_net(cfg, None).await;
+    // HTTP/2: the preface and an empty SETTINGS frame, then nothing.
+    let mut s = tls_to(&n.addr, &n.ca, b"h2").await;
+    s.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+        .await
         .unwrap();
+    s.flush().await.unwrap();
+    assert!(
+        closed_within(&mut s, Duration::from_secs(10)).await,
+        "a silent HTTP/2 connection was kept"
+    );
+    // HTTP/1.1: one refused request, then nothing.
+    let mut s = tls_to(&n.addr, &n.ca, b"http/1.1").await;
+    s.write_all(b"POST /atoom.test.v1.Who/Ask HTTP/1.1\r\nHost: seal\r\nContent-Type: application/proto\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(status_within(&mut s).await, Some(401));
+    assert!(
+        closed_within(&mut s, Duration::from_secs(10)).await,
+        "an idle HTTP/1.1 connection was kept after a refusal"
+    );
+    // A client whose connection was closed as idle calls again on a new one.
+    let c = n.dial("ns/a");
+    for _ in 0..3 {
+        ask(&c).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    n.stop().await;
+}
+
+#[tokio::test]
+async fn a_connection_that_sends_no_preface_is_closed() {
+    // The idle limit stays 2 minutes: the preface time alone closes these.
+    let mut cfg = base();
+    cfg.preface_timeout = Duration::from_millis(300);
+    let n = serve_net(cfg, None).await;
+    for alpn in [&b"h2"[..], b"http/1.1"] {
+        let mut s = tls_to(&n.addr, &n.ca, alpn).await;
+        assert!(
+            closed_within(&mut s, Duration::from_secs(5)).await,
+            "a connection that sent nothing after the handshake was kept ({})",
+            String::from_utf8_lossy(alpn)
+        );
+    }
+    // One that sent its preface and a call is not touched by it.
+    let c = n.dial("ns/a");
+    ask(&c).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    ask(&c).await.unwrap();
+    n.stop().await;
+}
+
+/// One HTTP/2 frame: its type, flags, stream and payload (RFC 9113 4.1).
+fn h2_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    let mut f = vec![len[1], len[2], len[3], kind, flags];
+    f.extend_from_slice(&stream.to_be_bytes());
+    f.extend_from_slice(payload);
+    f
+}
+
+/// Reads one HTTP/2 frame: its type, flags and stream; `None` when the connection ends.
+async fn read_h2_frame(s: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<(u8, u8, u32)> {
+    let mut head = [0u8; 9];
+    s.read_exact(&mut head).await.ok()?;
+    let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+    let mut payload = vec![0u8; usize::try_from(len).unwrap()];
+    s.read_exact(&mut payload).await.ok()?;
+    let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
+    Some((head[3], head[4], stream))
+}
+
+/// A header block of literal fields, not indexed and not Huffman-coded (RFC 7541 6.2.2); each name and value under 127 bytes.
+fn h2_headers(fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (name, value) in fields {
+        b.push(0x00);
+        b.push(u8::try_from(name.len()).unwrap());
+        b.extend_from_slice(name.as_bytes());
+        b.push(u8::try_from(value.len()).unwrap());
+        b.extend_from_slice(value.as_bytes());
+    }
+    b
+}
+
+#[tokio::test]
+async fn a_call_begun_as_an_idle_connection_closes_runs_to_its_end() {
+    let mut cfg = base();
+    cfg.idle_timeout = Duration::from_millis(300);
+    let n = serve_net(cfg, None).await;
+    let (mut r, mut w) = tokio::io::split(tls_to(&n.addr, &n.ca, b"h2").await);
+    // The frames go out through one writer, so that the end of the stream can be sent later while the frames are read.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let writer = tokio::spawn(async move {
+        while let Some(f) = rx.recv().await {
+            if w.write_all(&f).await.is_err() || w.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    preface.extend(h2_frame(4, 0, 0, &[]));
+    tx.send(preface).unwrap();
+    let answered = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut opened = false;
+        while let Some((kind, flags, stream)) = read_h2_frame(&mut r).await {
+            match kind {
+                // The server's SETTINGS, acknowledged.
+                4 if flags & 1 == 0 => tx.send(h2_frame(4, 1, 0, &[])).unwrap(),
+                // GOAWAY: the connection was idle and is asked to close. A stream opened now is still taken; it stays open past
+                // the grace period of 5 seconds, then ends, and its answer must come. The PING that follows is not answered, so the
+                // server announces no lower last stream.
+                7 if !opened => {
+                    opened = true;
+                    let headers = h2_headers(&[
+                        (":method", "POST"),
+                        (":scheme", "https"),
+                        (":path", "/atoom.test.v1.Who/Stream"),
+                        (":authority", "127.0.0.1"),
+                        ("content-type", "application/connect+proto"),
+                        ("authorization", "Bearer ns/a"),
+                    ]);
+                    tx.send(h2_frame(1, 0x4, 1, &headers)).unwrap();
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(6500)).await;
+                        let _ = tx.send(h2_frame(0, 0x1, 1, &[]));
+                    });
+                }
+                // The answer's HEADERS.
+                1 if stream == 1 => return true,
+                _ => {}
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        answered,
+        "a call taken as the idle connection closed was cut"
+    );
+    writer.abort();
+    n.stop().await;
+}
+
+/// One request over HTTP/1.1 and TLS with a raw body: the status and the answer.
+async fn raw_post(addr: &str, ca: &Ca, authorization: Option<&str>, body: &[u8]) -> (u16, String) {
+    let mut s = tls_to(addr, ca, b"http/1.1").await;
     let auth = authorization.map_or(String::new(), |a| format!("Authorization: {a}\r\n"));
     let head = format!(
         "POST /atoom.test.v1.Who/Ask HTTP/1.1\r\nHost: seal\r\nContent-Type: application/proto\r\nConnect-Protocol-Version: 1\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n",

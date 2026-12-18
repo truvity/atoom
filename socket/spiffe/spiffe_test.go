@@ -54,11 +54,22 @@ func TestEachRuleRefusesWithItsWord(t *testing.T) {
 	v := verifier(t, ca, nil)
 	id := base + "/ns/ns1/sa/writer"
 	issue := func(c *sockettest.CA, l sockettest.Leaf) *x509.Certificate { return c.Issue(t, l).Cert }
+	inter := ca.Intermediate(t, "intermediate CA")
+	byInter := issue(inter, sockettest.Leaf{URIs: []string{id}, Client: true})
+	byOther := issue(other, sockettest.Leaf{URIs: []string{id}, Client: true})
+	// want "" is a row the verifier accepts.
 	rows := []struct {
 		what string
 		st   *tls.ConnectionState
 		want spiffe.Error
 	}{
+		{"a leaf with its intermediate", state(byInter, inter.Cert), ""},
+		{"the same leaf without its intermediate", state(byInter), spiffe.ErrSignature},
+		{"a self-signed CA offered as the intermediate", state(byOther, other.Cert), spiffe.ErrSignature},
+		{"a leaf that is a CA", state(issue(ca, sockettest.Leaf{URIs: []string{id}, Client: true, IsCA: true})), spiffe.ErrMalformed},
+		{"a userinfo", state(issue(ca, sockettest.Leaf{URIs: []string{"spiffe://user@" + td + "/k8s/" + cluster + "/ns/ns1/sa/writer"}, Client: true})), spiffe.ErrMalformed},
+		{"a fragment", state(issue(ca, sockettest.Leaf{URIs: []string{id + "#f"}, Client: true})), spiffe.ErrMalformed},
+		{"an opaque URI", state(issue(ca, sockettest.Leaf{URIs: []string{"spiffe:opaque"}, Client: true})), spiffe.ErrMalformed},
 		{"no handshake state", nil, spiffe.ErrMissing},
 		{"no certificate", state(), spiffe.ErrMissing},
 		{"another CA", state(issue(other, sockettest.Leaf{URIs: []string{id}, Client: true})), spiffe.ErrSignature},
@@ -85,6 +96,12 @@ func TestEachRuleRefusesWithItsWord(t *testing.T) {
 	}
 	for _, r := range rows {
 		_, err := v.Verify(r.st)
+		if r.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v; want it accepted", r.what, err)
+			}
+			continue
+		}
 		var got spiffe.Error
 		if !errors.As(err, &got) || got != r.want {
 			t.Errorf("%s: %v; want %q", r.what, err, r.want)

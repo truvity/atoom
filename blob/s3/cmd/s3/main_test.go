@@ -100,6 +100,8 @@ func TestTheMainServesThroughItsSocket(t *testing.T) {
 	_, cerr := c.Create(ctx, connect.NewRequest(&blobv1alpha1.CreateRequest{Path: "log/tile", Data: []byte("x")}))
 	_, perr := c.Put(ctx, connect.NewRequest(&blobv1alpha1.PutRequest{Path: "log/head", Data: []byte("h")}))
 	_, rerr := c.Put(ctx, connect.NewRequest(&blobv1alpha1.PutRequest{Path: "log/tile", Data: []byte("y")}))
+	// An object above the socket's default read limit of 4 MiB, within the driver's bound, is written.
+	_, berr := c.Create(ctx, connect.NewRequest(&blobv1alpha1.CreateRequest{Path: "log/big", Data: bytes.Repeat([]byte("b"), 5<<20)}))
 	p, _ := os.FindProcess(os.Getpid())
 	_ = p.Signal(os.Interrupt)
 	select {
@@ -112,6 +114,9 @@ func TestTheMainServesThroughItsSocket(t *testing.T) {
 	}
 	if cerr != nil || perr != nil {
 		t.Fatalf("create %v, put %v", cerr, perr)
+	}
+	if berr != nil {
+		t.Errorf("a create of 5 MiB: %v", berr)
 	}
 	if reason, _ := refusal.Reason(rerr); reason != "rule" {
 		t.Fatalf("a put of a path that is not a pointer: %v", rerr)

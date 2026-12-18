@@ -342,7 +342,8 @@ impl fmt::Debug for OnRefused {
     }
 }
 
-/// The interceptor in front of every procedure. It runs after the request head is read and before the message is decoded.
+/// The check of the UNIX socket, asked for every request by the server before the request reaches the Connect service, so before a
+/// byte of its body is read ([`refused_request`]).
 pub(crate) struct Guard {
     allow: Allow,
     own: u32,
@@ -358,9 +359,9 @@ impl Guard {
         }
     }
 
-    fn check(&self, ctx: &RequestContext) -> Result<(), ConnectError> {
-        let found = peer(ctx.extensions()).copied();
-        let procedure = ctx.path().unwrap_or("");
+    /// Decides one request of the peer `found` (`None` when its credentials could not be read) for `procedure`, the path it sent; a
+    /// refusal is logged and told to the observer.
+    pub(crate) fn check(&self, found: Option<Peer>, procedure: &str) -> Result<(), Refuse> {
         let decided = match &found {
             Some(p) => self.allow.decide(p, self.own, procedure),
             // Without credentials the caller cannot be named, and no rule is asked.
@@ -385,18 +386,117 @@ impl Guard {
                 detail: None,
             });
         }
-        Err(refusal(ErrorCode::PermissionDenied, reason, ""))
+        Err(Refuse {
+            code: ErrorCode::PermissionDenied,
+            reason,
+        })
+    }
+}
+
+/// A refusal the server decided before the request reached the Connect service: the code and the reason of its `Refusal`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Refuse {
+    pub(crate) code: ErrorCode,
+    pub(crate) reason: &'static str,
+}
+
+/// The request that answers a refusal: the same path, headers and extensions with the [`Refuse`] in them, and no byte of the body
+/// the caller sent. The body is replaced by the smallest one the protocol takes (nothing for a Connect unary call, one empty envelope
+/// for the enveloped shapes), the compression headers are dropped and a Connect `GET` becomes a `POST` of its codec, so that the Connect
+/// service reaches the first interceptor, [`Refuser`], at once, and the answer has the shape of the protocol the caller spoke. The
+/// body the caller sent is dropped unread, and the observer has been told already.
+pub(crate) fn refused_request<B>(req: http::Request<B>, r: Refuse) -> http::Request<OneChunk> {
+    let (mut parts, _unread) = req.into_parts();
+    let ct = parts
+        .headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let enveloped = ct.starts_with("application/grpc") || ct.starts_with("application/connect+");
+    if parts.method == http::Method::GET {
+        let json = parts
+            .uri
+            .query()
+            .is_some_and(|q| q.split('&').any(|p| p == "encoding=json"));
+        parts.headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static(if json {
+                "application/json"
+            } else {
+                "application/proto"
+            }),
+        );
+    }
+    parts.method = http::Method::POST;
+    if let Ok(path) = parts.uri.path().parse() {
+        parts.uri = path;
+    }
+    for h in [
+        "content-encoding",
+        "connect-content-encoding",
+        "grpc-encoding",
+        "content-length",
+        "transfer-encoding",
+    ] {
+        parts.headers.remove(h);
+    }
+    parts.extensions.insert(r);
+    let body = if enveloped {
+        // One message of no bytes, not compressed: flags 0 and a length of 0.
+        bytes::Bytes::from_static(&[0, 0, 0, 0, 0])
+    } else {
+        bytes::Bytes::new()
+    };
+    http::Request::from_parts(parts, OneChunk(Some(body)))
+}
+
+/// A body of one chunk, for [`refused_request`].
+pub(crate) struct OneChunk(Option<bytes::Bytes>);
+
+impl hyper::body::Body for OneChunk {
+    type Data = bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<bytes::Bytes>, Self::Error>>> {
+        std::task::Poll::Ready(
+            self.get_mut()
+                .0
+                .take()
+                .filter(|b| !b.is_empty())
+                .map(|b| Ok(hyper::body::Frame::data(b))),
+        )
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.as_ref().is_none_or(bytes::Bytes::is_empty)
+    }
+}
+
+/// The first interceptor of a server: it answers a request that carries a [`Refuse`] with its refusal, before any other interceptor
+/// and before the handler, and lets every other request pass.
+pub(crate) struct Refuser;
+
+impl Refuser {
+    fn check(ctx: &RequestContext) -> Result<(), ConnectError> {
+        match ctx.extensions().get::<Refuse>() {
+            Some(r) => Err(refusal(r.code, r.reason, "")),
+            None => Ok(()),
+        }
     }
 }
 
 #[async_trait]
-impl Interceptor for Guard {
+impl Interceptor for Refuser {
     async fn intercept_unary(
         &self,
         req: UnaryRequest,
         next: Next<'_>,
     ) -> Result<UnaryResponse, ConnectError> {
-        self.check(&req.ctx)?;
+        Self::check(&req.ctx)?;
         next.run(req).await
     }
 
@@ -406,7 +506,7 @@ impl Interceptor for Guard {
         inbound: PayloadStream,
         next: NextStream<'_>,
     ) -> Result<StreamResponse, ConnectError> {
-        self.check(&req.ctx)?;
+        Self::check(&req.ctx)?;
         next.run(req, inbound).await
     }
 }

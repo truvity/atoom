@@ -114,6 +114,35 @@ func TestTheMiddlewareAnswers401ToAMissingOrBadTokenWithNoEcho(t *testing.T) {
 	}
 }
 
+func TestTheRefusalHookIsNotHandedTheToken(t *testing.T) {
+	e := newMW(t)
+	good := e.token(t, "caller-1")
+	h := jwks.Middleware(e.v, "X-Workload-Token", jwks.WithCallers(), jwks.WithOnRefused(func(r *http.Request, why jwks.Error) {
+		for _, name := range []string{"X-Workload-Token", "Authorization"} {
+			if v := r.Header.Values(name); len(v) != 0 {
+				t.Errorf("%s: the hook was handed %s: %q", why, name, v)
+			}
+		}
+		if r.Header.Get("X-Other") != "kept" || r.URL.Path != "/p" || r.Method != http.MethodPost {
+			t.Errorf("%s: the hook lost what it may read: %s %s %v", why, r.Method, r.URL.Path, r.Header)
+		}
+	}))(http.NotFoundHandler())
+	for what, token := range map[string]string{"a bad token": "garbage-token-value", "a good token of no listed caller": good} {
+		req := httptest.NewRequest(http.MethodPost, "/p", nil)
+		req.Header.Set("X-Workload-Token", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Other", "kept")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code == http.StatusOK {
+			t.Fatalf("%s: admitted", what)
+		}
+		if req.Header.Get("X-Workload-Token") == "" {
+			t.Errorf("%s: the request itself lost its header", what)
+		}
+	}
+}
+
 func TestTheMiddlewareAnswers403ToACallerThatIsNotOnTheList(t *testing.T) {
 	e := newMW(t)
 	var word jwks.Error

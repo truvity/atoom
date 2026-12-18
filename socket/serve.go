@@ -39,20 +39,30 @@ type Config struct {
 	// handler's context ends after it, as a Rust server's default does. A call that carries a deadline keeps it. The default, 0,
 	// gives such a call no deadline.
 	DefaultDeadline time.Duration
+	// ReadMaxBytes is the most bytes the server reads of one request message, on the wire and once it is decompressed: a call over it
+	// is answered resource_exhausted. 0 means [DefaultReadMaxBytes] (4 MiB, as the Rust server); a block whose messages are larger
+	// raises it. A negative value is refused at the start. A handler built with connect.WithReadMaxBytes keeps its own lower limit.
+	ReadMaxBytes int64
 }
 
 // Serve listens on cfg.Socket, serves h at path (HTTP/1.1 and HTTP/2 without TLS) and returns when ctx ends, after a graceful
 // shutdown bounded by 5 seconds. The peer credentials of each connection are read once; every call passes the guard (cfg.Allow)
 // before its handler is reached, and a call from a uid that is not admitted is answered permission_denied with the reason "caller"
-// (or the reason of the host's rule, [AllowFunc]), without its message being read, and cfg.OnRefused is told of it. A handler reads the caller with [PeerFromContext]. Behind the guard, [call.Inherit] gives the context of
+// (or the reason of the host's rule, [AllowFunc]), without its message being read, and cfg.OnRefused is told of it. An admitted call
+// reads at most cfg.ReadMaxBytes (4 MiB by default) of a message, compressed or not. A handler reads the caller with [PeerFromContext]. Behind the guard, [call.Inherit] gives the context of
 // a handler the correlation id of the request (call.CorrelationID), and the Connect handler gives it the deadline of the caller
 // (Connect-Timeout-Ms), so that a handler that calls on with its own context hands both down (docs/call-context.md).
 //
-// Its signature is the Serve of the Host of the key and store drivers: pass a closure around it.
+// It returns an error at once when cfg.ReadMaxBytes is negative or the socket cannot be made. Its signature is the Serve of the Host
+// of the key and store drivers: pass a closure around it.
 func Serve(ctx context.Context, cfg Config, path string, h http.Handler) error {
 	mode := cfg.Mode
 	if mode == 0 {
 		mode = 0o600
+	}
+	limit, err := readMaxBytes(cfg.ReadMaxBytes)
+	if err != nil {
+		return err
 	}
 	ln, err := listen(cfg.Socket, mode, cfg.GID)
 	if err != nil {
@@ -65,7 +75,7 @@ func Serve(ctx context.Context, cfg Config, path string, h http.Handler) error {
 	protocols.SetUnencryptedHTTP2(true)
 	g := guard{allow: cfg.Allow, own: uint32(os.Geteuid()), onRefused: cfg.OnRefused} //nolint:gosec // a uid is non-negative
 	srv := &http.Server{
-		Handler:           g.middleware(newDenyHandlers(), defaultDeadline(cfg.DefaultDeadline, call.Inherit(mux))),
+		Handler:           g.middleware(newDenyHandlers(), limitBody(limit, defaultDeadline(cfg.DefaultDeadline, call.Inherit(mux)))),
 		Protocols:         &protocols,
 		ReadHeaderTimeout: 10 * time.Second,
 		ConnContext: func(c context.Context, conn net.Conn) context.Context {

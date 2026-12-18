@@ -5,20 +5,17 @@ use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, bail};
 use connectrpc::error::ErrorCode;
-use connectrpc::interceptor::{
-    Interceptor, Next, NextStream, PayloadStream, StreamRequest, StreamResponse, UnaryRequest,
-    UnaryResponse, async_trait,
-};
-use connectrpc::{ConnectError, ConnectRpcService, DeadlinePolicy, RequestContext, Router};
+use connectrpc::interceptor::Interceptor;
+use connectrpc::{ConnectRpcService, DeadlinePolicy, Router};
 use futures::future::BoxFuture;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
-use hyper_util::server::graceful::GracefulShutdown;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -26,16 +23,13 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
-use tower::Service;
-
-use atoom_common::refusal::new as refusal;
 
 use crate::call::Inherit;
 use crate::guard::{
-    AdmitCaller, Allow, Caller, OnRefused, REASON_CALLER, Refused, Remote, Workload,
+    AdmitCaller, Allow, Caller, OnRefused, Refuse, Refused, Refuser, Remote, Workload,
 };
 use crate::satoken;
-use crate::server::DEFAULT_DEADLINE;
+use crate::server::{DEFAULT_DEADLINE, DEFAULT_READ_MAX_BYTES, checked, limits};
 
 /// The reason of a call whose caller the authenticator did not verify: `unauthenticated`. The client gets a new token and calls again.
 pub const REASON_TOKEN: &str = "token";
@@ -48,12 +42,17 @@ pub const DETAIL_KEYS: &str = "keys";
 
 /// How often the server reads its certificate and key again, and a client its CA file.
 pub(crate) const RELOAD_EVERY: Duration = Duration::from_secs(30);
-/// The time a TLS handshake, and then the head of a request over HTTP/1.1, may take.
+/// The time a TLS handshake, then the first bytes of the connection (the HTTP/2 preface), and the head of a request over HTTP/1.1, may
+/// take: the Go listener's preface and header timeouts.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The bound of a request's header block: a token of at most 16 KiB, with room.
 const MAX_HEADER_BYTES: u32 = 32 << 10;
-/// How long a graceful shutdown waits for calls in flight.
+/// How long a graceful shutdown waits for calls in flight, and how long a connection asked to close as idle is kept with no call in
+/// flight before it is dropped.
 const GRACE: Duration = Duration::from_secs(5);
+/// How long a connection with no call in flight is kept, as the Go listener's `IdleTimeout`: a peer that completes the handshake and
+/// goes silent, or stays after a refusal, holds no connection longer.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The TLS state of the connection a request came on, as an [`Authenticator`] reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -149,10 +148,17 @@ pub struct TlsConfig {
     pub on_refused: Option<OnRefused>,
     /// The deadline of a call that carries none.
     pub default_deadline: Duration,
+    /// The most bytes the server reads of one request message, before and after decompression: [`DEFAULT_READ_MAX_BYTES`] (4 MiB) by
+    /// default, as `ServerConfig::read_max_bytes`.
+    pub read_max_bytes: usize,
     /// The host's interceptors, run after the guard admitted a call.
     interceptors: Vec<Arc<dyn Interceptor>>,
     /// How often the certificate is read again: 30 seconds; shorter in a test.
     pub(crate) reload_every: Duration,
+    /// How long a connection with no call in flight is kept: [`IDLE_TIMEOUT`]; shorter in a test.
+    pub(crate) idle_timeout: Duration,
+    /// How long a connection may take to send its first bytes after the handshake: [`HANDSHAKE_TIMEOUT`]; shorter in a test.
+    pub(crate) preface_timeout: Duration,
 }
 
 impl fmt::Debug for TlsConfig {
@@ -165,6 +171,7 @@ impl fmt::Debug for TlsConfig {
             .field("allow", &self.allow)
             .field("on_refused", &self.on_refused)
             .field("default_deadline", &self.default_deadline)
+            .field("read_max_bytes", &self.read_max_bytes)
             .field("interceptors", &self.interceptors.len())
             .finish()
     }
@@ -188,9 +195,19 @@ impl TlsConfig {
             allow: Allow::SameUid,
             on_refused: None,
             default_deadline: DEFAULT_DEADLINE,
+            read_max_bytes: DEFAULT_READ_MAX_BYTES,
             interceptors: Vec::new(),
             reload_every: RELOAD_EVERY,
+            idle_timeout: IDLE_TIMEOUT,
+            preface_timeout: HANDSHAKE_TIMEOUT,
         }
+    }
+
+    /// The same configuration with another limit of the bytes read of one request message ([`TlsConfig::read_max_bytes`]).
+    #[must_use]
+    pub fn with_read_max_bytes(mut self, n: usize) -> Self {
+        self.read_max_bytes = n;
+        self
     }
 
     /// The same configuration with this authenticator.
@@ -283,59 +300,92 @@ pub async fn serve_tls(
         .await
         .with_context(|| format!("listen on {}", cfg.listen))?;
 
+    // The guard runs on the request head, in front of the Connect service, so that a refused call has none of its body read; the
+    // refusal it decided is answered by the first interceptor, in the shape of the protocol.
     let mut service = ConnectRpcService::new(router)
-        .with_deadline_policy(DeadlinePolicy::new().with_default_timeout(cfg.default_deadline));
-    service = service.with_interceptor(NetGuard {
-        auth,
-        rule,
-        on_refused: cfg.on_refused.clone(),
-    });
+        .with_limits(limits(cfg.read_max_bytes))
+        .with_deadline_policy(DeadlinePolicy::new().with_default_timeout(cfg.default_deadline))
+        .with_interceptor(Refuser);
     for i in cfg.interceptors {
         service = service.with_interceptor_arc(i);
     }
     service = service.with_interceptor(Inherit);
+    let guard = Arc::new(NetGuard {
+        auth,
+        rule,
+        on_refused: cfg.on_refused.clone(),
+    });
     tracing::info!(listen = %cfg.listen, "listening with TLS");
 
     let reload = tokio::spawn(certs.clone().run(cfg.reload_every));
-    let graceful = GracefulShutdown::new();
+    // Every connection holds a receiver: a shutdown is sent to all of them, and is over when the last one is dropped.
+    let (closing, watch) = tokio::sync::watch::channel(false);
     tokio::pin!(shutdown);
     let result = loop {
         tokio::select! {
             () = &mut shutdown => break Ok(()),
             accepted = listener.accept() => match accepted {
-                Ok((stream, remote)) => {
-                    accept(stream, remote, acceptor.clone(), service.clone(), graceful.watcher(), certs.clone());
-                }
+                Ok((stream, remote)) => accept(stream, Accepted {
+                    remote,
+                    acceptor: acceptor.clone(),
+                    service: service.clone(),
+                    guard: guard.clone(),
+                    closing: watch.clone(),
+                    certs: certs.clone(),
+                    idle_timeout: cfg.idle_timeout,
+                    preface_timeout: cfg.preface_timeout,
+                }),
                 Err(e) => break Err(e).context("accept"),
             },
         }
     };
     drop(listener);
+    drop(watch);
     reload.abort();
-    if tokio::time::timeout(GRACE, graceful.shutdown())
-        .await
-        .is_err()
-    {
+    let _ = closing.send(true);
+    if tokio::time::timeout(GRACE, closing.closed()).await.is_err() {
         tracing::warn!("calls still running after the grace period");
     }
     result
 }
 
-/// What the server knows of the connection a request came on.
-#[derive(Clone)]
-struct Conn {
-    remote: SocketAddr,
-    tls: Arc<TlsState>,
-}
-
-fn accept(
-    tcp: TcpStream,
+/// What a connection of the listener is served with.
+struct Accepted {
     remote: SocketAddr,
     acceptor: tokio_rustls::TlsAcceptor,
     service: ConnectRpcService,
-    watcher: hyper_util::server::graceful::Watcher,
+    guard: Arc<NetGuard>,
+    closing: tokio::sync::watch::Receiver<bool>,
     certs: Arc<CertReloader>,
-) {
+    idle_timeout: Duration,
+    preface_timeout: Duration,
+}
+
+/// The bytes a connection sends first: the HTTP/2 client preface, or more than the shortest HTTP/1.1 request head.
+const PREFACE_LEN: usize = 24;
+
+/// How a connection is being closed.
+enum Closing {
+    /// Not asked to close.
+    Open,
+    /// Asked to close because it was idle: it is dropped once it has had no call in flight for the grace period, so that a call it
+    /// took while the close was announced runs to its end.
+    Idle,
+    /// Asked to close because the server shuts down: it is dropped at the end of the grace period, whatever runs on it.
+    Shutdown(std::pin::Pin<Box<tokio::time::Sleep>>),
+}
+
+fn accept(tcp: TcpStream, a: Accepted) {
+    let Accepted {
+        remote,
+        acceptor,
+        service,
+        guard,
+        mut closing,
+        certs,
+        idle_timeout,
+        preface_timeout,
+    } = a;
     tokio::spawn(async move {
         let stream = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
             Ok(Ok(s)) => s,
@@ -351,23 +401,29 @@ fn accept(
             }
         };
         let (_, session) = stream.get_ref();
-        let conn = Conn {
-            remote,
-            tls: Arc::new(TlsState {
-                version: session.protocol_version().map_or(0, u16::from),
-                alpn: session.alpn_protocol().map(<[u8]>::to_vec),
-                peer_certificates: session
-                    .peer_certificates()
-                    .map(|c| c.iter().map(|d| d.to_vec()).collect())
-                    .unwrap_or_default(),
-            }),
-        };
-        let svc =
-            hyper::service::service_fn(move |mut req: http::Request<hyper::body::Incoming>| {
-                req.extensions_mut().insert(conn.clone());
-                let mut service = service.clone();
-                async move { service.call(req).await }
-            });
+        let tls = Arc::new(TlsState {
+            version: session.protocol_version().map_or(0, u16::from),
+            alpn: session.alpn_protocol().map(<[u8]>::to_vec),
+            peer_certificates: session
+                .peer_certificates()
+                .map(|c| c.iter().map(|d| d.to_vec()).collect())
+                .unwrap_or_default(),
+        });
+        let activity = Arc::new(Activity::new());
+        let calls = activity.clone();
+        let svc = hyper::service::service_fn(move |req: http::Request<hyper::body::Incoming>| {
+            let active = calls.start();
+            let (service, guard, tls) = (service.clone(), guard.clone(), tls.clone());
+            async move {
+                let mut req = req;
+                let verdict = guard.check(&mut req, &tls, remote).await;
+                let res = checked(service, req, verdict).await?;
+                Ok::<_, std::convert::Infallible>(res.map(|body| Tracked {
+                    body,
+                    _active: active,
+                }))
+            }
+        });
         let mut builder = AutoBuilder::new(TokioExecutor::new());
         builder
             .http1()
@@ -375,16 +431,225 @@ fn accept(
             .header_read_timeout(HANDSHAKE_TIMEOUT)
             .max_buf_size(usize::try_from(MAX_HEADER_BYTES * 2).unwrap_or(usize::MAX));
         builder.http2().max_header_list_size(MAX_HEADER_BYTES);
-        let served = builder
-            .serve_connection(TokioIo::new(stream), svc)
+        let read = Arc::new(AtomicUsize::new(0));
+        let conn = builder
+            .serve_connection(
+                TokioIo::new(Counted {
+                    inner: stream,
+                    read: read.clone(),
+                }),
+                svc,
+            )
             .into_owned();
-        if let Err(e) = watcher.watch(served).await {
-            tracing::debug!(error = %e, "connection ended with an error");
+        tokio::pin!(conn);
+        // The connection ends by itself, or is asked to close when the server shuts down or when it has had no call in flight for the
+        // idle limit. One asked to close by the shutdown is dropped after the grace period; one asked to close as idle is dropped
+        // once it has had no call in flight for the grace period. One that has sent neither a preface nor a call when the preface
+        // time is up is dropped, as the Go listener drops it.
+        let mut state = Closing::Open;
+        let mut preface = Some(Box::pin(tokio::time::sleep(preface_timeout)));
+        loop {
+            tokio::select! {
+                done = conn.as_mut() => {
+                    if let Err(e) = done {
+                        tracing::debug!(error = %e, "connection ended with an error");
+                    }
+                    break;
+                }
+                () = async { if let Some(s) = preface.as_mut() { s.await } }, if preface.is_some() => {
+                    preface = None;
+                    if read.load(Ordering::SeqCst) < PREFACE_LEN && !activity.started() {
+                        tracing::debug!(%remote, "connection dropped: no preface");
+                        break;
+                    }
+                }
+                _ = closing.changed(), if !matches!(state, Closing::Shutdown(_)) => {
+                    if matches!(state, Closing::Open) {
+                        conn.as_mut().graceful_shutdown();
+                    }
+                    state = Closing::Shutdown(Box::pin(tokio::time::sleep(GRACE)));
+                }
+                () = activity.idle_for(idle_timeout), if matches!(state, Closing::Open) => {
+                    tracing::debug!(%remote, "idle connection closed");
+                    conn.as_mut().graceful_shutdown();
+                    activity.touch();
+                    state = Closing::Idle;
+                }
+                () = activity.idle_for(GRACE), if matches!(state, Closing::Idle) => {
+                    tracing::debug!(%remote, "idle connection dropped after it was asked to close");
+                    break;
+                }
+                () = async { if let Closing::Shutdown(s) = &mut state { s.await } }, if matches!(state, Closing::Shutdown(_)) => {
+                    tracing::debug!(%remote, "connection dropped after the grace period of the shutdown");
+                    break;
+                }
+            }
         }
+        drop(closing);
     });
 }
 
-/// The check of the network listener: who is the caller (the authenticator), and is it admitted (the host's rule).
+/// The calls in flight on one connection, and when the last one ended.
+struct Activity {
+    active: AtomicUsize,
+    started: AtomicBool,
+    last: Mutex<Instant>,
+    quiet: Notify,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            started: AtomicBool::new(false),
+            last: Mutex::new(Instant::now()),
+            quiet: Notify::new(),
+        }
+    }
+
+    /// A call starts; it ends when the guard is dropped, with the body of its answer.
+    fn start(self: &Arc<Self>) -> Active {
+        self.started.store(true, Ordering::SeqCst);
+        self.active.fetch_add(1, Ordering::SeqCst);
+        Active(self.clone())
+    }
+
+    /// Whether a call has ever started on the connection.
+    fn started(&self) -> bool {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    /// Counts the time with no call in flight from now.
+    fn touch(&self) {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Resolves once the connection has had no call in flight for `d`.
+    async fn idle_for(&self, d: Duration) {
+        loop {
+            let quiet = self.quiet.notified();
+            if self.active.load(Ordering::SeqCst) == 0 {
+                let since = self
+                    .last
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .elapsed();
+                if since >= d {
+                    return;
+                }
+                tokio::time::sleep(d - since).await;
+            } else {
+                quiet.await;
+            }
+        }
+    }
+}
+
+/// The stream of a connection, counting the bytes read from it.
+struct Counted<S> {
+    inner: S,
+    read: Arc<AtomicUsize>,
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Counted<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = buf.filled().len() - before;
+        if n > 0 {
+            self.read.fetch_add(n, Ordering::SeqCst);
+        }
+        polled
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Counted<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// One call in flight on a connection.
+struct Active(Arc<Activity>);
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        *self
+            .0
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        if self.0.active.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.quiet.notify_one();
+        }
+    }
+}
+
+/// The body of an answer, which holds its call in flight until it is sent or dropped.
+struct Tracked {
+    body: connectrpc::ConnectRpcBody,
+    _active: Active,
+}
+
+impl hyper::body::Body for Tracked {
+    type Data = bytes::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<bytes::Bytes>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// The check of the network listener: who is the caller (the authenticator), and is it admitted (the host's rule). It runs on the
+/// request head, before a byte of the body is read.
 struct NetGuard {
     auth: Arc<dyn Authenticator>,
     rule: AdmitCaller,
@@ -392,20 +657,15 @@ struct NetGuard {
 }
 
 impl NetGuard {
-    async fn check(&self, ctx: &mut RequestContext) -> Result<(), ConnectError> {
-        let procedure = ctx.path().unwrap_or("").to_owned();
-        let Some(conn) = ctx.extensions().get::<Conn>().cloned() else {
-            // Not a request of this listener's connections: nobody to name.
-            return Err(self.refuse(
-                ErrorCode::PermissionDenied,
-                REASON_CALLER,
-                procedure,
-                None,
-                None,
-                None,
-            ));
-        };
-        let verified = self.auth.authenticate(ctx.headers(), &conn.tls).await;
+    /// Decides one request; an admitted one gets its [`Caller`] and remote address in its extensions.
+    async fn check<B>(
+        &self,
+        req: &mut http::Request<B>,
+        tls: &TlsState,
+        remote: SocketAddr,
+    ) -> Result<(), Refuse> {
+        let procedure = req.uri().path().to_owned();
+        let verified = self.auth.authenticate(req.headers(), tls).await;
         let w = match verified {
             Ok(w) => w,
             Err(detail) => {
@@ -414,14 +674,7 @@ impl NetGuard {
                 } else {
                     (ErrorCode::Unauthenticated, REASON_TOKEN)
                 };
-                return Err(self.refuse(
-                    code,
-                    reason,
-                    procedure,
-                    None,
-                    Some(conn.remote),
-                    Some(detail),
-                ));
+                return Err(self.refuse(code, reason, procedure, None, remote, Some(detail)));
             }
         };
         let c = Caller::Workload(w);
@@ -431,26 +684,27 @@ impl NetGuard {
                 reason,
                 procedure,
                 Some(c),
-                Some(conn.remote),
+                remote,
                 None,
             ));
         }
-        ctx.extensions_mut().insert(c);
-        ctx.extensions_mut().insert(Remote(conn.remote));
+        req.extensions_mut().insert(c);
+        req.extensions_mut().insert(Remote(remote));
         Ok(())
     }
 
-    /// Logs a refusal, tells the observer and makes the error. The path is what the caller sent, so it is not logged, and neither is a
-    /// claim that did not verify.
+    /// Logs a refusal and tells the observer. The path is what the caller sent, so it is not logged, and neither is a claim that did
+    /// not verify.
     fn refuse(
         &self,
         code: ErrorCode,
         reason: &'static str,
         procedure: String,
         caller: Option<Caller>,
-        remote: Option<SocketAddr>,
+        remote: SocketAddr,
         detail: Option<&'static str>,
-    ) -> ConnectError {
+    ) -> Refuse {
+        let remote = Some(remote);
         let name = caller
             .as_ref()
             .and_then(Caller::workload)
@@ -472,29 +726,7 @@ impl NetGuard {
                 detail,
             });
         }
-        refusal(code, reason, "")
-    }
-}
-
-#[async_trait]
-impl Interceptor for NetGuard {
-    async fn intercept_unary(
-        &self,
-        mut req: UnaryRequest,
-        next: Next<'_>,
-    ) -> Result<UnaryResponse, ConnectError> {
-        self.check(&mut req.ctx).await?;
-        next.run(req).await
-    }
-
-    async fn intercept_streaming(
-        &self,
-        mut req: StreamRequest,
-        inbound: PayloadStream,
-        next: NextStream<'_>,
-    ) -> Result<StreamResponse, ConnectError> {
-        self.check(&mut req.ctx).await?;
-        next.run(req, inbound).await
+        Refuse { code, reason }
     }
 }
 

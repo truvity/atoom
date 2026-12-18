@@ -1,6 +1,7 @@
 //! A TEST ONLY fake of a cluster's ServiceAccount token issuer, as the Go `sockettest.NewIssuer` is: an https server on the loopback
 //! with the discovery document (`/.well-known/openid-configuration`) and the key set (`/openid/v1/jwks`), and a minter of tokens with
-//! every header field and claim settable.
+//! every header field and claim settable. A path under `/redirect` answers 302 to the same path without the prefix, for a test that a
+//! verifier follows no redirect.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -378,6 +379,14 @@ fn serve(
         {
             return answer(401, "unauthorized".to_owned());
         }
+    }
+    if let Some(rest) = path.strip_prefix("/redirect") {
+        let mut r = answer(302, String::new());
+        r.headers_mut().insert(
+            http::header::LOCATION,
+            http::HeaderValue::from_str(&format!("{url}{rest}")).expect("a header value"),
+        );
+        return r;
     }
     match path {
         "/.well-known/openid-configuration" => answer(

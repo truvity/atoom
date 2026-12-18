@@ -119,6 +119,10 @@ func serve(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "s3 serve:", err)
 		return 2
 	}
+	// An object is at most s3.ObjectMax bytes, above the socket's default read limit: a write of one is a message of that size and a
+	// path, and one just over the bound still reaches the driver, which refuses it as bound (a message beyond this read limit is
+	// resource_exhausted at the socket).
+	cfg.ReadMaxBytes = s3.ObjectMax + 1<<20
 	opts := s3.Options{Bucket: *bucket, Prefix: *prefix, Pointers: pointers, SSEKMSKeyID: *kmsKey}
 	// The options are checked before the AWS configuration is read: a bad flag is a usage error.
 	opts.S3 = noAPI{}

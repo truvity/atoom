@@ -31,6 +31,19 @@ type CA struct {
 // NewCA makes a CA whose certificate is written to a file in a fresh directory of the test.
 func NewCA(t testing.TB, name string) *CA {
 	t.Helper()
+	return newCA(t, name, nil)
+}
+
+// Intermediate makes a CA whose certificate is signed by ca, written to a file in a fresh directory of the test. A leaf it issues
+// verifies against ca only when its certificate is offered as an intermediate.
+func (ca *CA) Intermediate(t testing.TB, name string) *CA {
+	t.Helper()
+	return newCA(t, name, ca)
+}
+
+// newCA makes a CA signed by parent, or self-signed when parent is nil.
+func newCA(t testing.TB, name string, parent *CA) *CA {
+	t.Helper()
 	key := newKey(t)
 	now := time.Now()
 	tmpl := &x509.Certificate{
@@ -42,7 +55,11 @@ func NewCA(t testing.TB, name string) *CA {
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	signer, signerKey := tmpl, key
+	if parent != nil {
+		signer, signerKey = parent.Cert, parent.key
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signer, &key.PublicKey, signerKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +86,8 @@ type Leaf struct {
 	NotBefore, NotAfter time.Time
 	// Client makes a certificate for a client (the extended key usage clientAuth); the default is one for a server (serverAuth).
 	Client bool
+	// IsCA makes the certificate a CA's (basic constraints CA:true, key usage certSign): a leaf that a verifier must refuse.
+	IsCA bool
 }
 
 // Pair is an issued certificate and its key, PEM.
@@ -99,6 +118,11 @@ func (ca *CA) Issue(t testing.TB, l Leaf) Pair {
 	}
 	if l.Client {
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	if l.IsCA {
+		tmpl.BasicConstraintsValid = true
+		tmpl.IsCA = true
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
 	}
 	for _, n := range l.Names {
 		if ip := net.ParseIP(n); ip != nil {

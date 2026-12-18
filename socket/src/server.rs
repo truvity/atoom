@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use connectrpc::interceptor::Interceptor;
-use connectrpc::{ConnectRpcService, DeadlinePolicy, Router};
+use connectrpc::{ConnectRpcService, DeadlinePolicy, Limits, Router};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as AutoBuilder;
 use hyper_util::server::graceful::GracefulShutdown;
@@ -16,7 +16,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tower::Service;
 
 use crate::call::Inherit;
-use crate::guard::{Allow, Guard, OnRefused, Peer};
+use crate::guard::{Allow, Guard, OnRefused, Peer, Refuse, Refuser, refused_request};
 
 /// How long a graceful shutdown waits for calls in flight.
 const GRACE: Duration = Duration::from_secs(5);
@@ -44,8 +44,41 @@ pub struct ServerConfig {
     /// The host's observer of the calls the guard refuses, or `None`: the guard logs every refusal either way. A host that audits its
     /// refusals sets it ([`OnRefused`]).
     pub on_refused: Option<OnRefused>,
+    /// The most bytes the server reads of one request message, before and after decompression, and of the body of a unary or
+    /// server-streaming call: a call over it is `resource_exhausted`. [`DEFAULT_READ_MAX_BYTES`] (4 MiB) by default, as the Go
+    /// `socket.Serve`; a block whose messages are larger raises it ([`ServerConfig::with_read_max_bytes`]).
+    pub read_max_bytes: usize,
     /// The host's interceptors, run after the guard admitted a call ([`ServerConfig::with_interceptor`]).
     interceptors: Vec<Arc<dyn Interceptor>>,
+}
+
+/// The default of the most bytes a server reads of one request message, compressed or not: 4 MiB, on the UNIX socket and the network
+/// listener, in Rust and in Go (`socket.DefaultReadMaxBytes`).
+pub const DEFAULT_READ_MAX_BYTES: usize = 4 << 20;
+
+/// The limits of the Connect service of a server that reads at most `n` bytes of a message.
+pub(crate) fn limits(n: usize) -> Limits {
+    Limits::default()
+        .with_max_request_body_size(n)
+        .with_max_message_size(n)
+}
+
+/// Serves one request: the check runs first, on the request head, and a refused request reaches the Connect service with none of the
+/// bytes of its body ([`refused_request`]), so that it is answered in the shape of its protocol by [`Refuser`](crate::guard::Refuser).
+/// An admitted request goes on as it came.
+pub(crate) async fn checked<B>(
+    mut service: ConnectRpcService,
+    req: http::Request<B>,
+    verdict: Result<(), Refuse>,
+) -> Result<http::Response<connectrpc::ConnectRpcBody>, std::convert::Infallible>
+where
+    B: hyper::body::Body<Data = bytes::Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    match verdict {
+        Ok(()) => service.call(req).await,
+        Err(r) => service.call(refused_request(req, r)).await,
+    }
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -57,6 +90,7 @@ impl std::fmt::Debug for ServerConfig {
             .field("allow", &self.allow)
             .field("default_deadline", &self.default_deadline)
             .field("on_refused", &self.on_refused)
+            .field("read_max_bytes", &self.read_max_bytes)
             .field("interceptors", &self.interceptors.len())
             .finish()
     }
@@ -74,8 +108,16 @@ impl ServerConfig {
             allow: Allow::SameUid,
             default_deadline: DEFAULT_DEADLINE,
             on_refused: None,
+            read_max_bytes: DEFAULT_READ_MAX_BYTES,
             interceptors: Vec::new(),
         }
+    }
+
+    /// The same configuration with another limit of the bytes read of one request message ([`ServerConfig::read_max_bytes`]).
+    #[must_use]
+    pub fn with_read_max_bytes(mut self, n: usize) -> Self {
+        self.read_max_bytes = n;
+        self
     }
 
     /// The same configuration with an interceptor of the host's, run for every call the guard admitted, in the order added, after
@@ -107,9 +149,10 @@ impl ServerConfig {
 /// Serves `router` on `cfg.socket` until `shutdown` resolves, then drains for at most 5 seconds.
 ///
 /// The socket is made fresh: a stale socket file is replaced, a symlink or any other file is refused, and a socket that still has a
-/// listener is never taken over. Each connection's peer credentials are read once; every call passes the guard (`cfg.allow`) before
-/// its message is decoded, and a caller outside the set is `permission_denied` with the reason `caller` (or the reason of the host's
-/// rule, [`Allow::check`]), and `cfg.on_refused` is told of it. A handler reads the caller with [`peer`](crate::peer).
+/// listener is never taken over. Each connection's peer credentials are read once; every call passes the guard (`cfg.allow`) on its
+/// request head, before a byte of its body is read, and a caller outside the set is `permission_denied` with the reason `caller` (or
+/// the reason of the host's rule, [`Allow::check`]), and `cfg.on_refused` is told of it. An admitted call reads at most
+/// `cfg.read_max_bytes` of a message, compressed or not. A handler reads the caller with [`peer`](crate::peer).
 ///
 /// # Errors
 ///
@@ -121,12 +164,13 @@ pub async fn serve(
 ) -> anyhow::Result<()> {
     let listener = listen(&cfg.socket, cfg.mode, cfg.socket_gid)?;
     let mut service = ConnectRpcService::new(router)
+        .with_limits(limits(cfg.read_max_bytes))
         .with_deadline_policy(DeadlinePolicy::new().with_default_timeout(cfg.default_deadline));
-    // A server that admits every uid that can open the socket has nothing to check.
+    // A server that admits every uid that can open the socket has nothing to check. The guard runs on the request head, in front of
+    // the service (`checked`), and the refusal it decided is answered by the first interceptor.
     let any = matches!(cfg.allow, Allow::Any);
-    if !any {
-        service = service.with_interceptor(Guard::new(cfg.allow.clone(), cfg.on_refused.clone()));
-    }
+    let guard = (!any).then(|| Arc::new(Guard::new(cfg.allow.clone(), cfg.on_refused.clone())));
+    service = service.with_interceptor(Refuser);
     // The host's own, after the guard: they see only the calls it admitted.
     for i in cfg.interceptors {
         service = service.with_interceptor_arc(i);
@@ -141,7 +185,7 @@ pub async fn serve(
         tokio::select! {
             () = &mut shutdown => break Ok(()),
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => accept(stream, &service, &graceful, any),
+                Ok((stream, _)) => accept(stream, &service, &graceful, guard.clone()),
                 Err(e) => break Err(e).context("accept"),
             },
         }
@@ -158,10 +202,15 @@ pub async fn serve(
     result
 }
 
-fn accept(stream: UnixStream, service: &ConnectRpcService, graceful: &GracefulShutdown, any: bool) {
+fn accept(
+    stream: UnixStream,
+    service: &ConnectRpcService,
+    graceful: &GracefulShutdown,
+    guard: Option<Arc<Guard>>,
+) {
     let peer = match Peer::read(&stream) {
         Ok(p) => Some(p),
-        Err(e) if any => {
+        Err(e) if guard.is_none() => {
             tracing::debug!(error = %e, "peer credentials unreadable; the connection is served without a caller");
             None
         }
@@ -176,8 +225,10 @@ fn accept(stream: UnixStream, service: &ConnectRpcService, graceful: &GracefulSh
         if let Some(p) = peer {
             req.extensions_mut().insert(p);
         }
-        let mut service = service.clone();
-        async move { service.call(req).await }
+        let verdict = guard
+            .as_ref()
+            .map_or(Ok(()), |g| g.check(peer, req.uri().path()));
+        checked(service.clone(), req, verdict)
     });
     let conn = AutoBuilder::new(TokioExecutor::new())
         .serve_connection(TokioIo::new(stream), svc)

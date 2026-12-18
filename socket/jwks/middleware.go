@@ -73,7 +73,8 @@ func WithVerifyOptions(opts ...VerifyOption) MiddlewareOption {
 }
 
 // WithOnRefused sets a function told of every refused request with the fixed word of the refusal, for the host's log. It never gets the
-// token or a claim.
+// token or a claim: the request it is handed is a copy whose named token header and Authorization header are removed (the method, the
+// URL, the remote address and the other headers stay), so that a host that logs the request logs no credential.
 func WithOnRefused(f func(r *http.Request, why Error)) MiddlewareOption {
 	return func(m *middleware) { m.onRefused = f }
 }
@@ -102,7 +103,7 @@ func Middleware(v *Verifier, header string, opts ...MiddlewareOption) func(http.
 					why = ErrMalformed
 				}
 				if m.onRefused != nil {
-					m.onRefused(r, why)
+					m.onRefused(withoutToken(r, header), why)
 				}
 				refuse(w, why)
 				return
@@ -110,6 +111,16 @@ func Middleware(v *Verifier, header string, opts ...MiddlewareOption) func(http.
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, res)))
 		})
 	}
+}
+
+// withoutToken is a copy of r for the refusal hook: its headers are its own, without the named token header and Authorization. The
+// body is not the hook's to read and is not copied.
+func withoutToken(r *http.Request, header string) *http.Request {
+	c := r.Clone(r.Context())
+	c.Header.Del(header)
+	c.Header.Del("Authorization")
+	c.Body = http.NoBody
+	return c
 }
 
 // refuse answers a refusal with a fixed body.

@@ -5,8 +5,8 @@
 //! A token is accepted when, in this order: the `Authorization` header is `Bearer` and at most 16 KiB; the token is three parts of
 //! strict base64url; its header is one strict JSON object with `alg` `RS256` or `ES256`, a `kid`, a `typ` absent or `JWT`, and none of
 //! `crit`, `jku`, `jwk`, `x5u` and `x5c`; the key set has the `kid`, of the header's algorithm (an RSA key of 2048 bits or more); the
-//! signature verifies; `iss` is the configured issuer; `aud` (a string or an array) holds the configured audience; `exp` and `iat` are
-//! present, `now < exp + skew`, `iat <= now + skew` and `exp - iat <=` the longest lifetime; `nbf`, when present, is `<= now + skew`;
+//! signature verifies; `iss` is the configured issuer; `aud` (a string or an array) holds the configured audience; the token has no
+//! `nonce` and no `at_hash` (an ID token is not an access token: `claims`); `exp` and `iat` are present, `now < exp + skew`, `iat <= now + skew` and `exp - iat <=` the longest lifetime; `nbf`, when present, is `<= now + skew`;
 //! `sub` is `system:serviceaccount:<namespace>:<name>` and agrees with the `kubernetes.io` claims; `kubernetes.io` holds the
 //! namespace, the ServiceAccount's name and uid, and the pod's name and uid (the token is bound to a pod). The pod's liveness is not
 //! checked: a token of a deleted pod is accepted until it expires.
@@ -17,7 +17,10 @@
 //!
 //! The key set is fetched in the background from the issuer's discovery document (or a configured URL), refreshed every 15 minutes
 //! (or at the answer's `Cache-Control` `max-age`, when it is between 5 minutes and 24 hours), fetched again for an unknown kid at most
-//! once per 30 seconds by one fetch that every waiting request shares, and kept for at most 24 hours when a refresh fails.
+//! once per 30 seconds by one fetch that every waiting request shares, and kept for at most 24 hours when a refresh fails. The fetch
+//! is https only and follows no redirect; the key endpoint may be on a loopback or private address (the API server of the cluster),
+//! and never on an unspecified, multicast or link-local one, nor on one that embeds another IPv4 address. A key set of more than 64
+//! entries, or with no usable key, is refused, and the last good one kept.
 
 mod claims;
 mod fetch;
@@ -516,11 +519,27 @@ impl Inner {
     }
 }
 
+/// Clears the fetch in flight when the task of the fetch ends, however it ends. One that ended without a result (a panic) is tried
+/// again after [`RETRY_EVERY`].
+struct ClearInflight(Arc<Inner>);
+
+impl Drop for ClearInflight {
+    fn drop(&mut self) {
+        let mut s = self.0.lock();
+        if std::thread::panicking() {
+            s.next = RETRY_EVERY;
+        }
+        s.inflight = None;
+    }
+}
+
 /// Starts one fetch, which every caller shares, and returns the future that is done when it is. The state's lock is held.
 fn start_fetch(inner: &Arc<Inner>, s: &mut State) -> Inflight {
     let weak = Arc::downgrade(inner);
     let handle = tokio::spawn(async move {
         let Some(inner) = weak.upgrade() else { return };
+        // The fetch is over however this task ends, a panic or an abort included: the next caller starts another.
+        let _done = ClearInflight(inner.clone());
         let got = fetch::fetch(&inner.o, &inner.src_authority).await;
         let mut s = inner.lock();
         match got {
@@ -534,7 +553,6 @@ fn start_fetch(inner: &Arc<Inner>, s: &mut State) -> Inflight {
                 tracing::warn!(issuer = %inner.o.issuer, error = %format!("{e:#}"), "satoken: the key set was not fetched; the last one is kept");
             }
         }
-        s.inflight = None;
     });
     let f = async move {
         let _ = handle.await;

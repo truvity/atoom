@@ -305,6 +305,51 @@ async fn the_refusal_does_not_decode_the_message() {
     r.stop().await;
 }
 
+#[tokio::test]
+async fn a_refused_call_is_answered_before_its_body_is_read() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let r = start(config(&dir, Allow::Uids(vec![me() + 1]))).await;
+    let mut s = tokio::net::UnixStream::connect(r.client.socket().unwrap())
+        .await
+        .unwrap();
+    let (head, first) = crate::net_tests::announced_gzip_body(None);
+    s.write_all(head.as_bytes()).await.unwrap();
+    s.write_all(&first).await.unwrap();
+    // The body stays unfinished: a guard that read it first would answer only at the deadline.
+    let read = async {
+        let mut out = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !out.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = s.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let head = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("the refusal waited for the body");
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+    assert_eq!(r.calls.load(Ordering::SeqCst), 0);
+    drop(s);
+    r.stop().await;
+}
+
+#[tokio::test]
+async fn the_unix_server_reads_at_most_4_mib_of_a_message_unless_raised() {
+    const MIB: usize = 1 << 20;
+    let dir = tempfile::tempdir().unwrap();
+    let r = start(ServerConfig::new(dir.path().join("g.sock"))).await;
+    crate::net_tests::check_read_limit(&r.client, WHO, 3 * MIB, 5 * MIB).await;
+    r.stop().await;
+    let r = start(ServerConfig::new(dir.path().join("h.sock")).with_read_max_bytes(8 * MIB)).await;
+    crate::net_tests::check_read_limit(&r.client, WHO, 5 * MIB, 9 * MIB).await;
+    r.stop().await;
+}
+
 /// One Connect unary call with a raw body over HTTP/1.1 on the socket: the status and the body of the answer.
 async fn raw_post(socket: &std::path::Path, path: &str, body: &[u8]) -> (u16, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
