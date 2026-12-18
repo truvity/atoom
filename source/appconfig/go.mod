@@ -10,9 +10,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/appconfigdata v1.32.11
 	github.com/aws/smithy-go v1.28.9
-	github.com/truvity/atoom/common v0.20.0
-	github.com/truvity/atoom/socket v0.20.0
-	github.com/truvity/atoom/source v0.20.0
+	github.com/truvity/atoom/common v0.21.0
+	github.com/truvity/atoom/socket v0.21.0
+	github.com/truvity/atoom/source v0.21.0
 	google.golang.org/protobuf v1.36.12
 )
 

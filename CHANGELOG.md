@@ -5,7 +5,36 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.21.0 - 2026-12-18
+
+One version for the whole repository: every library is tagged 0.21.0, changed or not.
+
+Libraries that changed since v0.20.0:
+- `blob`
+- `blob/conformance`
+- `blob/fs`
+- `blob/fsdir`
+- `blob/s3`
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `common`
+- `key/awskms`
+- `policy`
+- `socket`
+- `source`
+- `source/file`
+- `store`
+- `store/conformance`
+- `store/dynamodb`
+- `store/postgres`
+- `store/rqlite`
+- `strictjson`
+- `transport/spool`
+
+0.21.0 is a breaking minor, the first part of a hardening pass: configuration is never signed and the signed mode is removed (record
+0052), a request message is read up to a limit, a blob path has at most 32 segments, and writes whose outcome is unknown are no longer
+reported as refused. The `signed` module is removed and gets no tag of this release; its earlier tags stay. See Upgrade (breaking).
 
 ### Added
 
@@ -39,24 +68,14 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 ### Fixed
 
 - **`blocks/seal`: an erased key stays erased, and opened keys do not outlive their time.** A `Rewrap` pass writes the missing wraps of a key in one transaction guarded by its own wrap, as listed just before the write and checked to be the wrap its key was opened from, so a pass that races an `Erase` (or an `Erase` and a new key at the same generation) writes nothing for the erased key; `Erase` lists and deletes until no wrap of the line is left, and a line whose wraps keep coming back is `unavailable`/`store` after 8 rounds. A `Rewrap` now also drops a cached key whose own wrap is a different wrap from the one it was opened from (the key was erased and made again elsewhere). An open or a make of a data key that a `Forget`, an `Erase`, a `Rewrap`'s drop, a mark or a `Close` overtakes keeps nothing in the cache: the call reads the store again, so an `Open` of the erased key is refused and a `Seal` makes a new key (`unavailable`/`stale` when a drop overtakes all three attempts), as a wrapped pair's open already did; a rotation whose new generation was written still answers it. A sweeper wipes, each minute, the data keys and wrapped pairs whose time to live or window has ended, which before stayed in memory until a lookup that might never come. The guarantees hold once every instance that runs `Rewrap` on a store runs this version: an earlier instance writes its wraps unguarded. The exported API does not change. See [the cache](blocks/seal/docs/seal-block.md#the-cache) and [removing a recipient](blocks/seal/docs/seal-block.md#removing-a-recipient).
-
-### Fixed
-
 - **`transport/spool`: delivery ids no longer start again at 1 after a full newest segment is drained.** The name of the newest segment is where the next sequence number survives a restart. A start whose newest segment was at or over `Config::segment` (the last append crossed it, or the start was given a smaller `--segment-bytes`) did not open it for append, so an acknowledgement that drained it removed it like any older segment, and the next start gave ids from 1 again: a consumer that keeps messages by id could take a new message for one it had already seen. The start now always opens the newest segment, and the next append rolls it when it is full; an acknowledgement never removes the newest segment, which goes once the next one is durable, as before. The backend suite (`suite::run_temp`) gains the case, with the smaller segment size too. See [how the spool works](transport/spool/docs/spool.md).
 - **`key/awskms` no longer schedules its own key for deletion when the `CreateAlias` answer is lost after the alias was made.** When KMS made the alias and its answer did not reach the driver (a 5xx or a closed connection that the SDK's retry turns into `AlreadyExistsException`, or a caller's context that ended first), `Ensure` scheduled for deletion the very key that the alias named, so the purpose could no longer sign and, seven days later, would have been given a new key. After any `CreateAlias` error the driver now reads the alias back with a context of its own: a key that the alias names is kept and reported as made, a new key is scheduled for deletion only when the alias names another key (the race of two callers, unchanged) or is not there, and when the alias cannot be read the new key is kept and the warning "the alias of a new key could not be read back; the key is kept" is logged. See [finding and making a key](key/awskms/docs/layout.md#finding-and-making-a-key).
-
-### Fixed
-
 - **`blob/s3`: a conditional write is one attempt, so a write that was made is never reported as refused.** `Create` and `Put` write with `If-None-Match: *` or `If-Match`, and the AWS SDK retried such a write after no answer or a `5xx` (three attempts with its standard retryer). When S3 had made the write and the answer was lost, the retry failed its own condition and the driver answered `already_exists` / `taken` or `aborted` / `version` for a write that was made, so a log's writer took its tile or checkpoint as not written. Every `PutObject` is now one attempt, with a per-call option (`RetryMaxAttempts` 1) that the S3 client applies over the host's retryer; reads keep the client's retries. Only S3's own refusal of the condition is a refusal, and any other failure of a write is `unavailable` / `engine`, for the caller to read back with `Get`. A host that passes its own `API`, or a wrapper that retries, keeps such a `PutObject` to one attempt. See [the S3 driver](blob/s3/docs/s3.md#a-conditional-write-is-one-attempt).
 - **`blob/s3`: a missing bucket is not an empty store.** The driver took any `404` for an absent object, so a wrong or deleted bucket, or a wrong endpoint, read as an empty store: `Get` answered `not_found` / `absent` and the replace of a pointer `aborted` / `version`, while `List` answered `unavailable` / `engine` for the same bucket. Only `NoSuchKey` is an absent object now; any other `404` (`NoSuchBucket` included) is `unavailable` / `engine` on every call. See [the S3 driver](blob/s3/docs/s3.md#a-missing-bucket-is-not-an-empty-store).
-
 - **`blob`, `blob/fsdir`, `blob/fs`, `blob/fsreadonly`, `blob/s3`, `blob/conformance`: a path has at most 32 segments.** The blob port now bounds the depth of a path as it bounds its bytes: a path, and a `List` prefix counting its last (partial) segment, has at most 32 segments, and one deeper is `invalid_argument` / `path` for every call, in the `fs` drivers (`MAX_DEPTH` in `atoom-blob-fsdir`, re-exported by `atoom-blob-fs`) and in `blob/s3` (`DepthMax`; its key prefix too). A listing of the `fs` drivers goes no deeper than 32 levels, and `blob/s3` lists no key deeper than that. The kit gains `path_depth` (a path of 32 segments is created, read and listed; one of 33 is refused) and `MAX_DEPTH`. See [the blob port](blob/docs/blob-port.md#the-contract).
 - **`blob/fsdir`: a page of `List` costs what it answers.** The walk visits the tree in byte order of the whole path, opens no directory whose paths all sort at or before the page token or lie outside the prefix, and stops one path after the page; before, every page walked and sorted the whole subtree of the prefix. It holds one directory open a level, where it held two. The answers are unchanged.
 - **`blob/fsdir`: `Get` of something that is not a regular file answers at once.** The object is opened with `O_NONBLOCK` (cleared before a regular file is read), so a FIFO in the tree no longer holds a blocking thread until a writer comes; a FIFO, a socket or a directory is `not_found` / `absent`.
 - **`blob/fsdir`, `blob/fs`: a second driver on one root keeps the first one's writes in flight.** A temporary file is named `.tmp-` and 128 random bits in hex, where it was named by the pid and a counter (two pid namespaces on one volume share pids). `blob-fs serve` removes, at its start, only the temporary files last written over an hour ago (both namings) and takes one that is already gone as removed, so a second replica, or the new one of a rolling update, on the same root no longer breaks the first one's `Create` or `Put` with `not_found`. A removal that fails is logged as a warning and `serve` starts all the same; it used to exit. A temporary file younger than an hour that a crash left stays until a later start; no call sees it. See [the fs driver](blob/fs/docs/fs.md).
-
-### Fixed
-
 - **`store/dynamodb`: a write whose outcome is unknown is `unavailable`, never a refusal.** The AWS SDK sends a request again on its own after some errors that can come after DynamoDB applied it (a 5xx, a timeout, a dropped connection). For a single conditional write (`PutItem`, `DeleteItem`, the `UpdateItem` of `Add`) the request sent again then failed its condition on the driver's own write: `Transact` read that write back and answered the caller's condition as `aborted/version`, and `Add` answered `resource_exhausted/ceiling` for an add it had made, or counted an add with no idempotency key twice. A `TransactWriteItems` still in progress was taken for a lost race and planned again under a new token, so a transaction that then committed was answered `aborted/version`. Now the SDK sends a single conditional write again only after an answer that says it was not applied (a throttle, a conflict with a transaction, a connection that could not be made), and any other error is `unavailable/engine`; a transaction keeps one `ClientRequestToken` across every send of it, a transaction in progress is sent again under its token, and one still in progress after that is `unavailable/engine`. A failed condition is now always another writer's. See [the steps of `Transact`](store/dynamodb/docs/layout.md#the-mapping).
 - **`store/dynamodb` and `store/postgres`: an expiry beyond what milliseconds in 64 bits hold saturates, as the Rust engines do.** The Go drivers turned a timestamp into milliseconds with a multiplication that wrapped: an `expires_at` past about the year 292 million was stored in the far past, so the item was absent at once while the put answered success, and a counter made with it started again at every add. They now compute `rules::ts_to_ms` of the Rust engines exactly (saturating at the bounds of `int64`, the nanoseconds rounded down), and `store/postgres` answers a put with the expiry the row holds, not the request's (the two also differ below a millisecond). `store/dynamodb`'s time-to-live attribute no longer overflows at the largest expiry. The store kit gains `expiry_out_of_range`, which holds every driver to the bound.
 - **`store/rqlite`: a put answers the expiry the row holds, not the request's.** The driver stored the expiry in milliseconds, saturated at the bounds of `i64`, but answered the put with the `expires_at` of the request: an expiry out of range answered a value no read would show, and one below a millisecond answered the nanoseconds a read rounds down. The answer is now the stored expiry, as a read shows it.
