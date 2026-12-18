@@ -65,9 +65,9 @@ type Purpose struct {
 	// derives the window in which a pair signs from the generation alone, never from a time the caller gives.
 	Interval time.Duration
 	// Overlap is how long after its generation ends a UseSignWrapped pair may still sign, 0 to Interval (0 when 0): an allowance for the
-	// difference between the clock of the signer and the block's (the token block's ring signs only inside the generation, so it declares
-	// a few seconds, token.SealOverlap, and a longer overlap only lengthens the time that a copied or revoked blob can sign). A pair never
-	// signs before its generation starts.
+	// difference between the clock of the signer and the block's (the token block's ring signs inside the generation, and past its end
+	// only within the allowance when this block's clock is behind, so it declares a few seconds, token.SealOverlap, and a longer overlap
+	// only lengthens the time that a copied or revoked blob can sign). A pair never signs before its generation starts.
 	Overlap time.Duration
 	// Slot is the PIV slot of a UseSign purpose on a card (purpose.Declaration.Slot); a card driver requires it (record 0021).
 	Slot string

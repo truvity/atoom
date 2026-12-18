@@ -193,8 +193,10 @@ type Items struct {
 	mu    sync.Mutex
 	items map[string]*storev1alpha1.DriverItem
 
-	Fail   atomic.Bool
-	Writes atomic.Int64
+	Fail atomic.Bool
+	// FailWrites fails every Transact and lets Get through: a store that reads and does not write.
+	FailWrites atomic.Bool
+	Writes     atomic.Int64
 	// BeforeWrite runs before a Transact is applied, outside the lock: a race of another writer.
 	BeforeWrite func()
 }
@@ -218,7 +220,7 @@ func (f *Items) Get(_ context.Context, req *connect.Request[storev1alpha1.ItemGe
 
 // Transact applies the conditions and the puts, all or none.
 func (f *Items) Transact(_ context.Context, req *connect.Request[storev1alpha1.TransactRequest]) (*connect.Response[storev1alpha1.TransactResponse], error) {
-	if f.Fail.Load() {
+	if f.Fail.Load() || f.FailWrites.Load() {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("fake: down"))
 	}
 	if hook := f.BeforeWrite; hook != nil {

@@ -124,24 +124,18 @@ func TestRevokeOfAWrappedPairReachesTheSealBlock(t *testing.T) {
 	}
 }
 
-// A retirement reaches the seal block too: a server that reads the ring and finds a pair retiring tells its seal block, once, and a pair
-// whose window in the seal block has ended is left alone.
+// A retirement reaches the seal block too: a server that reads the ring and finds a pair retiring inside its seal window (here, a pair
+// whose not_before was changed in the item, which retires at once) tells its seal block, once, and a pair whose window in the seal block
+// has ended is left alone. A pair that retires at the turn of the generation does so only once its seal window has ended (it is held
+// active for token.SealOverlap after its end, for a node whose clock is behind), so the seal block refuses its generation already and no
+// call is made for it.
 func TestRetiringAWrappedPairReachesTheSealBlock(t *testing.T) {
 	rules := &signRules{}
-	// An overlap shorter than the seal block's own, so that the pair retires inside the seal block's window.
 	e := newWrappedRules(t, func(p *token.Purpose) { p.Ring.Overlap = time.Second }, rules)
 	old := e.ring().GetKeys()[0]
 	srv, host := e.serverOn()
 	if _, err := e.sign(srv); err != nil {
 		t.Fatal(err)
-	}
-	// Midnight: the next generation, made ahead, is active; the old pair is still inside the ring's overlap and the seal block's window.
-	e.clock.add(11*time.Hour + 40*time.Minute)
-	e.reconcile(e.minter)
-	e.clock.add(20 * time.Minute)
-	e.reconcile(srv)
-	if got := e.states(old.GetGeneration()); got != "g0:active g1:active" {
-		t.Fatalf("at midnight the ring is %q", got)
 	}
 	if err := signAround(host, old); err != nil {
 		t.Fatalf("an active pair is not refused: %v", err)
@@ -151,11 +145,12 @@ func TestRetiringAWrappedPairReachesTheSealBlock(t *testing.T) {
 	}
 	opened := e.serveRoot.Decrypts.Load()
 
-	// The overlap ends: the pair retires, and the server that reads the ring tells the seal block.
-	e.clock.add(time.Second)
+	// The pair's not_before is changed in the item: it retires at once, inside its generation, and the server that reads the ring tells
+	// the seal block.
+	e.rewriteRing(func(st *tokenv1alpha1.RingState) { st.Keys[0].NotBeforeUnixMs++ })
 	e.reconcile(srv)
-	if got := e.states(old.GetGeneration()); got != "g0:retiring g1:active" {
-		t.Fatalf("after the overlap the ring is %q", got)
+	if got := e.states(old.GetGeneration()); got != "g0:retiring" {
+		t.Fatalf("after the change the ring is %q", got)
 	}
 	asked := rules.revokes()
 	if len(asked) != 1 || asked[0].KeyID != old.GetKid() || asked[0].PairGeneration != old.GetGeneration() || asked[0].Purpose != wrappedName {
@@ -166,6 +161,8 @@ func TestRetiringAWrappedPairReachesTheSealBlock(t *testing.T) {
 	if n := e.serveRoot.Decrypts.Load() - opened; n != 0 {
 		t.Fatalf("%d Decrypt calls for a retired pair, want 0", n)
 	}
+	// The minter replaces the pair under the same generation.
+	e.reconcile(e.minter)
 	for range 3 {
 		e.reconcile(srv)
 		if _, err := e.sign(srv); err != nil {
@@ -174,6 +171,24 @@ func TestRetiringAWrappedPairReachesTheSealBlock(t *testing.T) {
 	}
 	if n := len(rules.revokes()); n != 1 {
 		t.Fatalf("%d RevokeWrapped calls after more reads of the ring, want 1: once for each pair in a process", n)
+	}
+
+	// The turn of the generation: the replacement stays active past the ring's overlap of a second, until its seal window ends, and then
+	// retires with no call to the seal block, which refuses its generation already.
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	e.reconcile(e.minter)
+	e.clock.add(20*time.Minute + time.Second)
+	e.reconcile(srv)
+	if got := e.states(old.GetGeneration()); got != "g0:dropped g0:active g1:active" {
+		t.Fatalf("a second after midnight the ring is %q, want the replacement still active", got)
+	}
+	e.clock.add(token.SealOverlap)
+	e.reconcile(srv)
+	if got := e.states(old.GetGeneration()); got != "g0:dropped g0:retiring g1:active" {
+		t.Fatalf("after the seal overlap the ring is %q", got)
+	}
+	if n := len(rules.revokes()); n != 1 {
+		t.Fatalf("%d RevokeWrapped calls for a pair that retired at the end of its seal window, want 1", n)
 	}
 
 	// A server that starts after the seal block's window of the pair ended finds it retiring and asks nothing: the seal block refuses a
@@ -226,6 +241,42 @@ func TestASealRefusalOfRevokeWrappedFailsTheRevoke(t *testing.T) {
 	}
 	err = signAround(host, pair)
 	wantRefusal(t, err, connect.CodeFailedPrecondition, seal.ReasonRevoked)
+}
+
+// A Revoke whose write of the ring fails still tells the seal block to refuse the pair, and then fails with the ring's error: a holder of
+// the blob is refused at once, and the Revoke made again when the store writes records it in the ring.
+func TestARevokeWhoseRingWriteFailsStillReachesTheSealBlock(t *testing.T) {
+	rules := &signRules{}
+	e := newWrappedRules(t, nil, rules)
+	pair := e.ring().GetKeys()[0]
+	srv, host := e.serverOn()
+	if _, err := e.sign(srv); err != nil {
+		t.Fatal(err)
+	}
+	opened := e.serveRoot.Decrypts.Load()
+
+	e.items.FailWrites.Store(true)
+	err := e.revoke(srv, pair.GetKid())
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonRing)
+	if n := len(rules.revokes()); n != 1 {
+		t.Fatalf("%d RevokeWrapped calls for a Revoke whose ring write failed, want 1", n)
+	}
+	wantRefusal(t, signAround(host, pair), connect.CodeFailedPrecondition, seal.ReasonRevoked)
+	if n := e.serveRoot.Decrypts.Load() - opened; n != 0 {
+		t.Fatalf("%d Decrypt calls after the revocation, want 0", n)
+	}
+	if got := e.states(pair.GetGeneration()); got != "g0:active" {
+		t.Fatalf("the ring is %q: the write failed, so it does not have the revocation yet", got)
+	}
+
+	// The store writes again: the Revoke made again records the revocation.
+	e.items.FailWrites.Store(false)
+	if err := e.revoke(srv, pair.GetKid()); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.states(pair.GetGeneration()); got != "g0:revoked" {
+		t.Fatalf("the ring is %q after the Revoke made again", got)
+	}
 }
 
 // sealRevokeReasons are the reasons of the facts of the calls to the seal block's RevokeWrapped for a kid, in order: "" is a call that the

@@ -124,6 +124,41 @@ func TestTheMinterAndTheServerThatHostsItsSealBlockHardenTheProcess(t *testing.T
 	}
 }
 
+// TestAProcessThatHostsASealBlockHardensItself: with --key-socket the main hosts a seal block in its own process (seal.New ensures its
+// wrapping key and the block may open keys there), so it hardens the process first whatever the declaration holds, a wrapped-pair ring or
+// none (record 0049, record 0056). The hook of the no-swap path is registered before the hardening, so that no window is open without it.
+func TestAProcessThatHostsASealBlockHardensItself(t *testing.T) {
+	dir := shortDir(t)
+	decl := declarationFile(t, dir) // the kit's purposes: keys of the key port, rings of slots, no wrapped pair
+	args := []string{"--socket", dir + "/t", "--purposes", decl, "--key-socket", dir + "/k", "--store-socket", dir + "/s", "--installation", "i"}
+	oldHarden, oldHook := hardenProcess, onSwapLoss
+	t.Cleanup(func() { hardenProcess, onSwapLoss = oldHarden, oldHook })
+	var order []string
+	onSwapLoss = func(func(error)) { order = append(order, "hook") }
+	attempt := func(fail bool) (int, string) {
+		order = nil
+		hardenProcess = func() (harden.Report, error) {
+			order = append(order, "harden")
+			if fail {
+				return harden.Report{}, errors.New("the memory cannot be locked")
+			}
+			return harden.Report{Steps: []string{"dumpable: set"}}, nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var errb bytes.Buffer
+		code := serve(ctx, slices.Clone(args), &errb)
+		return code, errb.String()
+	}
+	code, msg := attempt(true)
+	if code != 1 || !slices.Equal(order, []string{"hook", "harden"}) || !strings.Contains(msg, "the memory cannot be locked") {
+		t.Fatalf("a host of a seal block over --key-socket, a step failing: exit %d, order %q, %q; want exit 1, the hook and then the hardening, and the step's error", code, order, msg)
+	}
+	if _, msg := attempt(false); !slices.Equal(order, []string{"hook", "harden"}) || !strings.Contains(msg, "process hardened: dumpable: set") {
+		t.Fatalf("a host of a seal block over --key-socket, all steps applied: order %q, %q; want the hook, the hardening and the report in the start line", order, msg)
+	}
+}
+
 // wrappedDeclaration is a declaration of one working purpose with a wrapped-pair ring.
 func wrappedDeclaration(t *testing.T, dir string) string {
 	t.Helper()
@@ -258,6 +293,11 @@ func keysAndStore(t *testing.T, dir string) (string, string) {
 }
 
 func TestServeHostsASealBlockAndPassesTheKit(t *testing.T) {
+	// The main hardens a process that hosts a seal block; the test's own process must not be closed to dumps or locked in memory.
+	oldHarden, oldHook := hardenProcess, onSwapLoss
+	t.Cleanup(func() { hardenProcess, onSwapLoss = oldHarden, oldHook })
+	hardenProcess = func() (harden.Report, error) { return harden.Report{Steps: []string{"stubbed"}}, nil }
+	onSwapLoss = func(func(error)) {}
 	dir := shortDir(t)
 	k, s := keysAndStore(t, dir)
 	client := serveIn(t, "--socket", filepath.Join(dir, "t"), "--purposes", declarationFile(t, dir), "--key-socket", k, "--store-socket", s, "--installation", "thin-main-test")

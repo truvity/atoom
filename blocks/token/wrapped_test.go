@@ -84,6 +84,12 @@ type wrappedEnv struct {
 // pairs for the token block runs (token.SealPurposes, and the root that token.SealRoot names).
 func (e *wrappedEnv) sealHost(root *tokentest.Root, purposes []token.Purpose) (sealv1alpha1connect.SealServiceClient, error) {
 	e.t.Helper()
+	return e.sealHostAt(root, purposes, e.clock.now)
+}
+
+// sealHostAt is sealHost with a clock of its own: the seal block of a process whose clock is not the environment's.
+func (e *wrappedEnv) sealHostAt(root *tokentest.Root, purposes []token.Purpose, now func() time.Time) (sealv1alpha1connect.SealServiceClient, error) {
+	e.t.Helper()
 	sps, err := token.SealPurposes(purposes)
 	if err != nil {
 		e.t.Fatal(err)
@@ -110,7 +116,7 @@ func (e *wrappedEnv) sealHost(root *tokentest.Root, purposes []token.Purpose) (s
 	}
 	sb, err := seal.New(context.Background(), seal.Options{
 		Keys: kc, Items: storev1alpha1connect.NewItemServiceClient(shc, "http://store", call.ClientOptions()...), Purposes: sps, Rules: rules,
-		Installation: wrappedInst, RootPurpose: name, Now: e.clock.now, WrappedKeyTTL: time.Hour,
+		Installation: wrappedInst, RootPurpose: name, Now: now, WrappedKeyTTL: time.Hour,
 	})
 	if err != nil {
 		return nil, err
@@ -481,6 +487,148 @@ func TestAServerWithNoMinterSignsNothingPastItsGeneration(t *testing.T) {
 		t.Fatalf("the ring is %q", got)
 	}
 	e.mustSign()
+}
+
+// Two servers share one ring item, and one's clock is ahead of the other's by less than token.SealOverlap. At the turn of the generation
+// the server that is ahead activates the next pair, and with an Overlap of 0 it would retire the earlier one at once. The server that is
+// behind keeps signing with the earlier generation until its own clock reaches the start of the next one, and never hands its seal block
+// a generation that has not started there; the earlier pair retires once its seal window has ended on the clock of the node that moves it.
+func TestAServerWhoseClockIsBehindSignsWithTheGenerationThatHoldsOnItsClock(t *testing.T) {
+	e := newWrapped(t, func(p *token.Purpose) { p.Ring.Overlap = 0 })
+	const skew = 2 * time.Second
+	ahead := func() time.Time { return e.clock.now().Add(skew) }
+	host, err := e.sealHostAt(e.serveRoot, []token.Purpose{e.purpose}, ahead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	early, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Clock, o.Seal = ahead, host })
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := e.generation()
+	first := e.mustSign()
+	if res := mustSignAs(t, early); res.GetKid() != first.GetKid() {
+		t.Fatal("the two servers sign with two pairs inside one generation")
+	}
+
+	// 23:40: the minter makes the next generation.
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	e.reconcile(e.minter)
+	// The server that is ahead reaches midnight: it activates the next pair and signs with it.
+	e.clock.add(20*time.Minute - skew)
+	next := mustSignAs(t, early)
+	if next.GetKid() == first.GetKid() {
+		t.Fatal("the server that is ahead did not move to the next generation at its midnight")
+	}
+	// The server that is behind is at 23:59:58: it signs, with the earlier generation, whose window its seal block holds.
+	res, err := e.sign(e.server)
+	if err != nil {
+		t.Fatalf("the server that is behind, %v before its midnight: %v", skew, err)
+	}
+	if res.GetKid() != first.GetKid() {
+		t.Fatal("the server that is behind signed with a generation that has not started on its clock")
+	}
+	// At its own midnight it moves to the next generation.
+	e.clock.add(skew)
+	if res := e.mustSign(); res.GetKid() != next.GetKid() {
+		t.Fatal("the server that is behind did not move to the next generation at its midnight")
+	}
+	if got := e.states(base); got != "g0:active g1:active" {
+		t.Fatalf("at midnight the ring is %q, want the earlier generation still active for the seal overlap", got)
+	}
+	// Once the earlier generation's seal window has ended, it retires.
+	e.clock.add(token.SealOverlap)
+	e.reconcile(e.server)
+	if got := e.states(base); got != "g0:retiring g1:active" {
+		t.Fatalf("after the seal overlap the ring is %q", got)
+	}
+}
+
+// A server over --seal-socket picks the next pair at its own start of the generation, and a seal host whose clock is behind refuses that
+// generation (failed_precondition, reason generation) until its own clock reaches the start. Inside token.SealOverlap of the start the
+// server signs with the earlier pair instead, which is still active and inside its seal window; once the seal host's clock reaches the
+// start, the next pair signs.
+func TestAServerWhoseSealHostIsBehindSignsWithTheEarlierPairAtTheTurn(t *testing.T) {
+	e := newWrapped(t, func(p *token.Purpose) { p.Ring.Overlap = 0 })
+	const skew = 2 * time.Second
+	behind := func() time.Time { return e.clock.now().Add(-skew) }
+	host, err := e.sealHostAt(e.serveRoot, []token.Purpose{e.purpose}, behind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Seal = host })
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := mustSignAs(t, late)
+	normal := e.lastSignFact()
+	if normal.Kid != first.GetKid() || normal.Reason != "" || normal.RefusedGeneration != 0 {
+		t.Fatalf("a sign inside the seal host's window made the fact %+v, want no fallback", normal)
+	}
+
+	// 23:40: the minter makes the next generation. Midnight on the server's clock, 23:59:58 on its seal host's.
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	e.reconcile(e.minter)
+	e.clock.add(20 * time.Minute)
+	res, err := e.sign(late)
+	if err != nil {
+		t.Fatalf("the server whose seal host is %v behind, at its midnight: %v", skew, err)
+	}
+	if res.GetKid() != first.GetKid() {
+		t.Fatal("the server signed with the next pair, which its seal host refuses")
+	}
+	// The fallback is a fact of its own: the earlier generation that signed and the newer one that the seal host refused.
+	fallback := e.lastSignFact()
+	if fallback.Kid != first.GetKid() || fallback.Reason != token.ReasonFallback || fallback.Generation != normal.Generation ||
+		fallback.RefusedGeneration != normal.Generation+1 {
+		t.Fatalf("the fallback made the fact %+v, want reason %q, generation %d and refused generation %d", fallback, token.ReasonFallback,
+			normal.Generation, normal.Generation+1)
+	}
+	if _, err := late.Verify(context.Background(), connect.NewRequest(&tokenv1alpha1.VerifyRequest{Token: res.GetToken()})); err != nil {
+		t.Fatalf("the token of the earlier pair at the turn: %v", err)
+	}
+	// Once the seal host's clock reaches midnight, the next pair signs, and the fact is a sign with no fallback.
+	e.clock.add(skew)
+	next := mustSignAs(t, late)
+	if next.GetKid() == first.GetKid() {
+		t.Fatal("the server did not move to the next pair once its seal host reached the start")
+	}
+	if ev := e.lastSignFact(); ev.Kid != next.GetKid() || ev.Reason != "" || ev.RefusedGeneration != 0 || ev.Generation != fallback.RefusedGeneration {
+		t.Fatalf("the sign by the next pair made the fact %+v, want generation %d and no fallback", ev, fallback.RefusedGeneration)
+	}
+}
+
+// lastSignFact is the last token.sign fact of the environment's blocks.
+func (e *wrappedEnv) lastSignFact() token.Event {
+	e.t.Helper()
+	for i := len(e.events) - 1; i >= 0; i-- {
+		if e.events[i].Action == token.EventSign {
+			return e.events[i]
+		}
+	}
+	e.t.Fatal("no token.sign fact")
+	return token.Event{}
+}
+
+// A seal host further behind than token.SealOverlap is not covered: past the allowance the server does not fall back, and the refusal of
+// the seal block reaches the caller as the seal block's (unavailable, reason seal).
+func TestAServerDoesNotFallBackPastTheSealOverlap(t *testing.T) {
+	e := newWrapped(t, func(p *token.Purpose) { p.Ring.Overlap = 0 })
+	skew := token.SealOverlap + time.Second
+	host, err := e.sealHostAt(e.serveRoot, []token.Purpose{e.purpose}, func() time.Time { return e.clock.now().Add(-skew) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, err := e.block(token.RoleServer, e.serveRoot, func(o *token.Options) { o.Seal = host })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSignAs(t, late)
+	e.clock.add(11*time.Hour + 40*time.Minute)
+	e.reconcile(e.minter)
+	e.clock.add(20*time.Minute + token.SealOverlap)
+	_, err = e.sign(late)
+	wantRefusal(t, err, connect.CodeUnavailable, token.ReasonSeal)
 }
 
 func TestRevokingAWrappedPairStopsEveryNextSignature(t *testing.T) {
@@ -1274,8 +1422,8 @@ func TestAServerRefusesASealBlockThatDoesNotFitTheRing(t *testing.T) {
 		{"another algorithm", of(func(p *sealv1alpha1.PurposeInfo) { p.Algorithm = purpose.ES384 })},
 		{"another interval", of(func(p *sealv1alpha1.PurposeInfo) { p.IntervalSeconds = 3600 })},
 		{"an overlap a second over the allowance for clock skew", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = uint32(token.SealOverlap/time.Second) + 1 })},
-		// The ring's own overlap (two minutes here) is longer than the allowance: the ring never signs after its generation ends, so the
-		// seal block's window must not run on for it.
+		// The ring's own overlap (two minutes here) is longer than the allowance: the ring signs after its generation ends only within the
+		// allowance, so the seal block's window must not run on for it.
 		{"an overlap of the ring's own, longer than the allowance", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 120 })},
 		{"an overlap of a day", of(func(p *sealv1alpha1.PurposeInfo) { p.OverlapSeconds = 86400 })},
 	} {
