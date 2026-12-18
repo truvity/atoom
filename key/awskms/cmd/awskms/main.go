@@ -19,15 +19,16 @@
 // ATOOM_KEY_AWSKMS_ARGS, a JSON array, on /tmp/atoom/key-awskms.sock unless they name --socket, registers with the Extensions API once the
 // socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 //
-// When the declaration holds a ROOT purpose with decrypt or encrypt, serve first hardens the process (github.com/truvity/atoom/common/harden,
-// records 0049 and 0055): Decrypt and GenerateDataKey answer working keys in the clear, and they pass through this process. It is
+// When the declaration brings key material into this process, serve first hardens it (github.com/truvity/atoom/common/harden, records
+// 0049 and 0055): a ROOT purpose with decrypt or encrypt (Decrypt and GenerateDataKey answer working keys in the clear), or any purpose
+// that allows agree (Ecdh is KMS DeriveSharedSecret, which answers the raw ECDH shared secret, from which the host derives its keys). It is
 // non-dumpable, writes no core file, has no heap profile or debug endpoint, and keeps its memory out of swap: all of it locked, or, where
 // the lock is refused for want of a limit or a privilege, a host with no swap or a cgroup that cannot swap, which a watcher keeps checking.
 // A step that fails ends the main with status 1 before the AWS client is made, so a host that has swap needs RLIMIT_MEMLOCK unlimited or
 // CAP_IPC_LOCK; on a system other than Linux such a declaration does not start. When the watcher finds swap, the main stops serving and
 // exits with status 70. The hardening runs inside serve, after the declaration is read, so the Lambda extension, whose flags come from
-// ATOOM_KEY_AWSKMS_ARGS, is hardened the same way before its socket answers. A declaration of signing and agreement keys only sees no key
-// material and is not hardened, and version never is.
+// ATOOM_KEY_AWSKMS_ARGS, is hardened the same way before its socket answers. A declaration of signing keys only is not hardened, because a
+// signature is not a secret, and neither is a root or an agreement key that allows no operation; version never is.
 package main
 
 import (
@@ -136,10 +137,10 @@ func serve(args []string, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// A root that decrypts or encrypts puts working keys in the clear through this process (Decrypt and GenerateDataKey answer
-	// plaintext), so the process is hardened before the client is made (records 0049 and 0055). A declaration of signing and agreement
-	// keys only sees no key material, and is not hardened.
-	if opensKeys(decls) {
+	// A root that decrypts or encrypts, or a purpose that agrees, puts key material in the clear through this process (Decrypt and
+	// GenerateDataKey answer working keys, DeriveSharedSecret the shared secret), so the process is hardened before the client is made
+	// (records 0049 and 0055). A declaration of signing keys only sees no secret, and is not hardened.
+	if bringsKeyMaterial(decls) {
 		// When the watcher of the no-swap path finds swap (harden.OnSwapLoss), the main says so and stops serving; the process exits
 		// right after, with harden.ExitCodeSwapLoss. Registered before Process, so that no window is open without it.
 		onSwapLoss(func(reason error) {
@@ -171,10 +172,15 @@ func serve(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// opensKeys says whether the declaration holds a ROOT purpose that allows decrypt or encrypt: the purposes whose calls answer key
-// material in the clear (Decrypt, GenerateDataKey), or take it (Encrypt), through this process.
-func opensKeys(decls []purpose.Declaration) bool {
+// bringsKeyMaterial says whether the declaration lets a call carry key material in the clear through this process: a ROOT purpose that
+// allows decrypt or encrypt (Decrypt and GenerateDataKey answer working keys, Encrypt takes them), or any purpose that allows agree
+// (Ecdh is DeriveSharedSecret, which answers the raw ECDH shared secret, from which the host derives its keys). A signature is not a
+// secret, so a declaration of signing keys only brings none, and neither does a key that allows no operation.
+func bringsKeyMaterial(decls []purpose.Declaration) bool {
 	for _, d := range decls {
+		if d.Allows(purpose.Agree) {
+			return true
+		}
 		if d.Algorithm == purpose.ROOT && (d.Allows(purpose.Decrypt) || d.Allows(purpose.Encrypt)) {
 			return true
 		}

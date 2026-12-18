@@ -18,6 +18,17 @@ import (
 	atoomsocket "github.com/truvity/atoom/socket"
 )
 
+// TestMain keeps the test binary from hardening itself: the kit's declaration allows agree, so every test that serves it would call
+// harden.Process, which would lock the memory of the test process and make it non-dumpable. A stand-in that succeeds is the default; a
+// test that watches the hardening replaces it (stubHarden) and puts this one back.
+func TestMain(m *testing.M) {
+	hardenProcess = func() (harden.Report, error) {
+		return harden.Report{Steps: []string{"stand-in of the tests"}, MemoryPath: harden.MemoryMlocked}, nil
+	}
+	onSwapLoss = func(func(error)) {}
+	os.Exit(m.Run())
+}
+
 // spy records, in order, what the main did of what the tests watch: "hook" when it registered the swap-loss hook, "harden" when it
 // called the hardening, "client" when it made the AWS client.
 type spy struct{ events []string }
@@ -80,17 +91,27 @@ func declarationFile(t *testing.T, decls []purpose.Declaration) string {
 
 var (
 	signing    = purpose.Declaration{Name: "client-assertion", Algorithm: purpose.ES256, Operations: []purpose.Operation{purpose.Sign}}
+	signing384 = purpose.Declaration{Name: "identity-header", Algorithm: purpose.ES384, Operations: []purpose.Operation{purpose.Sign}}
 	serverRoot = purpose.Declaration{Name: "root", Algorithm: purpose.ROOT, Operations: []purpose.Operation{purpose.Decrypt}}
+	agreement  = purpose.Declaration{Name: "wrapping", Algorithm: purpose.ECDHP384, Operations: []purpose.Operation{purpose.Agree}}
 )
 
-// A declaration that holds a ROOT purpose with decrypt or encrypt puts working keys in the clear through this process (Decrypt and
-// GenerateDataKey answer plaintext), so the main hardens it before it opens anything (record 0049, record 0055), and a step that fails
-// ends it with status 1 before the AWS client is made.
-func TestARootDeclarationThatOpensKeysHardensTheProcessFirst(t *testing.T) {
-	for name, ops := range map[string][]purpose.Operation{
-		"decrypt": {purpose.Decrypt}, "encrypt": {purpose.Encrypt}, "both": {purpose.Encrypt, purpose.Decrypt},
+// A declaration that brings key material into this process hardens it before it opens anything (records 0049 and 0055), and a step that
+// fails ends it with status 1 before the AWS client is made: a ROOT purpose with decrypt or encrypt (Decrypt and GenerateDataKey answer
+// working keys in the clear), and any purpose that allows agree (DeriveSharedSecret answers the raw ECDH shared secret, from which the
+// host derives its keys), alone or beside signing purposes.
+func TestADeclarationThatBringsKeyMaterialHardensTheProcessFirst(t *testing.T) {
+	root := func(ops ...purpose.Operation) purpose.Declaration {
+		return purpose.Declaration{Name: "root", Algorithm: purpose.ROOT, Operations: ops}
+	}
+	for name, decls := range map[string][]purpose.Declaration{
+		"a decrypting root":           {signing, root(purpose.Decrypt)},
+		"an encrypting root":          {signing, root(purpose.Encrypt)},
+		"a root that does both":       {signing, root(purpose.Encrypt, purpose.Decrypt)},
+		"agree only":                  {agreement},
+		"sign and agree":              {signing, agreement},
+		"agree and a decrypting root": {agreement, root(purpose.Decrypt)},
 	} {
-		decls := []purpose.Declaration{signing, {Name: "root", Algorithm: purpose.ROOT, Operations: ops}}
 		args := []string{"serve", "--socket", filepath.Join(t.TempDir(), "s"), "--purposes", declarationFile(t, decls)}
 		t.Run(name+" refused", func(t *testing.T) {
 			s := stubHarden(t, true)
@@ -155,12 +176,13 @@ func TestTheLambdaExtensionHardensBeforeItMakesAClient(t *testing.T) {
 	}
 }
 
-// A declaration with no root that opens keys (signing and agreement only, or a root with no operation) never sees a working key in the
-// clear, so the main does not harden: the signing use and the darwin tarball keep working.
-func TestADeclarationThatOpensNoKeyDoesNotHarden(t *testing.T) {
+// A declaration that brings no key material (signing only: a signature is not a secret; or a root or an agreement key that allows no
+// operation) never sees a key in the clear, so the main does not harden: signing through KMS and the darwin tarball keep working.
+func TestADeclarationThatBringsNoKeyMaterialDoesNotHarden(t *testing.T) {
 	for name, decls := range map[string][]purpose.Declaration{
-		"signing only":             {signing, {Name: "wrapping", Algorithm: purpose.ECDHP384, Operations: []purpose.Operation{purpose.Agree}}},
-		"a root with no operation": {signing, {Name: "root", Algorithm: purpose.ROOT, Operations: []purpose.Operation{}}},
+		"sign only":                          {signing, signing384},
+		"a root with no operation":           {signing, {Name: "root", Algorithm: purpose.ROOT, Operations: []purpose.Operation{}}},
+		"an agreement key with no operation": {signing, {Name: "wrapping", Algorithm: purpose.ECDHP384, Operations: []purpose.Operation{}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := stubHarden(t, true)
@@ -173,7 +195,8 @@ func TestADeclarationThatOpensNoKeyDoesNotHarden(t *testing.T) {
 	}
 }
 
-// The kit's signing declaration serves on the socket with a hardening that would refuse: it is never asked.
+// A sign-only declaration serves on the socket with a hardening that would refuse: it is never asked. (serveWith puts the kit's
+// declaration first; the later --purposes wins, as the flag package keeps the last value.)
 func TestASigningDriverServesWithoutHardening(t *testing.T) {
 	old := hardenProcess
 	t.Cleanup(func() { hardenProcess = old })
@@ -182,7 +205,7 @@ func TestASigningDriverServesWithoutHardening(t *testing.T) {
 		calls++
 		return harden.Report{}, errors.New("refused")
 	}
-	_, stop := serveWith(t)
+	_, stop := serveWith(t, "--purposes", declarationFile(t, []purpose.Declaration{signing, signing384}))
 	if code := stop(); code != 0 || calls != 0 {
 		t.Fatalf("exit %d, %d hardenings; want 0 and none", code, calls)
 	}
