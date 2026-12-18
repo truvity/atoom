@@ -297,13 +297,19 @@ impl Store {
         let this = self.clone();
         tokio::spawn(async move {
             loop {
-                let next = match stream.message().await {
-                    Ok(Some(m)) => Ok(m.to_owned_message()),
-                    Ok(None) => return,
-                    Err(e) => Err(this.tail_error(&e)),
+                // The consumer going away (the watch ended) ends the task at once, even while the driver has no row to give: the
+                // stream is dropped with the task, and the driver stops serving the tail. Waiting for the next row instead would keep
+                // a quiet log's tail open until a row came, which might be never.
+                let next = tokio::select! {
+                    m = stream.message() => match m {
+                        Ok(Some(m)) => Ok(m.to_owned_message()),
+                        Ok(None) => return,
+                        Err(e) => Err(this.tail_error(&e)),
+                    },
+                    () = tx.closed() => return,
                 };
                 let failed = next.is_err();
-                // The consumer is gone (the watch ended): stop reading, and the driver's stream is dropped.
+                // The consumer is gone while the row waited for room: stop reading, and the driver's stream is dropped.
                 if tx.send(next).await.is_err() || failed {
                     return;
                 }
@@ -329,6 +335,22 @@ impl Engine for Store {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use atoom_store::atoom::store::v1alpha1::{
+        AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, ItemGetRequest,
+        ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse, TailLogRequest,
+        TailLogResponse, TransactRequest, TransactResponse,
+    };
+    use connectrpc::{
+        ConnectError, RequestContext, Response, Router, ServiceRequest, ServiceResult,
+        ServiceStream,
+    };
+
     use super::*;
 
     #[test]
@@ -336,5 +358,103 @@ mod tests {
         assert_eq!(condition_index("conditions[3]"), Some(3));
         assert_eq!(condition_index("conditions[x]"), None);
         assert_eq!(condition_index("puts[0]"), None);
+    }
+
+    /// Set when the stub's tail stream is dropped: the driver's end of the `TailLog` call is gone.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// A driver whose `TailLog` opens and never yields a row, as the log of a store nobody writes to.
+    struct SilentTail(Arc<AtomicBool>);
+
+    fn stub() -> ConnectError {
+        ConnectError::new(ErrorCode::Unimplemented, "stub")
+    }
+
+    #[allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; the concrete type is fine
+    impl ItemService for SilentTail {
+        async fn capabilities(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, CapabilitiesRequest>,
+        ) -> ServiceResult<CapabilitiesResponse> {
+            Err(stub())
+        }
+
+        async fn get(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, ItemGetRequest>,
+        ) -> ServiceResult<ItemGetResponse> {
+            Err(stub())
+        }
+
+        async fn query(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, QueryRequest>,
+        ) -> ServiceResult<QueryResponse> {
+            Err(stub())
+        }
+
+        async fn transact(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, TransactRequest>,
+        ) -> ServiceResult<TransactResponse> {
+            Err(stub())
+        }
+
+        async fn add(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, AddRequest>,
+        ) -> ServiceResult<AddResponse> {
+            Err(stub())
+        }
+
+        async fn tail_log(
+            &self,
+            _ctx: RequestContext,
+            _request: ServiceRequest<'_, TailLogRequest>,
+        ) -> ServiceResult<ServiceStream<TailLogResponse>> {
+            let guard = Dropped(Arc::clone(&self.0));
+            Response::stream_ok(Box::pin(futures::stream::unfold(
+                guard,
+                |guard| async move {
+                    std::future::pending::<()>().await;
+                    Some((Ok(TailLogResponse::default()), guard))
+                },
+            )))
+        }
+    }
+
+    /// A watch that ends drops its rows: the tail task stops at once and drops the driver's stream, even when the log never yields
+    /// another row. It used to wait in the stream for a row that might never come, so the driver kept serving the tail.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_tail_drops_the_drivers_stream() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let router = Arc::new(SilentTail(Arc::clone(&dropped))).register(Router::new());
+        let store = Store::new(&Binding::new(atoom_socket::in_process(router)), "temp");
+        let rows = store.tail_log(0, 0).await.expect("the tail opens");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "the stream is open while its rows are"
+        );
+        drop(rows);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !dropped.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the driver's tail stream outlived the watch that read it"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }

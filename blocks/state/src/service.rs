@@ -763,9 +763,11 @@ impl StateBlock {
         id.strip_prefix(caller).is_some_and(|r| r.starts_with('/'))
     }
 
-    /// A call the rules allowed to the caller's own ids only names an id that is not one: `permission_denied`/`rule` at the id.
-    fn own_id_check(allow: Allow, id: &str, caller: &str, path: String) -> Res<()> {
-        if allow == Allow::OwnIds && !Self::is_own(id, caller) {
+    /// A call of a self-scoped kind, or one the rules allowed to the caller's own ids only (record 0031), names an id that is not the
+    /// caller's own: `permission_denied`/`rule` at the id. The kind's flag holds whatever the rules hook answers, as it does for a
+    /// listing and a watch ([`Self::own_ids`]).
+    fn own_id_check(kind: &Kind, allow: Allow, id: &str, caller: &str, path: String) -> Res<()> {
+        if (kind.self_scoped || allow == Allow::OwnIds) && !Self::is_own(id, caller) {
             return Err(refuse(ErrorCode::PermissionDenied, "rule", path));
         }
         Ok(())
@@ -791,7 +793,7 @@ impl StateBlock {
             r.verb = Some(Verb::Get);
             r
         };
-        Self::own_id_check(allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
+        Self::own_id_check(t.kind, allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
         let item = match t.kind.class {
             Class::CLASS_DURABLE | Class::CLASS_TEMP | Class::CLASS_COUNTER => {
                 let key = address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id);
@@ -915,7 +917,7 @@ impl StateBlock {
                     authorization: &req.authorization,
                 })
                 .await?;
-            Self::own_id_check(allow, &t.id, caller, format!("{field}.id"))
+            Self::own_id_check(t.kind, allow, &t.id, caller, format!("{field}.id"))
                 .map_err(|r| blame(r, Some(verb)))?;
             let key = address::key(&self.scope, &t.tenant, &t.kind.segment, &t.id);
             if !keys.insert(key.clone()) {
@@ -1576,7 +1578,7 @@ impl StateBlock {
                 authorization: &req.authorization,
             })
             .await?;
-        Self::own_id_check(allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
+        Self::own_id_check(t.kind, allow, &t.id, caller, "address.id".to_owned()).map_err(blame)?;
         if req.delta < 1 {
             return Err(blame(refuse(
                 ErrorCode::InvalidArgument,

@@ -163,7 +163,9 @@ fn verb_of(word: &str) -> Option<Verb> {
 ///   when the guard admitted it.
 /// - A rule names a caller of the file, a kind by its name (`AuditLog`) and the verbs it allows: `get`,
 ///   `list`, `watch`, `create`, `update`, `delete`, `apply`, `count`; `describe` is a rule with no kind. `own_ids` narrows the rule to
-///   the caller's own ids ([`Allow::OwnIds`], record 0031). A caller, kind and verb is allowed by one rule at most. A counter kind takes
+///   the caller's own ids ([`Allow::OwnIds`], record 0031). On a self-scoped kind every rule is narrowed so for a call that names an id
+///   (`get`, `create`, `update`, `delete`, `apply`, `count`), `own_ids` or not: the kind's ids start with an owner's name, and the file
+///   checks whose. A caller, kind and verb is allowed by one rule at most. A counter kind takes
 ///   `get`, `list`, `delete` and `count`, and only a counter kind takes `count` (record 0041); [`RulesFile::check`] holds the file to
 ///   it.
 /// - Everything else is refused, `permission_denied` with the rule [`RULE`]. The rules do not read a write's `authorization`.
@@ -291,9 +293,14 @@ struct FileRules(Arc<RulesFile>);
 
 impl Rules for FileRules {
     fn check<'a>(&'a self, call: Call<'a>) -> BoxFuture<'a, Result<Allow, Refusal>> {
+        // A self-scoped kind's ids start with an owner's name, and the rules hook checks whose (record 0031): a call that names an id
+        // of such a kind is allowed to the caller's own ids only, whatever the rule says. A listing and a watch name no id; the block
+        // narrows them by the kind's flag.
+        let self_scoped = call.id.is_some() && call.kind.is_some_and(|k| k.self_scoped);
         let r = self
             .0
             .allows(call.caller, call.kind.map(|k| k.name.as_str()), call.verb)
+            .map(|allow| if self_scoped { Allow::OwnIds } else { allow })
             .ok_or_else(|| Refusal::denied(RULE));
         Box::pin(async move { r })
     }
@@ -502,6 +509,62 @@ mod tests {
                 .check(call("writer", Verb::Describe, None))
                 .await
                 .is_err()
+        );
+    }
+
+    /// A self-scoped kind's ids start with an owner's name, and the rules file checks whose: a rule of it without `own_ids` still
+    /// allows a call that names an id to the caller's own ids only, so that alice cannot write or read `bob/lock`. A kind that is not
+    /// self-scoped keeps the allow of its rule.
+    #[tokio::test]
+    async fn a_rule_of_a_self_scoped_kind_allows_the_callers_own_ids_only() {
+        let f = Arc::new(
+            RulesFile::parse(
+                br#"{
+                    "callers": [{"name": "alice", "uid": 1}, {"name": "bob", "uid": 2}],
+                    "rules": [
+                        {"caller": "alice", "kind": "Claim", "verbs": ["get", "list", "watch", "create", "update", "delete", "apply"]},
+                        {"caller": "alice", "kind": "Note", "verbs": ["get", "create"]}
+                    ]
+                }"#,
+            )
+            .unwrap(),
+        );
+        let reg = registry();
+        f.check(&reg).unwrap();
+        let rules = f.rules();
+        let claim = reg.by_segment("claim").unwrap();
+        assert!(claim.self_scoped, "the kit's Claim is self-scoped");
+        let call = |verb, kind, id| Call {
+            caller: "alice",
+            verb,
+            kind: Some(kind),
+            tenant: "",
+            id,
+            authorization: b"",
+        };
+        for verb in [
+            Verb::Get,
+            Verb::Create,
+            Verb::Update,
+            Verb::Delete,
+            Verb::Apply,
+        ] {
+            assert_eq!(
+                rules.check(call(verb, claim, Some("bob/lock"))).await,
+                Ok(Allow::OwnIds),
+                "{verb:?} of a self-scoped kind"
+            );
+        }
+        // A listing and a watch name no id: the block narrows them by the kind's flag.
+        assert_eq!(
+            rules.check(call(Verb::List, claim, None)).await,
+            Ok(Allow::Any)
+        );
+        let note = reg.by_segment("note").unwrap();
+        assert_eq!(
+            rules.check(call(Verb::Create, note, Some("bob/x"))).await,
+            Ok(Allow::Any),
+            "a kind that is not self-scoped"
         );
     }
 

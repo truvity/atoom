@@ -140,10 +140,10 @@ pub fn declaration() -> Declaration {
 }
 
 /// The kit's rules: deny by default. The writer may do everything to every kind but `Describe`; the reader may `Get` and `Describe`; the
-/// watcher may `Get`, `List` and `Watch`; alice and bob may do everything to the self-scoped kind, and write only ids under their own
-/// name (the rules hook checks whose, as record 0028 says); the tuner may do everything to the kind `note`, and the rules allow it its
-/// own ids only (record 0031). A write to an address of a tenant needs the authorization `tenant:<tenant>`, which the block hands over
-/// unread.
+/// watcher may `Get`, `List` and `Watch`; alice and bob may do everything to the self-scoped kind, and read and write only ids under
+/// their own name (the rules hook checks whose, as record 0028 says, and the block checks it again); the tuner may do everything to the
+/// kind `note`, and the rules allow it its own ids only (record 0031). A write to an address of a tenant needs the authorization
+/// `tenant:<tenant>`, which the block hands over unread.
 pub(crate) struct KitRules;
 
 impl Rules for KitRules {
@@ -167,7 +167,7 @@ impl Rules for KitRules {
                 return Err(Refusal::denied("kit-rule"));
             }
             if claim
-                && call.verb.writes()
+                && (call.verb.writes() || call.verb == Verb::Get)
                 && !call.id.is_some_and(|id| {
                     id.strip_prefix(call.caller)
                         .is_some_and(|r| r.starts_with('/'))
@@ -259,6 +259,9 @@ pub(super) struct Setup {
     pub(super) binding: Option<Client>,
     /// The config source and its documents; None for the kit's default documents.
     pub(super) config: Option<KitConfig>,
+    /// The host's rules hook answers [`Allow::Any`] to every call ([`AllowAll`]) instead of the kit's rules: the block's own checks
+    /// are all that stands.
+    pub(super) allow_all: bool,
 }
 
 impl Default for Setup {
@@ -267,7 +270,17 @@ impl Default for Setup {
             bookmark_every: crate::BOOKMARK_EVERY,
             binding: None,
             config: None,
+            allow_all: false,
         }
+    }
+}
+
+/// A rules hook that allows every call as asked: a host whose rules do not look at ids.
+pub(super) struct AllowAll;
+
+impl Rules for AllowAll {
+    fn check<'a>(&'a self, _call: Call<'a>) -> BoxFuture<'a, Result<Allow, Refusal>> {
+        Box::pin(async { Ok(Allow::Any) })
     }
 }
 
@@ -298,7 +311,12 @@ impl Host {
             Some(c) => c,
             None => KitConfig::new()?,
         };
-        let opts = Options::new(scope.clone(), KitRules, identify)
+        let opts = if setup.allow_all {
+            Options::new(scope.clone(), AllowAll, identify)
+        } else {
+            Options::new(scope.clone(), KitRules, identify)
+        };
+        let opts = opts
             .declare(declaration())
             // The kit binds store/memory, which is lossy, to the durable class on purpose (record 0017).
             .durable(Binding::new(bound.clone()).allow_lossy_for_durable())

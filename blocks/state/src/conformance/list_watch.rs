@@ -49,6 +49,11 @@ pub(super) async fn suite(store: &Client) -> Vec<Case> {
         run_case("list_by_declared_index", Box::pin(list_by_index(store))).await,
         run_case("self_scoped_listing", Box::pin(self_scoped(store))).await,
         run_case(
+            "self_scoped_ids_checked_by_the_block",
+            Box::pin(self_scoped_ids(store)),
+        )
+        .await,
+        run_case(
             "own_ids_by_the_rules",
             Box::pin(own_ids_by_the_rules(store)),
         )
@@ -960,6 +965,13 @@ async fn self_scoped(store: &Client) -> anyhow::Result<()> {
         "",
     )
     .context("the rules hook checks whose")?;
+    refused(
+        get(&h.rpc(Some(ALICE)), addr("", "claim", "bob/j0")).await,
+        ErrorCode::PermissionDenied,
+        "kit-own",
+        "",
+    )
+    .context("the rules hook checks whose id a read names")?;
     let alice = h.rpc(Some(ALICE));
     let l = list(&alice, listing("claim", "")).await?;
     let ids: Vec<_> = l.items.iter().map(id_of_item).collect();
@@ -995,6 +1007,69 @@ async fn self_scoped(store: &Client) -> anyhow::Result<()> {
         }
     }
     ensure!(w.quiet(SHORT).await, "more after alice's change");
+    Ok(())
+}
+
+/// A self-scoped kind keeps every caller to its own ids even under a host whose rules hook allows every call as asked (record 0031):
+/// the block itself refuses a `Get` and a write of another caller's id at the id, as it narrows a listing.
+async fn self_scoped_ids(store: &Client) -> anyhow::Result<()> {
+    let h = Host::start_with(
+        store,
+        Setup {
+            allow_all: true,
+            ..Setup::default()
+        },
+    )
+    .await?;
+    let (alice, bob) = (h.rpc(Some(ALICE)), h.rpc(Some(BOB)));
+    write(
+        &bob,
+        vec![op(WireVerb::CREATE, addr("", "claim", "bob/k"), b"h", 0)],
+        "",
+    )
+    .await
+    .context("bob writes his own id")?;
+    write(
+        &alice,
+        vec![op(WireVerb::CREATE, addr("", "claim", "alice/k"), b"h", 0)],
+        "",
+    )
+    .await
+    .context("alice writes her own id")?;
+    get(&alice, addr("", "claim", "alice/k"))
+        .await
+        .context("alice reads her own id")?;
+    refused(
+        get(&alice, addr("", "claim", "bob/k")).await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "address.id",
+    )
+    .context("a read of another's id")?;
+    for verb in [
+        WireVerb::CREATE,
+        WireVerb::UPDATE,
+        WireVerb::APPLY,
+        WireVerb::DELETE,
+    ] {
+        refused(
+            write(
+                &alice,
+                vec![op(verb, addr("", "claim", "bob/k"), b"x", 0)],
+                "",
+            )
+            .await,
+            ErrorCode::PermissionDenied,
+            "rule",
+            "operations[0].address.id",
+        )
+        .with_context(|| format!("{verb:?} of another's id"))?;
+    }
+    let held = get(&bob, addr("", "claim", "bob/k")).await?;
+    ensure!(
+        held.item.as_option().map(|i| i.value.as_slice()) == Some(b"h"),
+        "bob's item changed"
+    );
     Ok(())
 }
 

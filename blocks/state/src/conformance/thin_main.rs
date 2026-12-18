@@ -28,8 +28,8 @@ const CALLER: &str = "writer";
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The kit's rules file for the caller `name` of the uid `uid`: every verb on `Note`; `get` and `create` on `Setting`, its own ids
-/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; `get`, `list` and `count` on the counter kind `Hits`; every verb but `watch` and `apply` on the lease kind `Lease`; and
-/// `Describe`. Nothing on any other kind.
+/// only; `get` and `list` on `Plan`; `get` on `Rate` and `Token`; `get`, `list` and `count` on the counter kind `Hits`; every verb but `watch` and `apply` on the lease kind `Lease`;
+/// `Describe`; and every verb on the self-scoped kind `Claim`, without `own_ids`. Nothing on any other kind.
 fn rules(name: &str, uid: u32) -> serde_json::Value {
     serde_json::json!({
         "callers": [{"name": name, "uid": uid}],
@@ -42,6 +42,7 @@ fn rules(name: &str, uid: u32) -> serde_json::Value {
             {"caller": name, "kind": "Hits", "verbs": ["get", "list", "count"]},
             {"caller": name, "kind": "Lease", "verbs": ["get", "list", "create", "update", "delete"]},
             {"caller": name, "verbs": ["describe"]},
+            {"caller": name, "kind": "Claim", "verbs": ["get", "list", "watch", "create", "update", "delete", "apply"]},
         ],
     })
 }
@@ -269,6 +270,7 @@ pub async fn thin_main(binary: &Path, store: &Path) -> Vec<Case> {
         run_case("thin_main_verbs_and_versions", verbs(&served)).await,
         run_case("thin_main_deny_by_default", deny_by_default(&served)).await,
         run_case("thin_main_own_ids", own_ids(&served)).await,
+        run_case("thin_main_self_scoped", self_scoped(&served)).await,
         run_case("thin_main_count", count(&served)).await,
         run_case("thin_main_lease", lease(&served)).await,
         run_case("thin_main_watch_over_its_socket", Box::pin(watch(&served))).await,
@@ -458,6 +460,36 @@ async fn own_ids(s: &Served) -> anyhow::Result<()> {
         "operations[0].address.id",
     )
     .context("another id")
+}
+
+/// A rule of a self-scoped kind without `own_ids` still keeps the caller to its own ids: the rules file checks whose id a write or a
+/// `Get` names, as the kind's flag promises, so a create, an apply or a delete of another's id, and a read of one, are refused at the id.
+async fn self_scoped(s: &Served) -> anyhow::Result<()> {
+    let c = s.rpc();
+    let mine = addr("", "claim", "writer/lock");
+    let theirs = addr("", "claim", "other/lock");
+    write(&c, vec![op(WireVerb::CREATE, mine.clone(), b"v", 0)], "")
+        .await
+        .context("an id of the caller's own")?;
+    get(&c, mine)
+        .await
+        .context("a read of the caller's own id")?;
+    for verb in [WireVerb::CREATE, WireVerb::APPLY, WireVerb::DELETE] {
+        refused(
+            write(&c, vec![op(verb, theirs.clone(), b"v", 0)], "").await,
+            ErrorCode::PermissionDenied,
+            "rule",
+            "operations[0].address.id",
+        )
+        .with_context(|| format!("{verb:?} of another's id"))?;
+    }
+    refused(
+        get(&c, theirs).await,
+        ErrorCode::PermissionDenied,
+        "rule",
+        "address.id",
+    )
+    .context("a read of another's id")
 }
 
 /// A watch from a listing's point hears a write made after it, over the thin main's socket.

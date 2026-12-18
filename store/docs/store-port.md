@@ -54,7 +54,7 @@ A Go host that binds a store driver by name has the start hold it to these answe
 ## Time to live
 
 - **An item past its `expires_at` is absent** to a read, a listing and a condition, whatever the engine still holds. A put over it, not yet freed by a sweep, continues from its version, so a version never goes back.
-- **A sweeper frees the space** of expired items (rqlite's leader runs one; DynamoDB does it with its time to live). The sweep only frees space; correctness comes from the read-time check. An item with no expiry is never swept.
+- **A sweeper frees the space** of expired items (rqlite's leader runs one, postgres and memory run one on a timer; DynamoDB does it with its time to live). The sweep only frees space; correctness comes from the read-time check. An item with no expiry is never swept.
 - **The consumer sets every timestamp**, never the engine. A driver's clock only compares with `expires_at` and picks what to sweep. This matters for a replicated engine: a replica that computed its own `now` would disagree with the others.
 
 ## Counters
@@ -91,7 +91,7 @@ The exact shape was chosen in the pull request of the port call, to be settled a
 - **`QueryResponse.log_head`** is the newest sequence, read before the page, so a `TailLog` from it misses nothing the page shows. It is never 0: a log starts with a marker row at sequence 1.
 - **`TailLog` from 0** starts after the newest row at the time of the call. A sequence beyond the newest, or below the oldest the log keeps, is `failed_precondition` with the reason `sequence_expired`: a watcher must not resume where a change could be lost.
 - **The log has an epoch**, `QueryResponse.log_epoch`: a nonzero value the driver draws at random when it creates the log and keeps with the log. A log that is made again (a restore into a new database, a reset) begins its sequence again, so a saved sequence would name another position; the epoch tells them apart. A `TailLog` from a nonzero sequence is good only under the epoch that came with it: any other, an absent one included, is `sequence_expired`, and a stream ends with the same refusal if the log's epoch changes under it. A driver that cannot read an epoch refuses the call (`unavailable`) and never names a position without one.
-- **The log is kept for a bounded window** (the driver sets it; the rqlite driver: one hour by default, at most seven days) and the sweeper trims it. A trim raises a floor, and a tail behind the floor is `sequence_expired`.
+- **The log is kept for a bounded window** (the driver sets it; the rqlite, postgres and memory drivers: one hour by default, at most seven days) and the sweeper trims it. A trim raises a floor, and a tail behind the floor is `sequence_expired`.
 
 ## Refusals
 

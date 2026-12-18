@@ -32,6 +32,18 @@ use connectrpc::{
 const TAIL_BATCH: usize = 500;
 const TAIL_POLL: Duration = Duration::from_millis(50);
 
+/// How often the sweeper of a served engine runs unless the engine is told otherwise ([`MemoryEngine::with_sweep_interval`]): it frees
+/// the expired items and trims the change log. Thirty seconds, as the rqlite and postgres drivers sweep by default: a sweep frees an
+/// expired item, and a create over it then starts again at version 1, so a sweep that comes rarely keeps that rare.
+pub const DEFAULT_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the change log keeps a row unless the engine is told otherwise ([`MemoryEngine::with_log_retention`]): an hour, as the
+/// rqlite and postgres drivers keep it by default.
+pub const DEFAULT_LOG_RETENTION: Duration = Duration::from_secs(3600);
+
+/// The longest the change log keeps a row: seven days, as on the rqlite and postgres drivers.
+pub const MAX_LOG_RETENTION: Duration = Duration::from_secs(7 * 24 * 3600);
+
 /// How many of the newest idempotency keys of an item the driver keeps (record 0044): the add that records a key past it forgets the
 /// oldest of the item, and no add is refused for it. The capability `counter_idempotent_keys` says it.
 const IDEMPOTENT_KEYS: usize = 128;
@@ -112,6 +124,8 @@ struct LogRow {
     key: Vec<u8>,
     version: u64,
     deleted: bool,
+    /// When the row was written, by this process's clock: the trim of the log compares it with the retention.
+    logged_ms: i64,
 }
 
 struct State {
@@ -119,6 +133,12 @@ struct State {
     log: Vec<LogRow>,
     /// The epoch of the log: minted when the log is made, so a log made again has another one.
     epoch: u64,
+    /// The highest sequence the trim removed (0: none). It only grows; a tail from below it, or one that falls behind it, is
+    /// `sequence_expired`, as on the rqlite and postgres drivers.
+    floor: u64,
+    /// No item expires before this time (None: no item has an expiry). A bound, not always the earliest expiry: a sweep before it
+    /// has nothing to free and is skipped, so a tail's poll costs no walk of the items.
+    next_expiry: Option<i64>,
 }
 
 impl Default for State {
@@ -134,7 +154,10 @@ impl Default for State {
                 key: Vec::new(),
                 version: 0,
                 deleted: false,
+                logged_ms: now_ms(),
             }],
+            floor: 0,
+            next_expiry: None,
         }
     }
 }
@@ -144,13 +167,26 @@ impl State {
         self.items.get(key).filter(|r| r.live(now))
     }
 
+    /// The highest sequence the log has given out: its newest row, or the floor when the trim removed every row.
     fn head(&self) -> u64 {
-        self.log.last().map_or(0, |r| r.sequence)
+        self.log
+            .last()
+            .map_or(self.floor, |r| r.sequence.max(self.floor))
+    }
+
+    /// Notes the expiry of an item put in the map, so that the sweep runs by then.
+    fn expires(&mut self, expires_ms: Option<i64>) {
+        if let Some(e) = expires_ms {
+            self.next_expiry = Some(self.next_expiry.map_or(e, |n| n.min(e)));
+        }
     }
 
     /// Frees the expired items, as the sweeper of a real engine does, and logs the removal of each one that
-    /// was written with a log row. Expiry is a delete to a watcher.
+    /// was written with a log row. Expiry is a delete to a watcher. Before the earliest expiry it has nothing to do and walks nothing.
     fn sweep(&mut self, now: i64) {
+        if self.next_expiry.is_none_or(|e| e > now) {
+            return;
+        }
         let gone: Vec<Vec<u8>> = self
             .items
             .iter()
@@ -164,6 +200,25 @@ impl State {
                 self.append(&key, row.version, true);
             }
         }
+        self.next_expiry = self.items.values().filter_map(|r| r.expires_ms).min();
+    }
+
+    /// Trims the change log: the floor rises to the newest sequence logged before `cutoff`, then every row up to the floor goes.
+    /// Trimming up to a sequence keeps the log contiguous, as the rqlite and postgres drivers do; a row that the clock put out of order
+    /// waits for a later trim.
+    fn trim(&mut self, cutoff: i64) {
+        if let Some(old) = self
+            .log
+            .iter()
+            .take_while(|r| r.logged_ms < cutoff)
+            .last()
+            .map(|r| r.sequence)
+        {
+            self.floor = self.floor.max(old);
+        }
+        let floor = self.floor;
+        let gone = self.log.partition_point(|r| r.sequence <= floor);
+        self.log.drain(..gone);
     }
 
     fn append(&mut self, key: &[u8], version: u64, deleted: bool) {
@@ -173,21 +228,59 @@ impl State {
             key: key.to_vec(),
             version,
             deleted,
+            logged_ms: now_ms(),
         });
     }
 }
 
+/// A task that is aborted when its handle is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The item engine that keeps everything in memory.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MemoryEngine {
     state: Arc<Mutex<State>>,
+    retention: Duration,
+    sweep_every: Duration,
+}
+
+impl Default for MemoryEngine {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            retention: DEFAULT_LOG_RETENTION,
+            sweep_every: DEFAULT_SWEEP_INTERVAL,
+        }
+    }
 }
 
 impl MemoryEngine {
-    /// An empty engine.
+    /// An empty engine, whose change log keeps a row for [`DEFAULT_LOG_RETENTION`] and whose sweeper runs every
+    /// [`DEFAULT_SWEEP_INTERVAL`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How often the sweeper runs ([`Self::run_sweeper`]); at least a millisecond.
+    #[must_use]
+    pub fn with_sweep_interval(mut self, every: Duration) -> Self {
+        self.sweep_every = every.max(Duration::from_millis(1));
+        self
+    }
+
+    /// How long the change log keeps a row, at most [`MAX_LOG_RETENTION`] (a longer one is cut to it): the sweeper trims the rows older
+    /// than that and raises the floor, and a tail from below the floor is `sequence_expired`.
+    #[must_use]
+    pub fn with_log_retention(mut self, retention: Duration) -> Self {
+        self.retention = retention.min(MAX_LOG_RETENTION);
+        self
     }
 
     /// The ConnectRPC handler of this engine: register it on a server of the consumer's own, or serve it with [`Self::serve`].
@@ -210,7 +303,8 @@ impl MemoryEngine {
         self.serve_with(ServerConfig::new(socket), shutdown).await
     }
 
-    /// [`Self::serve`] with a configuration of the socket's own: its mode, its group and the callers it admits.
+    /// [`Self::serve`] with a configuration of the socket's own: its mode, its group and the callers it admits. The sweeper
+    /// ([`Self::run_sweeper`]) runs while the engine serves.
     ///
     /// # Errors
     ///
@@ -220,13 +314,32 @@ impl MemoryEngine {
         cfg: ServerConfig,
         shutdown: impl Future<Output = ()> + Send,
     ) -> anyhow::Result<()> {
+        // Aborted when this future ends or is dropped, so a serve that is dropped leaves no task behind.
+        let _sweeper = AbortOnDrop(tokio::spawn(self.clone().run_sweeper()));
         atoom_socket::serve(cfg, self.router(), shutdown).await
     }
 
-    /// One tick of the sweeper: frees the expired items and logs the removal of those that were logged. A real
-    /// engine runs it on a timer; here a tail runs it when it looks for rows, and a test may call it.
+    /// One tick of the sweeper: frees the expired items, logs the removal of those that were logged, and trims the change log past
+    /// its retention, raising its floor. [`Self::serve`] runs it on a timer ([`Self::with_sweep_interval`]); a consumer that serves
+    /// [`Self::router`] itself runs [`Self::run_sweeper`]; a test may call it to make an expired item leave its delete row at a moment
+    /// of its choosing.
     pub fn sweep(&self) {
-        self.lock().sweep(now_ms());
+        let now = now_ms();
+        let retention = i64::try_from(self.retention.as_millis()).unwrap_or(i64::MAX);
+        let mut st = self.lock();
+        st.sweep(now);
+        st.trim(now.saturating_sub(retention));
+    }
+
+    /// Runs [`Self::sweep`] at the sweep interval, for ever: spawn it beside a server of [`Self::router`], and abort it when the server
+    /// stops. [`Self::serve`] does both.
+    pub async fn run_sweeper(self) {
+        let mut tick = tokio::time::interval(self.sweep_every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            self.sweep();
+        }
     }
 
     /// Starts again with an empty engine and a new log: what a restore into a new database, or a reset of the log, does to
@@ -386,6 +499,7 @@ impl ItemService for MemoryEngine {
                 keys: Keys::default(),
             };
             written.push(row.item(&p.key));
+            st.expires(row.expires_ms);
             st.items.insert(p.key.clone(), row);
             if p.log {
                 st.append(&p.key, version, false);
@@ -439,6 +553,7 @@ impl ItemService for MemoryEngine {
             // one the version continues, as for a put.
             held => {
                 let version = held.map_or(1, |r| r.version + 1);
+                st.expires(expires_ms);
                 st.items.insert(
                     req.key.clone(),
                     Row {
@@ -475,51 +590,57 @@ impl ItemService for MemoryEngine {
             let head = st.head();
             let from = match request.from_sequence {
                 0 => head,
-                // The log keeps every row, so a sequence it holds is one it has reached. One it
-                // has not reached is refused like one it dropped: a change could be missed. So is
-                // one that belongs to another log: the same number names another position.
-                n if n > head || request.log_epoch != st.epoch => return Err(expired()),
+                // The log keeps the rows after its floor. A sequence below the floor was trimmed; one
+                // the log has not reached is refused like one it dropped: a change could be missed. So
+                // is one that belongs to another log: the same number names another position.
+                n if n < st.floor || n > head || request.log_epoch != st.epoch => {
+                    return Err(expired());
+                }
                 n => n,
             };
             (from, st.epoch)
         };
         let engine = self.clone();
-        // The state is the last sequence delivered, and whether the stream has ended with its refusal.
+        // The state is the last sequence delivered, the rows read and not yet delivered, and whether the stream has ended with its
+        // refusal.
         Response::stream_ok(futures::stream::unfold(
-            (from, false),
-            move |(last, ended)| {
+            (from, VecDeque::<TailLogResponse>::new(), false),
+            move |(mut last, mut queued, ended)| {
                 let engine = engine.clone();
                 async move {
                     if ended {
                         return None;
                     }
                     loop {
-                        let rows: Vec<TailLogResponse> = {
+                        if let Some(row) = queued.pop_front() {
+                            last = row.sequence;
+                            return Some((Ok(row), (last, queued, false)));
+                        }
+                        {
                             let mut st = engine.lock();
                             // The log was made again while the stream was open: its rows are not the ones this
-                            // stream follows, so it ends, and the watcher lists again.
-                            if st.epoch != epoch {
-                                return Some((Err(expired()), (last, true)));
+                            // stream follows, so it ends, and the watcher lists again. A floor above the last row
+                            // delivered is a tail that fell behind the retention: the rows it missed are gone.
+                            if st.epoch != epoch || st.floor > last {
+                                return Some((Err(expired()), (last, queued, true)));
                             }
+                            // Cheap before the earliest expiry: the sweeper frees the items on its timer, and this
+                            // only makes an expiry reach a watcher sooner.
                             st.sweep(now_ms());
                             let start = st.log.partition_point(|r| r.sequence <= last);
-                            st.log[start..]
-                                .iter()
-                                .take(TAIL_BATCH)
-                                .map(|r| TailLogResponse {
+                            queued.extend(st.log[start..].iter().take(TAIL_BATCH).map(|r| {
+                                TailLogResponse {
                                     sequence: r.sequence,
                                     key: r.key.clone(),
                                     version: r.version,
                                     deleted: r.deleted,
                                     ..TailLogResponse::default()
-                                })
-                                .collect()
-                        };
-                        if let Some(first) = rows.into_iter().next() {
-                            let sequence = first.sequence;
-                            return Some((Ok(first), (sequence, false)));
+                                }
+                            }));
                         }
-                        tokio::time::sleep(TAIL_POLL).await;
+                        if queued.is_empty() {
+                            tokio::time::sleep(TAIL_POLL).await;
+                        }
                     }
                 }
             },

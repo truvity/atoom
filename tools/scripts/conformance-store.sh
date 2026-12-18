@@ -66,8 +66,10 @@ run_kit() { # name socket durability
     "$bin/store-conformance" --socket "$2" --durability "$3" --counter-idempotent
 }
 
-# The memory driver.
-"$bin/store-memory" --socket "$tmp/memory.sock" &
+# The memory driver. Its sweeper runs once at the start and then not again during the run: a sweep that frees an item between its expiry
+# and the create over it starts the item's version at 1 again, which version_never_decreases allows only now and then, and a sweeper
+# on a short timer keeps the same phase against the kit's whole-second expiries on every run.
+"$bin/store-memory" --socket "$tmp/memory.sock" --sweep-interval 1h &
 pids+=($!)
 wait_for "the memory driver" test -S "$tmp/memory.sock"
 run_kit "store-memory" "$tmp/memory.sock" lossy
@@ -171,8 +173,10 @@ raft=$(free_port)
 "$rqlited" -node-id n1 -http-addr "127.0.0.1:$http" -raft-addr "127.0.0.1:$raft" "$tmp/data" >"$tmp/rqlited.log" 2>&1 &
 pids+=($!)
 wait_for "rqlited (a leader)" curl --silent --fail "http://127.0.0.1:$http/readyz"
+# As for the memory driver, the leader's sweeper does not run again during the run, so it cannot free an item between its expiry and the
+# create over it in version_never_decreases.
 for ns in durable temp; do
-    "$bin/store-rqlite" serve --socket "$tmp/rqlite-$ns.sock" --rqlite-url "http://127.0.0.1:$http" --namespace "$ns" &
+    "$bin/store-rqlite" serve --socket "$tmp/rqlite-$ns.sock" --rqlite-url "http://127.0.0.1:$http" --namespace "$ns" --sweep-interval 1h &
     pids+=($!)
     wait_for "store-rqlite ($ns)" test -S "$tmp/rqlite-$ns.sock"
     run_kit "store-rqlite ($ns)" "$tmp/rqlite-$ns.sock" strict

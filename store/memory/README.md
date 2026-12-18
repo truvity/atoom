@@ -4,8 +4,8 @@ The memory driver of the [item port](../docs/store-port.md): the item contract o
 
 | | |
 | --- | --- |
-| Library | crate `atoom-store-memory`: `MemoryEngine::new()`; `.router()` is the ConnectRPC handler (register it on a server of your own); `.serve(socket, shutdown)` serves it on a UNIX socket (mode 0600, this process's uid; `.serve_with(config, shutdown)` takes a `ServerConfig` with its own group, mode and callers); `.sweep()` frees expired items as a real engine's sweeper does (a tail runs it too); `.reset()` starts again with an empty engine and a log with a new epoch |
-| Thin main | `store-memory --socket PATH`: serves on the socket (mode 0600, callers of this process's uid) until SIGINT or SIGTERM; `--version` |
+| Library | crate `atoom-store-memory`: `MemoryEngine::new()`; `.router()` is the ConnectRPC handler (register it on a server of your own); `.serve(socket, shutdown)` serves it on a UNIX socket (mode 0600, this process's uid; `.serve_with(config, shutdown)` takes a `ServerConfig` with its own group, mode and callers); `.sweep()` is one tick of the sweeper, which `serve` runs on a timer (`.with_sweep_interval(d)`, 30 seconds by default): it frees expired items and trims the change log past its retention (`.with_log_retention(d)`, an hour by default, at most 7 days); `.run_sweeper()` runs it for a consumer that serves `.router()` itself; `.reset()` starts again with an empty engine and a log with a new epoch |
+| Thin main | `store-memory --socket PATH`: serves on the socket (mode 0600, callers of this process's uid) until SIGINT or SIGTERM; `--sweep-interval DURATION` (30s by default) and `--changelog-retention DURATION` (1h by default, at most 7d), read as the rqlite driver reads them (`200ms`, `30s`, `5m`, `24h`); `--version` |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |
 
 ```rust

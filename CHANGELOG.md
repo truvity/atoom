@@ -5,6 +5,21 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Fixed
+
+- **`blocks/state`: a watch that ends drops its tail of the store's change log at once.** The task that reads a watch's `TailLog` stream waited for the driver's next row before it saw that the watch had ended, so over a quiet log the stream stayed open at the driver (which polls each one, every 200 ms on postgres and every 50 ms on memory) until some write anywhere in the store, and a caller that opened and dropped watches left one such stream behind each time, outside its limit of 16 watches. The task now ends as soon as the watch does, and the driver's stream is dropped with it. See [the calls](blocks/state/docs/state-block.md).
+- **`store/memory`: a sweeper frees expired items and trims the change log on a timer, and a tail costs no walk of the items.** The memory driver kept every change-log row for ever and freed an expired item only while a `TailLog` stream was open, and each open tail walked every item under the engine's one lock every 50 ms. `serve` and `serve_with` now run a sweeper every 30 seconds (`MemoryEngine::with_sweep_interval`, as the rqlite and postgres drivers sweep), which frees the expired items, writes the delete row of each logged one, and trims the log rows older than the retention (`MemoryEngine::with_log_retention`, an hour by default, at most seven days as on the other drivers) up to a floor that only rises; a tail from below the floor, or one that falls behind it, is `failed_precondition`/`sequence_expired`, as on the other drivers. The sweeper stops when the serve ends or its future is dropped. A consumer that serves `router()` itself runs `MemoryEngine::run_sweeper` beside it. The thin main `store-memory` takes `--sweep-interval` (30s by default) and `--changelog-retention` (1h by default, at most 7d), read as the rqlite driver reads them; `tools/scripts/conformance-store.sh` runs the memory and rqlite drivers with `--sweep-interval 1h`, so no sweep frees an item between its expiry and the create over it in `version_never_decreases`. A tail's own sweep now walks nothing before the earliest expiry the engine holds, and a tail takes its rows in batches. See [the memory driver](store/memory/docs/memory.md) and [the change log](store/docs/store-port.md#the-change-log).
+
+### Security
+
+- **`blocks/state`: a `Get` or a write of another caller's id on a self-scoped kind is now `permission_denied`, through the thin main or any host.** A self-scoped kind's ids start with an owner's name, and the block narrowed only `List` and `Watch` to the caller's own ids; a `Get`, a write operation (`create`, `update`, `delete`, `apply`) or a `Count` of another caller's id went through whenever the rules hook answered `Allow::Any`. The rules file of the thin main `block-state` answered `Allow::Any` for a rule of such a kind without `own_ids`, so through the thin main alice could write and read `bob/lock`, and a Rust host whose hook did not check the id was open the same way. The block now refuses such a call itself, `permission_denied`/`rule` at the id, whatever the hook answers, and the thin main's rules file answers `Allow::OwnIds` for every call of a self-scoped kind that names an id. The kit gains `self_scoped_ids_checked_by_the_block` (a host whose hook allows every call) and `thin_main_self_scoped`, and the kit's own rules hook checks the id of a `Get` too. See [the registry of kinds](blocks/state/docs/state-block.md#the-registry-of-kinds) and [the thin main](blocks/state/docs/state-block.md#the-thin-main).
+
+### Upgrade (breaking)
+
+- **`blocks/state`: a self-scoped kind keeps every caller to its own ids, whatever the rules hook answers.** A Rust host whose rules hook answered `Allow::Any` to let a caller read or write another caller's id of a self-scoped kind (an administrator, a cleanup job) is now refused, `permission_denied`/`rule` at the id. Such a host declares the kind not self-scoped and answers `Allow::OwnIds` from its hook to the callers it narrows ([record 0031](docs/decisions/0031-an-allow-to-the-callers-own-ids.md)), which keeps them to their own ids and lets the others see every id.
+
 ## v0.21.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.21.0, changed or not.
