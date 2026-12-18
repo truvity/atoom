@@ -1,6 +1,7 @@
 //! JSON read under the strict profile of a configuration document (records 0019, 0032 and 0052), with the two rules `serde_json` does
 //! not have, as the Go reader reads it: a duplicate member is an error at any depth, and a value nested deeper than [`MAX_DEPTH`] is an
-//! error. Bytes that are not UTF-8, a lone surrogate escape and anything after the object are refused by `serde_json` itself.
+//! error. Bytes that are not UTF-8, a lone surrogate escape, anything after the object and a number too large for a 64-bit float
+//! (`1e400`; record 0057, which the Go reader checks itself) are refused by `serde_json` itself.
 //!
 //! It moved out of `atoom-signed` when the signed mode was removed (record 0052), so that a payload reader keeps the profile without a
 //! library named for signatures. The Go twin is the module `github.com/truvity/atoom/strictjson`; both run the vectors in `testdata/`.

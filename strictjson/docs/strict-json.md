@@ -8,6 +8,7 @@ A configuration document of this repository, a policy bundle, the items of a con
 - **A duplicate member,** at any depth, also when one of the two names is spelled with an escape. The same name in two different objects is not a duplicate.
 - **A nesting deeper than 64.** The top object is at depth 0; a member or an element is one deeper than what holds it, a scalar included.
 - **Bytes that are not UTF-8,** and a `\u` escape of a surrogate that is not half of a pair. `encoding/json` would replace both with U+FFFD, and the two languages would then disagree about a document.
+- **A number too large for a 64-bit float** ([record 0057](../../docs/decisions/0057-a-number-too-large-for-a-float-is-refused-by-both-readers.md)): one whose magnitude rounds to infinity, such as `1e400`, `-1e400` or an integer of 400 digits. `serde_json` refuses it; the Go reader keeps the text of a number, so it parses each one to check its range. A number that rounds to zero (`1e-400`) and an integer wider than 64 bits that a float holds are read, in both. The text of a number is kept as written; only its range is checked.
 
 A refusal says only that the bytes are not a document of the profile: the reader names no rule and no value. The reader of the payload (the bundle's members, an item's message) checks the rest.
 

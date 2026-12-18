@@ -140,6 +140,73 @@ async fn a_crash_mid_write_leaves_the_old_document_and_a_restart_cleans_up() {
     assert_eq!(strays(), 0);
 }
 
+/// A first write whose record fails after the document was renamed in takes the document back out: a refused or failed
+/// write never leaves a public document with no record. An overwrite keeps its new document beside the old record.
+#[tokio::test]
+async fn a_failed_record_write_takes_a_new_document_back_out() {
+    let (root, state) = suite::temp().unwrap();
+    let d = Directory::open(root.path(), state.path()).unwrap();
+    let got = d.put_until(&doc("keys/k1", b"{}"), Until::FailRecord);
+    assert!(matches!(got, Err(Error::Unavailable(_))), "{got:?}");
+    assert!(
+        !root.path().join("keys/k1").exists(),
+        "a document is public with no record"
+    );
+    assert!(
+        !root.path().join("keys").exists(),
+        "an empty directory is left in root"
+    );
+    assert!(
+        !state.path().join("meta/keys").exists(),
+        "an empty directory is left in the records"
+    );
+    // An overwrite: the old record stays, so the new document stays too, as after a crash; delete still reaches it.
+    d.put(doc("keys/k2", b"old")).await.unwrap();
+    assert!(
+        d.put_until(&doc("keys/k2", b"new"), Until::FailRecord)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(root.path().join("keys/k2")).unwrap(), b"new");
+    assert!(d.delete("keys/k2").await.unwrap());
+    assert!(!root.path().join("keys").exists());
+}
+
+/// A crash between the document and the record of a first write leaves a public document with no record, which `list`
+/// and `delete` do not reach; the next write of the address repairs it.
+#[tokio::test]
+async fn the_next_write_repairs_a_crash_before_the_first_record() {
+    let (root, state) = suite::temp().unwrap();
+    let d = Directory::open(root.path(), state.path()).unwrap();
+    d.put_until(&doc("gap/k", b"{}"), Until::Document).unwrap();
+    assert!(root.path().join("gap/k").exists());
+    assert!(d.list("gap/", None, 0).await.unwrap().documents.is_empty());
+    assert!(!d.delete("gap/k").await.unwrap());
+    d.put(doc("gap/k", b"{}")).await.unwrap();
+    assert_eq!(d.list("gap/", None, 0).await.unwrap().documents.len(), 1);
+    assert!(d.delete("gap/k").await.unwrap());
+    assert!(!root.path().join("gap").exists());
+}
+
+/// Directories with no record in them, left at the place of a record by a crash after the records' directory was made,
+/// do not block the address; a directory that holds a record does.
+#[tokio::test]
+async fn an_empty_directory_at_a_record_does_not_block_its_address() {
+    let (root, state) = suite::temp().unwrap();
+    let d = Directory::open(root.path(), state.path()).unwrap();
+    std::fs::create_dir_all(state.path().join("meta/own/stale.json")).unwrap();
+    std::fs::create_dir_all(state.path().join("meta/own/deep.json/a/b")).unwrap();
+    for address in ["own/stale", "own/deep"] {
+        d.put(doc(address, b"{}")).await.unwrap();
+        assert!(d.delete(address).await.unwrap());
+    }
+    d.put(doc("own/x.json/y", b"{}")).await.unwrap();
+    assert_eq!(
+        d.put(doc("own/x", b"{}")).await,
+        Err(Error::Invalid("address"))
+    );
+    assert!(!root.path().join("own/x").exists());
+}
+
 /// The directories are checked at the start: a symlink, a wrong owner mode, a missing directory.
 #[test]
 fn the_directories_are_checked_at_the_start() {

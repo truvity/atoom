@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use atoom_policy::cedar_policy::{Context, Entities};
+use atoom_policy::cedar_policy::Context;
 use atoom_policy::{
     Class, DEFAULT_NAME, LoadError, Loader, MAX_DOCUMENT, Options, Outcome, Pass, uid,
 };
@@ -445,6 +445,10 @@ async fn run_returns_for_a_source_that_never_changes() {
 fn entities_built_by_the_set_hold_the_actions() {
     let set =
         atoom_policy::Set::compile(&atoom_policy::Bundle::parse(&bundle(PERMIT)).unwrap()).unwrap();
-    let e: Entities = set.entities(Vec::new()).unwrap();
-    assert!(e.get(&uid("Action", "GET").unwrap()).is_some());
+    let e = set.entities(Vec::new()).unwrap();
+    assert!(
+        e.as_entities()
+            .get(&uid("Action", "GET").unwrap())
+            .is_some()
+    );
 }

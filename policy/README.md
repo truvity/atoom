@@ -25,7 +25,7 @@ let opts = atoom_policy::Options::new(source_client);
 let loader = Arc::new(Loader::start(opts).await?); // no valid set: do not start
 tokio::spawn({ let l = loader.clone(); async move { l.run().await } });
 let set = loader.current();
-let entities = set.entities_from_json(entities_json)?;
+let entities = set.entities_from_json(entities_json)?; // CheckedEntities: the only entities decide takes
 let context = set.context_from_json(&action, context_json)?;
 let d = set.decide(principal, action, resource, context, &entities)?; // Err(Misfit) is a denial
 ```

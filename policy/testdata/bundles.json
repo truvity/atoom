@@ -173,6 +173,16 @@
    }
   },
   {
+   "name": "a number too large to hold",
+   "payload_text": "{\"schema\":\"\",\"policies\":{\"p\":1e400}}",
+   "expect": {
+    "refused": {
+     "class": "payload",
+     "id": ""
+    }
+   }
+  },
+  {
    "name": "a duplicate policy id",
    "payload_text": "{\"schema\":\"\",\"policies\":{\"a\":\"permit (principal, action, resource);\",\"a\":\"permit (principal, action, resource);\"}}",
    "expect": {

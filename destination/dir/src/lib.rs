@@ -9,7 +9,11 @@
 //! - **`state`** is the driver's own; it may be open to traverse (a board's state directory is 0755 beside the documents),
 //!   and what it holds is in `meta` and `tmp`, which are 0700. `state/meta/<address>.json` records what the driver wrote at an address:
 //!   its content type, its `Cache-Control`, a version. A document is the driver's, and is listed and removed, only
-//!   while it has such a record, so a file someone else put in `root` is never listed and never removed.
+//!   while it has such a record, so a file someone else put in `root` is never listed and never removed. The record of
+//!   `a` is the file `meta/a.json` and the records of `a.json/...` sit in the directory `meta/a.json`, so the two cannot
+//!   both be written: `put` makes the record's directory ready before the document is renamed in, and refuses the second
+//!   of such a pair as `invalid` `address` with nothing changed, never a public document with no record. Directories
+//!   that hold no record, left at the place of a record by a crash, are removed and do not block the address.
 //!
 //! # A write is whole
 //!
@@ -17,7 +21,12 @@
 //! the target and fsyncs the directory. A reader opens the old file or the new one; a crash leaves either, and a stray
 //! temporary file that `serve` removes at its start. The record is written after the document, the same way, so a
 //! crash between the two leaves a new document with an old record: `list` reports the digest of the file itself, so the
-//! reconcile still sees what is there.
+//! reconcile still sees what is there. A first write (no record yet) whose record fails is taken back: the document is
+//! removed again, so a failed `put` never leaves a public document with no record. A crash in that gap can; the next
+//! `put` of the address repairs it.
+//!
+//! One driver writes a `state` directory at a time: the lock orders the writers of one process, and the checks of an
+//! address and the rename of its record are not atomic across processes.
 //!
 //! # Links
 //!
@@ -56,6 +65,8 @@ pub enum Until {
     Temp,
     /// The document is in place; its record is not.
     Document,
+    /// The document is in place, and the write of its record fails: an error, not a crash.
+    FailRecord,
     /// The whole write.
     Done,
 }
@@ -227,11 +238,19 @@ impl Directory {
             .parent()
             .ok_or(Error::Invalid("address"))?
             .to_path_buf();
+        let meta_path = self.meta_path(&doc.address)?;
+        let mdir = meta_path
+            .parent()
+            .ok_or(Error::Invalid("address"))?
+            .to_path_buf();
+        // The record of `a` is the file `meta/a.json` and the records of `a.json/...` need `meta/a.json` to be a
+        // directory. A document whose record cannot be written would be public with no record, out of reach of
+        // `delete` and `list`, so such an address is refused here, while nothing has changed.
+        record_place_free(&self.0.meta, &mdir, &meta_path)?;
         mkdirs(&self.0.root, &dir).map_err(|e| invalid_or_io(&e))?;
         if fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
             return Err(Error::Invalid("address"));
         }
-        let meta_path = self.meta_path(&doc.address)?;
         let version = fs::read(&meta_path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -246,40 +265,70 @@ impl Directory {
                 sha256,
             });
         }
+        // The record's directory is made before the document is renamed in, so the record has its place once the
+        // document is public.
+        if let Err(e) = mkdirs(&self.0.meta, &mdir) {
+            let _ = fs::remove_file(&staged);
+            prune(&self.0.meta, &mdir);
+            return Err(invalid_or_io(&e));
+        }
+        let had_record = fs::symlink_metadata(&meta_path).is_ok_and(|m| m.is_file());
         fs::rename(&staged, &target).map_err(|e| {
             let _ = fs::remove_file(&staged);
+            prune(&self.0.meta, &mdir);
             invalid_or_io(&e)
         })?;
-        Self::sync_dir(&dir).map_err(|e| io(&e))?;
-        if until == Until::Document {
-            return Ok(Written {
-                version: version.to_string(),
-                sha256,
-            });
-        }
-
         let record = json!({
             "content_type": doc.content_type,
             "cache_control": doc.cache_control,
             "sha256": sha256,
             "version": version,
         });
-        let mdir = meta_path
-            .parent()
-            .ok_or(Error::Invalid("address"))?
-            .to_path_buf();
-        fs::create_dir_all(&mdir).map_err(|e| invalid_or_io(&e))?;
-        let mtmp = self
-            .stage(&self.0.tmp, record.to_string().as_bytes())
-            .map_err(|e| io(&e))?;
-        fs::rename(&mtmp, &meta_path).map_err(|e| {
-            let _ = fs::remove_file(&mtmp);
-            io(&e)
-        })?;
-        Self::sync_dir(&mdir).map_err(|e| io(&e))?;
+        if let Err(e) = self.record(&dir, &meta_path, &record, until) {
+            // A first write whose record did not get written takes its document back out, so that a failed write never
+            // leaves a public document with no record. An overwrite keeps its new document beside the old record, as a
+            // crash does: `delete` and `list` still reach it.
+            if !had_record {
+                let _ = fs::remove_file(&target);
+                let _ = Self::sync_dir(&dir);
+                prune(&self.0.root, &dir);
+                prune(&self.0.meta, &mdir);
+            }
+            return Err(e);
+        }
+        if until != Until::Document {
+            Self::sync_dir(&mdir).map_err(|e| io(&e))?;
+        }
         Ok(Written {
             version: version.to_string(),
             sha256,
+        })
+    }
+
+    /// The steps of a write after its document is renamed in, up to its record in place: the sync of the document's
+    /// directory, then the record (staged in `tmp` and renamed to `meta_path`). [`Until::Document`] stops before the
+    /// record, and [`Until::FailRecord`] fails there.
+    fn record(
+        &self,
+        dir: &Path,
+        meta_path: &Path,
+        record: &Value,
+        until: Until,
+    ) -> Result<(), Error> {
+        Self::sync_dir(dir).map_err(|e| io(&e))?;
+        match until {
+            Until::Document => return Ok(()),
+            Until::FailRecord => {
+                return Err(Error::Unavailable("a failure played by a test".into()));
+            }
+            Until::Temp | Until::Done => {}
+        }
+        let mtmp = self
+            .stage(&self.0.tmp, record.to_string().as_bytes())
+            .map_err(|e| io(&e))?;
+        fs::rename(&mtmp, meta_path).map_err(|e| {
+            let _ = fs::remove_file(&mtmp);
+            io(&e)
         })
     }
 
@@ -391,12 +440,56 @@ fn mkdirs(root: &Path, dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Removes the empty directories from `dir` up to, and not including, `base`.
+/// Whether the record at `meta_path` (in `mdir`, below `meta`) can be written: no file stands where a directory of the
+/// record is wanted, and nothing but a file stands at the record itself. Looks only; makes nothing.
+fn record_place_free(meta: &Path, mdir: &Path, meta_path: &Path) -> Result<(), Error> {
+    let rel = mdir
+        .strip_prefix(meta)
+        .map_err(|_| Error::Invalid("address"))?;
+    let mut p = meta.to_path_buf();
+    for seg in rel.components() {
+        p.push(seg);
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(Error::Invalid("address")),
+            // Missing (and so is what is below it), or unreadable: the write that makes it says which.
+            Err(_) => break,
+        }
+    }
+    match fs::symlink_metadata(meta_path) {
+        Err(_) => Ok(()),
+        Ok(m) if m.is_file() => Ok(()),
+        // Directories that hold no record, left by a crash after the records' directory of `a.json/...` was made, are no
+        // claim on the place: they are removed. Any record below makes it the place of other records.
+        Ok(m) if m.is_dir() && remove_empty_tree(meta_path) => Ok(()),
+        Ok(_) => Err(Error::Invalid("address")),
+    }
+}
+
+/// Removes `dir` when it holds nothing but directories that hold nothing, at any depth; whether it is gone. A symlink or a
+/// file anywhere below keeps it, and what is above.
+fn remove_empty_tree(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for e in entries {
+        let Ok(e) = e else { return false };
+        if !e.file_type().is_ok_and(|t| t.is_dir()) || !remove_empty_tree(&e.path()) {
+            return false;
+        }
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
+/// Removes the empty directories from `dir` up to, and not including, `base`. A directory that is not there (a write
+/// that failed before it was made) is passed over; one that is not empty stops it.
 fn prune(base: &Path, dir: &Path) {
     let mut d = dir.to_path_buf();
     while d != base && d.starts_with(base) {
-        if fs::remove_dir(&d).is_err() {
-            break;
+        match fs::remove_dir(&d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => break,
         }
         if !d.pop() {
             break;

@@ -7,7 +7,8 @@
 //!
 //! - [`Bundle::parse`] and [`Set::compile`]: the payload (schema, policies, templates, links), read under the strict profile of
 //!   `atoom-strictjson` and validated in strict mode.
-//! - [`Set::decide`]: one decision over the entities the caller gives, with no I/O, carrying the digest of the set.
+//! - [`Set::decide`]: one decision over the entities the caller gives, checked against the schema by the set first
+//!   ([`CheckedEntities`]), with no I/O, carrying the digest of the set.
 //! - [`Loader::start`], [`Loader::reload`] and [`Loader::run`]: the cold start, the atomic swap, the last good set and the refresh. A
 //!   signed document (a JWS) is refused ([`LoadError::NotPlain`]), and a document with the digest in force is the same, while any other
 //!   valid one replaces the set.
@@ -24,7 +25,7 @@ pub use loader::{
     DEFAULT_MIN_INTERVAL, DEFAULT_NAME, DEFAULT_POLL_EVERY, LoadError, Loader, MAX_DOCUMENT,
     OnReload, Options, Outcome, Pass,
 };
-pub use set::{Decision, Misfit, Set, uid};
+pub use set::{CheckedEntities, Decision, Misfit, Set, uid};
 
 /// The engine itself, for the types a caller builds a request with.
 pub use cedar_policy;
