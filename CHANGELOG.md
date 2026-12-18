@@ -5,6 +5,26 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Changed
+
+- **`key`: `purpose.Parse` reads the declaration of purposes under the strict profile of a configuration document** ([record 0058](docs/decisions/0058-the-declaration-of-purposes-is-read-strictly-and-a-der-signature-is-two-integers.md); breaking, see Upgrade). The `--purposes` file of every key driver's thin main (`software`, `awskms`, `yubikeypiv`) is now read with `strictjson.ParseObject`: one JSON object with nothing after it but white space, no member twice at any depth (also one spelt with an escape), valid UTF-8, no lone surrogate escape and at most 64 levels. Every member's name matches exactly: the top object has only `purposes`, and a declaration only `name`, `algorithm`, `operations`, `slot`, `pin_policy` and `touch_policy`. `encoding/json` took the last copy of a member given twice, matched a name in any case and took a `]` or `}` after the object as the end, so `"operations": [], "Operations": ["sign"]` read as no operation to a person and started the driver with `sign` allowed. A refusal names the path and the rule, never a member's name or a value. `purpose.New` is unchanged. The module `key` now requires `strictjson` (a shared library, standard library only); the modules that require `key` list it as indirect. See [the declaration](key/docs/key-port.md#the-declaration-of-purposes).
+
+### Fixed
+
+- **`key`: `signature.DERToRaw` reads `SEQUENCE { r INTEGER, s INTEGER }` and nothing else** ([record 0058](docs/decisions/0058-the-declaration-of-purposes-is-read-strictly-and-a-der-signature-is-two-integers.md); breaking, see Upgrade). It read the DER into a struct with `encoding/asn1`, which skips any element after the last field inside the `SEQUENCE`, so a signature with a third element was converted to a raw `r||s` that a JWS verifier would accept, while `crypto/ecdsa.VerifyASN1` refuses the same bytes. The `SEQUENCE` and its two integers are now read one by one, and both the body of the `SEQUENCE` and the input after it must be used up. What `DERToRaw` accepts is the one DER encoding of its `r` and `s` (a fuzz test holds `RawToDER` to give the same bytes back). No driver returns such a signature. See [DER and raw signatures](key/docs/algorithms.md#der-and-raw-signatures).
+
+### Upgrade (breaking)
+
+- **`key` (`purpose.Parse`, and so `--purposes` of every key driver's thin main):** a declaration file is refused, before anything is opened, when it has
+  - a member twice in one object, at the top (`purposes`) or in a declaration (`name`, `algorithm`, `operations`, `slot`, `pin_policy`, `touch_policy`), also when one copy is spelt with a `\u` escape;
+  - a member whose name differs from the field's only in case (`Purposes`, `Name`, `Operations`, `PIN_Policy`, ...), alone or beside the exact one;
+  - a `]` or a `}` after the object (any byte after it but white space was already refused);
+  - bytes that are not UTF-8, or a `\u` escape of a lone surrogate, in any string (before, they read as U+FFFD; only `slot` could carry one past the other checks).
+  A nesting deeper than 64 levels was already refused (no field of the file nests). A file that `purpose.Marshal` wrote, or one written by hand with each member once and spelt as documented, reads as before. Fix the file: keep the one member you mean, in lower case.
+- **`key` (`signature.DERToRaw`):** a DER signature with any element after `s` inside the `SEQUENCE` is refused with `ErrSignature`. Every other input reads as before. A caller that built such a signature by hand builds the two integers only.
+
 ## v0.21.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.21.0, changed or not.

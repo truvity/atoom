@@ -57,7 +57,7 @@ atoom/
   source/  blob/  transport/  index/  destination/    the other ports, same shape
   policy/                the Cedar loader: Go module and Rust crate side by side, and the decision test set in testdata/ (record 0019)
   driver/                the registry: a host binds drivers by name, in process or over a socket, checked at start (record 0037)
-  strictjson/            the strict JSON reader of a config document, with no engine: shared by policy and the state block (record 0052)
+  strictjson/            the strict JSON reader of a config document, with no engine: shared by policy, the state block and the key port's declaration of purposes (records 0052, 0058)
   blocks/                blocks, one directory each
     seal/                the seal block: proto, stubs, the Go implementation, README, docs/, the kit (package conformance)
     token/               the token block: the same, with Rust stubs (a crate beside the Go module) and a thin main, cmd/token

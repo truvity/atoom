@@ -10,4 +10,7 @@ require (
 	github.com/truvity/atoom/key v0.21.0
 )
 
-require google.golang.org/protobuf v1.36.12 // indirect
+require (
+	github.com/truvity/atoom/strictjson v0.21.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
+)

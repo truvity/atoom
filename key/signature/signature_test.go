@@ -135,3 +135,71 @@ func TestRefusals(t *testing.T) {
 		t.Error("Size of an unknown algorithm is not 0")
 	}
 }
+
+// FuzzDERToRawAcceptsOnlyTheCanonicalForm: whatever DERToRaw accepts is the one DER encoding of its r and s, so RawToDER gives the
+// same bytes back. An extra element, a second encoding of a length or an integer, or trailing bytes would break the round trip.
+func FuzzDERToRawAcceptsOnlyTheCanonicalForm(f *testing.F) {
+	good, err := RawToDER(ES256, bytes.Repeat([]byte{0x81}, 64))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(byte(0), good)
+	f.Add(byte(0), append(append([]byte{0x30, good[1] + 3}, good[2:]...), 0x02, 0x01, 0x01))
+	f.Add(byte(1), []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01})
+	f.Add(byte(1), []byte{0x30, 0x08, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00})
+	f.Fuzz(func(t *testing.T, which byte, der []byte) {
+		alg := [2]string{ES256, ES384}[which%2]
+		raw, err := DERToRaw(alg, der)
+		if err != nil {
+			return
+		}
+		back, err := RawToDER(alg, raw)
+		if err != nil || !bytes.Equal(back, der) {
+			t.Fatalf("accepted % x, which is not the DER of its r and s (% x, %v)", der, back, err)
+		}
+	})
+}
+
+// DERToRaw reads the DER form as crypto/ecdsa.VerifyASN1 does: SEQUENCE { r INTEGER, s INTEGER } and nothing else, inside the
+// SEQUENCE or after it. A signature that VerifyASN1 refuses is never converted into a raw form that a JWS verifier would accept.
+func TestTheDERFormHasExactlyTwoIntegers(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte("two integers"))
+	der, err := ecdsa.SignASN1(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], der) {
+		t.Fatal("the signature does not verify")
+	}
+	if _, err := DERToRaw(ES256, der); err != nil {
+		t.Fatalf("the signature is refused: %v", err)
+	}
+	// seq rebuilds the SEQUENCE around a body of n octets (all short-form lengths: a P-256 signature is at most 72 octets).
+	seq := func(n byte, body []byte) []byte { return append([]byte{0x30, n}, body...) }
+	n, body := der[1], der[2:]
+	rLen := 2 + body[1] // the tag, the length and the value of r
+	for name, bad := range map[string][]byte{
+		"a third INTEGER":                 seq(n+3, append(bytes.Clone(body), 0x02, 0x01, 0x01)),
+		"a NULL after s":                  seq(n+2, append(bytes.Clone(body), 0x05, 0x00)),
+		"an empty OCTET STRING after s":   seq(n+2, append(bytes.Clone(body), 0x04, 0x00)),
+		"r and s and r again":             seq(n+rLen, append(bytes.Clone(body), body[:rLen]...)),
+		"only r":                          seq(rLen, body[:rLen]),
+		"an empty SEQUENCE":               {0x30, 0x00},
+		"a SET in place of the SEQUENCE":  append([]byte{0x31}, der[1:]...),
+		"an indefinite length (BER)":      append(append([]byte{0x30, 0x80}, body...), 0x00, 0x00),
+		"a long-form length under 128":    append([]byte{0x30, 0x81, n}, body...),
+		"r is not an INTEGER":             seq(n, append([]byte{0x04}, body[1:]...)),
+		"a SEQUENCE then a trailing byte": append(bytes.Clone(der), 0x00),
+	} {
+		if ecdsa.VerifyASN1(&key.PublicKey, digest[:], bad) {
+			t.Errorf("%s: crypto/ecdsa accepts it; the case shows nothing", name)
+		}
+		if raw, err := DERToRaw(ES256, bad); err == nil {
+			t.Errorf("%s: converted to %d raw octets, where VerifyASN1 refuses it", name, len(raw))
+		}
+	}
+}
