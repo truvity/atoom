@@ -1,0 +1,20 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must pass: a pull request reaches GitHub-hosted runners only,
+# directly, through a matrix and through a called workflow; the self-hosted job is in hardware.yaml, which only a tag or a person starts.
+name: ci
+on:
+  pull_request:
+  merge_group:
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: "true"
+  candidate:
+    uses: ./.github/workflows/candidate.yaml

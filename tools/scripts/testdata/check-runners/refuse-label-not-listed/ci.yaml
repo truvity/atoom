@@ -1,0 +1,10 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a label that looks hosted but is not one of the
+# list (a runner may be given any label).
+name: ci
+on:
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-24.04-bench
+    steps:
+      - run: "true"

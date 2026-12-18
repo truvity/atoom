@@ -1,0 +1,17 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a merge group reaches, through a matrix value, a
+# runner named by a label of its own (a self-hosted runner need not carry the word self-hosted in runs-on).
+name: ci
+on:
+  merge_group:
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: bench-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: "true"

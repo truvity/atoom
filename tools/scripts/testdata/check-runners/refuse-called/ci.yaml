@@ -1,0 +1,13 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: hosted itself, but it calls hardware.yaml, which
+# runs on a self-hosted runner.
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+  hardware:
+    uses: ./.github/workflows/hardware.yaml

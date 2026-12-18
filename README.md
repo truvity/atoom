@@ -80,6 +80,23 @@ The environment is [devbox](https://www.jetify.com/devbox) (`devbox shell`, or d
 
 CI runs on GitHub-hosted runners for linux/amd64, linux/arm64 and macOS (arm64); the one required check is `check`.
 
+Code of a pull request runs on GitHub-hosted runners only. A self-hosted runner (a board with a card, a machine on a private network) runs
+the code it is given, and a fork's pull request is code anyone can write, so a self-hosted runner is used only in a workflow of its own that
+nothing but a push to `master`, a tag, a schedule or `workflow_dispatch` starts.
+
+`just check-runners` (part of `just lint`) keeps a workflow that would hand code of a pull request to a self-hosted runner from being
+merged. A workflow is trusted only when every trigger it has is `push`, `schedule` or `workflow_dispatch` (or `workflow_call` from trusted
+workflows only); every other workflow, and every workflow it calls through `uses: ./.github/workflows/...`, must name in `runs-on` only
+labels of the exact list of GitHub-hosted runners, directly or through a matrix value, must not say `self-hosted`, and must call no
+reusable workflow of another repository. The check reads the YAML line by line and fails closed: what it cannot read (flow style, quoted
+keys, anchors, a runner group, an expression, a matrix made by an expression) is refused.
+
+The check cannot stop the run of a fork's pull request from asking for a self-hosted runner: that run uses the workflow files of the pull
+request, not those of `master`. The runner side has to hold that line: a self-hosted runner sits in a runner group that only selected
+workflows, pinned to `master`, may use; the group is not open to public repositories; and workflows of pull requests from forks need an
+approval before they run. A workflow that a push to `master` starts runs whatever `master` holds, the dependency updates that merge
+themselves included, so a self-hosted runner trusts every change that can reach `master`.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).

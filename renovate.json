@@ -10,9 +10,14 @@
     "repository, and the pinned runtimes of versions.yaml.",
     "Merge shape: rebase merges only, and `check` is the one required status check with no required review, so",
     "GitHub's own auto-merge finishes a green non-major PR. Nothing a dependency PR merges releases anything: a",
-    "release starts only from a release pull request that changes the first heading of CHANGELOG.md, and the tag is cut by the release bot when it merges (docs/release.md)."
+    "release starts only from a release pull request that changes the first heading of CHANGELOG.md, and the tag is cut by the release bot when it merges (docs/release.md).",
+    "Lock file maintenance is the exception: it stays on, but a human merges it. It moves every transitive crate at once, to versions",
+    "that may be hours old (minimumReleaseAge covers minor, patch and digest updates, not this), and what it merges ships in the next public release."
   ],
   "osvVulnerabilityAlerts": true,
+  "lockFileMaintenance": {
+    "automerge": false
+  },
   "automerge": true,
   "automergeType": "pr",
   "automergeStrategy": "rebase",
@@ -120,6 +125,18 @@
       "depNameTemplate": "rust",
       "datasourceTemplate": "rust-version",
       "versioningTemplate": "rust-release-channel"
+    },
+    {
+      "customType": "regex",
+      "description": "deploy/release: a Debian package that an image template takes at a pinned version (`ARG <NAME>_VERSION=`, held by `just check-versions`), such as libpcsclite1 in the card driver's image.",
+      "managerFilePatterns": [
+        "/^deploy/release/Dockerfile\\.[^/]+\\.tmpl$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*depName=(?<depName>\\S+)\\s*\\nARG [A-Z0-9_]+_VERSION=(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "deb",
+      "versioningTemplate": "deb"
     }
   ],
   "packageRules": [
@@ -228,6 +245,28 @@
       ],
       "groupName": "cedar-policy (pinned with sluis)",
       "groupSlug": "cedar-policy",
+      "automerge": false
+    },
+    {
+      "description": "Lock file maintenance is merged by a human (see the description at the top). This rule comes after the baseline's own rules, so a rule of the baseline that turns its automerge on cannot win over the setting above.",
+      "matchUpdateTypes": [
+        "lockFileMaintenance"
+      ],
+      "automerge": false
+    },
+    {
+      "description": [
+        "A Debian package of an image changes the bytes of a released image: a human merges it, and the next candidate smokes it.",
+        "The images take their packages from Debian 12 with its security updates (the sources of the pinned debian:12-slim): both",
+        "indexes are read and merged, so a security update is proposed as soon as it is published, before a point release moves it to the main suite."
+      ],
+      "matchDatasources": [
+        "deb"
+      ],
+      "registryUrls": [
+        "https://deb.debian.org/debian?suite=bookworm&components=main&binaryArch=amd64",
+        "https://security.debian.org/debian-security?suite=bookworm-security&components=main&binaryArch=amd64"
+      ],
       "automerge": false
     }
   ]

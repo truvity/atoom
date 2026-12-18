@@ -2,8 +2,10 @@
 # Holds every file that spells a pinned runtime to versions.yaml (docs/archive/extraction-plan.md, "Pinned runtimes"): the devbox packages, the Rust
 # toolchain and edition, the Go directive and toolchain of go.work and of every go.mod, the ConnectRPC and Protobuf requirements of
 # every go.mod, the exact pins of the Rust runtimes in every Cargo.toml, and the checksum of the Go toolchain of the native release build.
+# It also holds the templates of the release images (deploy/release) to a pinned version of every Debian package they take.
 #
 #   tools/scripts/check-versions.sh
+#   ATOOM_RELEASE_TEMPLATES=<directory> tools/scripts/check-versions.sh     the templates of another directory
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -64,5 +66,92 @@ while IFS= read -r f; do
     done
 done < <(find . -name Cargo.toml -not -path './.git/*' -not -path './.devbox/*' -not -path '*/testdata/*' -not -path '*/target/*' | sort)
 
+# The images of the release take no package at a version that floats: every `apt-get` or `apt` `install` or `download` of a template of
+# deploy/release names `package=version`, with a version and no wildcard, and a version given as `$NAME` has a default (`ARG NAME=<version>`,
+# which Renovate moves), so the tag run takes the version the candidate smoked. The bases are pinned by digest, but a digest does not pin
+# what apt fetches. ATOOM_RELEASE_TEMPLATES names another directory of templates (to show a refusal on a template made for it).
+templates=${ATOOM_RELEASE_TEMPLATES:-deploy/release}
+version_re='^[0-9][A-Za-z0-9.+~:-]*$'
+
+# The shell commands of a template, one a line, as "<line>:<command>": a line that ends with a backslash goes on with the next, and the
+# whole is cut at ;, &&, || and |.
+commands() {
+    awk '
+        function out(   k, n, parts) { n = split(buf, parts, /;|&&|\|\||\|/); for (k = 1; k <= n; k++) print start ":" parts[k]; buf = "" }
+        {
+            line = $0
+            if (buf == "") start = NR
+            if (sub(/\\[ \t]*$/, "", line)) { buf = buf line " "; next }
+            buf = buf line
+            out()
+        }
+        END { if (buf != "") out() }' "$1"
+}
+
+# is_version WHERE WHAT VALUE: VALUE is a Debian version with no wildcard.
+is_version() {
+    if [[ "$3" == *[*?]* ]]; then
+        bad "$1: $2 '$3' has a wildcard; name one version"
+    elif ! [[ "$3" =~ $version_re ]]; then
+        bad "$1: $2 '$3' is not a version (it must match $version_re)"
+    fi
+}
+
+check_template() {
+    local f=$1 line n cmd words i w sub p ver var defs def pkgs
+    while IFS= read -r line; do
+        n=${line%%:*}
+        cmd=${line#*:}
+        read -ra words <<<"$cmd"
+        # The apt program, after RUN, an assignment or anything else.
+        for ((i = 0; i < ${#words[@]}; i++)); do
+            case "${words[$i]}" in apt-get | apt | */apt-get | */apt) break ;; esac
+        done
+        [ "$i" -lt "${#words[@]}" ] || continue
+        sub=
+        pkgs=()
+        for ((i = i + 1; i < ${#words[@]}; i++)); do
+            w=${words[$i]}
+            case "$w" in
+                -o | -t | -c | --option | --target-release | --config-file) i=$((i + 1)); continue ;;
+                -*) continue ;;
+            esac
+            if [ -z "$sub" ]; then sub=$w; else pkgs+=("$w"); fi
+        done
+        case "$sub" in install | download) ;; *) continue ;; esac
+        for p in ${pkgs[@]+"${pkgs[@]}"}; do
+            p=${p//\"/}
+            p=${p//\'/}
+            if [[ "$p" != *=* ]]; then
+                bad "$f:$n: apt $sub takes '$p' at no pinned version (write name=version)"
+                continue
+            fi
+            ver=${p#*=}
+            if [[ "$ver" =~ ^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$ ]]; then
+                var=${BASH_REMATCH[1]}
+                defs=$(sed -n -E "s/^ARG[[:space:]]+${var}=//p" "$f")
+                if [ -z "$defs" ]; then
+                    bad "$f:$n: the version of '${p%%=*}' is \$$var, which has no ARG $var=<version> default"
+                    continue
+                fi
+                while IFS= read -r def; do
+                    def=${def//\"/}
+                    is_version "$f:$n" "the default of ARG $var, the version of '${p%%=*}'," "$def"
+                done <<<"$defs"
+            else
+                is_version "$f:$n" "the version of '${p%%=*}'" "$ver"
+            fi
+        done
+    done < <(commands "$f")
+}
+
+found=0
+for f in "$templates"/*.tmpl; do
+    [ -f "$f" ] || continue
+    found=$((found + 1))
+    check_template "$f"
+done
+[ "$found" -gt 0 ] || bad "$templates holds no image template (*.tmpl)"
+
 [ "$fail" -eq 0 ] || exit 1
-echo "check-versions: every pinned runtime agrees with versions.yaml"
+echo "check-versions: every pinned runtime agrees with versions.yaml, and every package of the images names its version"

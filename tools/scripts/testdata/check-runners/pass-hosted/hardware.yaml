@@ -1,0 +1,14 @@
+# A fixture of tools/scripts/check-runners-test.sh: a self-hosted runner in a workflow of its own that only a tag or a person starts,
+# which the rule allows; it also calls bench.yaml, which is trusted because only trusted workflows call it.
+name: hardware
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: [self-hosted, linux, arm64]
+    steps:
+      - run: "true"
+  more:
+    uses: ./.github/workflows/bench.yaml

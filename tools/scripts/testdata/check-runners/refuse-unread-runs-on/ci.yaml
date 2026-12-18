@@ -1,0 +1,10 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: `runs-on :`, which YAML takes and the check does
+# not.
+name: ci
+on:
+  pull_request:
+jobs:
+  build:
+    runs-on : [self-hosted]
+    steps:
+      - run: "true"

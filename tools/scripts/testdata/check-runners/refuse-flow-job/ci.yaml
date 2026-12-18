@@ -1,0 +1,6 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a job in flow style.
+name: ci
+on:
+  pull_request:
+jobs:
+  hardware: {uses: ./.github/workflows/hardware.yaml}

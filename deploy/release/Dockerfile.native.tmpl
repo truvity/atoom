@@ -8,14 +8,23 @@
 # (glibc 2.35) and Debian 12 has 2.36. The card service is not in the image: a container reaches the pcscd of its host through the
 # socket /run/pcscd/pcscd.comm, which the consumer mounts (docs/packages.md). Bases pinned by the digest of their multi-architecture
 # index (checked 2026-11-20).
+#
+# The digest of the base does not pin the package: `apt-get update` reads the live Debian 12 indexes (the main suite, its updates and
+# its security updates). So the version of libpcsclite1 is pinned too (`just check-versions` refuses a package with no version), and the
+# tag run takes the version the candidate smoked. The download fails only when the pinned version leaves the indexes: for a security
+# update that is at the next point release, when the update moves into the main suite and the old version goes. Renovate proposes a
+# new version as soon as it is published, from the main and the security index (renovate.json, the deb datasource), for a human to merge.
+# 1.9.9-2 is the version of Debian 12 (packages.debian.org, checked 2026-12-18).
 FROM --platform=$BUILDPLATFORM debian:12-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS pcsclite
 ARG TARGETARCH
+# renovate: depName=libpcsclite1
+ARG LIBPCSCLITE1_VERSION=1.9.9-2
 RUN set -eux; \
     dpkg --add-architecture "$TARGETARCH"; \
     apt-get update -qq; \
     mkdir /deb /out; \
     cd /deb; \
-    apt-get download "libpcsclite1:$TARGETARCH"; \
+    apt-get download "libpcsclite1:$TARGETARCH=$LIBPCSCLITE1_VERSION"; \
     dpkg-deb -x ./libpcsclite1_*.deb /out; \
     ls -l /out/usr/lib/*/libpcsclite.so.1
 

@@ -1,0 +1,9 @@
+# A fixture of tools/scripts/check-runners-test.sh, which check-runners.sh must refuse: a comment starts it, and its runner is a group.
+name: ci
+on: issue_comment
+jobs:
+  build:
+    runs-on:
+      group: bench
+    steps:
+      - run: "true"

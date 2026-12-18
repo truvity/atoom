@@ -1,0 +1,9 @@
+# A fixture of tools/scripts/check-runners-test.sh: only a call starts it, and ci.yaml, which a pull request starts, calls it.
+name: hardware
+on:
+  workflow_call:
+jobs:
+  bench:
+    runs-on: [self-hosted, bench]
+    steps:
+      - run: "true"

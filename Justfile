@@ -304,9 +304,10 @@ check-vocabulary:
 check-versions:
     tools/scripts/check-versions.sh
 
-# The licence rule for Rust: `cargo deny check licenses` over Cargo.lock, with the allow list of deny.toml. No network.
+# The licence rule and the sources rule for Rust: `cargo deny check licenses sources` over Cargo.lock, with the allow list of deny.toml
+# and its `[sources]` (crates.io only: no other registry, no git dependency). No network.
 check-licenses: rust-toolchain
-    cargo deny --locked check licenses
+    cargo deny --locked check licenses sources
 
 # The advisory gate: govulncheck over every Go module (and again with the tag atoom_card over the card driver) and cargo audit over
 # Cargo.lock. Needs the network (vuln.go.dev, the RustSec database).
@@ -332,9 +333,16 @@ check-advisories: rust-toolchain
 shell-lint:
     git ls-files -z -- '*.sh' | xargs -0 --no-run-if-empty shellcheck -x
 
-# actionlint over the workflows.
-workflow-lint:
+# actionlint over the workflows, and the runner guard.
+workflow-lint: check-runners
     actionlint
+
+# No workflow that code of a pull request can reach (any trigger but push, schedule and workflow_dispatch, and every workflow it calls) runs on
+# a runner that is not GitHub-hosted, and what the check cannot read is refused; the guard is first held to its fixtures
+# (tools/scripts/check-runners.sh, README "Development").
+check-runners:
+    bash tools/scripts/check-runners-test.sh
+    bash tools/scripts/check-runners.sh
 
 # The release (docs/archive/extraction-plan.md, "Library release flow", decision 0045). The maintainer chooses X.Y.Z, runs `release-prepare` on a branch
 # and opens the PR, titled `chore: release vX.Y.Z`; after the rebase merge the release bot cuts the tag (.github/workflows/auto-release.yaml) and the
