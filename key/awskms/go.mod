@@ -10,11 +10,11 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.0
 	github.com/aws/smithy-go v1.28.9
-	github.com/truvity/atoom/common v0.21.0
-	github.com/truvity/atoom/driver v0.21.0
-	github.com/truvity/atoom/key v0.21.0
-	github.com/truvity/atoom/key/conformance v0.21.0
-	github.com/truvity/atoom/socket v0.21.0
+	github.com/truvity/atoom/common v0.22.0
+	github.com/truvity/atoom/driver v0.22.0
+	github.com/truvity/atoom/key v0.22.0
+	github.com/truvity/atoom/key/conformance v0.22.0
+	github.com/truvity/atoom/socket v0.22.0
 	golang.org/x/sys v0.43.0 // indirect
 	google.golang.org/protobuf v1.36.12
 )
@@ -31,5 +31,5 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.52.0 // indirect
-	github.com/truvity/atoom/strictjson v0.21.0 // indirect
+	github.com/truvity/atoom/strictjson v0.22.0 // indirect
 )

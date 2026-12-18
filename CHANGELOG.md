@@ -5,7 +5,42 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.22.0 - 2026-12-18
+
+One version for the whole repository: every library is tagged 0.22.0, changed or not.
+
+Libraries that changed since v0.21.0:
+- `blob/fs`
+- `blob/fsreadonly`
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `common`
+- `destination/conformance`
+- `destination/dir`
+- `index/sqlite`
+- `key`
+- `key/awskms`
+- `key/conformance`
+- `key/software`
+- `key/yubikey`
+- `key/yubikeypiv`
+- `policy`
+- `source/credential`
+- `source/file`
+- `store`
+- `store/memory`
+- `strictjson`
+- `transport/nats`
+- `transport/spool`
+
+0.22.0 is a breaking minor, the second part of the hardening pass. A key driver that opens working
+keys hardens its process (record 0055), and so does every process that hosts a seal block (record
+0056); the token ring keeps its limits and signs inside the local generation. The declaration of
+purposes and a DER signature are read strictly (record 0058), a policy decides only over entities
+its own set checked, both strict JSON readers refuse a number too large for a float (record 0057),
+and a release keeps an image already in the registry only when it proves to be this release's. See
+Upgrade (breaking) below.
 
 ### Changed
 
