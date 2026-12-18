@@ -41,12 +41,3 @@ lint:
 breaking:
   use:
     - FILE
-  # The removal of GetSignedConfig (record 0052), allowed by record 0015 while the contracts are v1alpha1 and carried by the
-  # pull request's breaking label. It is compared with the last release, so it stays listed until the tag v0.21.0 exists (the
-  # release's pull request is still compared with v0.20.0); the first pull request after the tag removes it. Only the two deletion
-  # rules are waived, so any other break in the file still fails.
-  ignore_only:
-    RPC_NO_DELETE:
-      - blocks/state/proto/atoom/state/v1alpha1/state.proto
-    MESSAGE_NO_DELETE:
-      - blocks/state/proto/atoom/state/v1alpha1/state.proto
