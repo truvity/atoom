@@ -1,6 +1,6 @@
 # The strict JSON reader
 
-A configuration document of this repository, a policy bundle or the items of a config kind of the state block, is read under one profile ([record 0019](../../docs/decisions/0019-the-policy-bundle-and-its-loader.md), [record 0032](../../docs/decisions/0032-signed-config-and-secrets-in-the-state-block.md)). Since [record 0052](../../docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md) the document is the plain payload its source serves, and this library is what holds the profile, in Go and in Rust, with one set of vectors.
+A configuration document of this repository, a policy bundle, the items of a config kind of the state block or the declaration of purposes of a key driver (`--purposes`, [record 0058](../../docs/decisions/0058-the-declaration-of-purposes-is-read-strictly-and-a-der-signature-is-two-integers.md)), is read under one profile ([record 0019](../../docs/decisions/0019-the-policy-bundle-and-its-loader.md), [record 0032](../../docs/decisions/0032-signed-config-and-secrets-in-the-state-block.md)). Since [record 0052](../../docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md) the document is the plain payload its source serves, and this library is what holds the profile, in Go and in Rust, with one set of vectors.
 
 ## What it refuses
 

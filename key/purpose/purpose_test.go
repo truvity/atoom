@@ -171,6 +171,68 @@ func TestTheJSONFormRoundTripsAndRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 }
 
+// The file is read under the strict profile of a configuration document (record 0058): one object, no member twice at any depth,
+// nothing after the object, valid UTF-8 and no lone surrogate; and a member's name matches exactly. A file that a reviewer reads as one
+// declaration and a driver as another is refused, with a path and a word and never a value.
+func TestTheFileIsReadUnderTheStrictProfile(t *testing.T) {
+	const good = `{"purposes":[{"name":"a","algorithm":"ES256","operations":["sign"],"slot":"90"}]}`
+	const u = "\\" + "u" // the start of a JSON \u escape, spelt in two parts
+	for name, in := range map[string]string{
+		"the plain form":           good,
+		"a final newline":          good + "\n",
+		"white space around":       " \t\r\n" + good + " \n\n",
+		"an escaped member name":   `{"purposes":[{"n` + u + `0061me":"a","algorithm":"ES256","operations":["sign"]}]}`,
+		"no operations":            `{"purposes":[{"name":"a","algorithm":"ES256","operations":[]}]}`,
+		"operations left out":      `{"purposes":[{"name":"a","algorithm":"ES256"}]}`,
+		"the card fields":          `{"purposes":[{"name":"a","algorithm":"ES384","operations":["sign"],"slot":"9a","pin_policy":"always","touch_policy":"never"}]}`,
+		"an escaped value":         `{"purposes":[{"name":"` + u + `0061","algorithm":"ES256","operations":["sign"]}]}`,
+		"a surrogate pair in slot": `{"purposes":[{"name":"a","algorithm":"ES256","slot":"` + u + `d83d` + u + `de00"}]}`,
+		"members in another order": `{"purposes":[{"operations":["sign"],"algorithm":"ES256","name":"a"}]}`,
+		"an indented file":         "{\n  \"purposes\": [\n    {\n      \"name\": \"a\",\n      \"algorithm\": \"ES256\",\n      \"operations\": [\n        \"sign\"\n      ]\n    }\n  ]\n}\n",
+	} {
+		if _, err := Parse(strings.NewReader(in)); err != nil {
+			t.Errorf("%s: refused: %v", name, err)
+		}
+	}
+	for name, in := range map[string]string{
+		"operations twice, the second allows sign": `{"purposes":[{"name":"a","algorithm":"ES256","operations":[],"operations":["sign"]}]}`,
+		"a member in another case":                 `{"purposes":[{"name":"a","algorithm":"ES256","operations":[],"Operations":["sign"]}]}`,
+		"only a member in another case":            `{"purposes":[{"name":"a","algorithm":"ES256","OPERATIONS":["sign"]}]}`,
+		"purposes in another case":                 `{"Purposes":[{"name":"a","algorithm":"ES256","operations":["sign"]}]}`,
+		"purposes twice":                           `{"purposes":[],"purposes":[{"name":"a","algorithm":"ES256","operations":["sign"]}]}`,
+		"name twice":                               `{"purposes":[{"name":"a","name":"b","algorithm":"ES256"}]}`,
+		"name twice, once escaped":                 `{"purposes":[{"name":"a","n` + u + `0061me":"b","algorithm":"ES256"}]}`,
+		"slot twice":                               `{"purposes":[{"name":"a","algorithm":"ES256","slot":"90","slot":"91"}]}`,
+		"a trailing ]":                             good + "]",
+		"a trailing }":                             good + "}",
+		"a trailing ] after a newline":             good + "\n]\n",
+		"bytes that are not UTF-8":                 `{"purposes":[{"name":"a","algorithm":"ES256","slot":"9` + "\xff" + `"}]}`,
+		"a lone surrogate":                         `{"purposes":[{"name":"a","algorithm":"ES256","slot":"\ud800"}]}`,
+		"null":                                     `null`,
+		"an array":                                 `[` + good + `]`,
+	} {
+		_, err := Parse(strings.NewReader(in))
+		var pe *Error
+		if !errors.As(err, &pe) {
+			t.Errorf("%s: accepted or not a refusal: %v", name, err)
+			continue
+		}
+		if strings.Contains(err.Error(), "Operations") || strings.Contains(err.Error(), "Purposes") || strings.Contains(err.Error(), "OPERATIONS") {
+			t.Errorf("%s: the refusal repeats a name of the file: %v", name, err)
+		}
+	}
+	for in, want := range map[string]string{
+		`{"purposes":[{"name":"a","algorithm":"ES256","Operations":["sign"]}]}`: "purposes[0]: a member that is not",
+		`{"Purposes":[{"name":"a","algorithm":"ES256"}]}`:                       "file: a member that is not purposes",
+		good + "]": "file: not a declaration of purposes",
+		`{"purposes":[{"name":"a","algorithm":"ES256","operations":[],"operations":["sign"]}]}`: "a member twice",
+	} {
+		if _, err := Parse(strings.NewReader(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q, got %v", in, want, err)
+		}
+	}
+}
+
 // The reference is sluis's eleven purposes with the algorithm each had in the closed lists, and it is a valid declaration.
 func TestTheReferenceIsSluisAsItWas(t *testing.T) {
 	s, err := New(Reference())

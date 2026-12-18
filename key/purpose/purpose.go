@@ -5,7 +5,8 @@
 // and refuses every other (reason purpose). A purpose keeps its algorithm for life, so a declaration that changes an algorithm is
 // refused by the driver when it meets the key that was made under the old one.
 //
-// The declaration is a Go value (Declaration, checked by New) or a JSON file (Parse, the form of the thin mains' --purposes flag):
+// The declaration is a Go value (Declaration, checked by New) or a JSON file (Parse, the form of the thin mains' --purposes flag), read
+// under the strict profile of a configuration document with every member's name spelt exactly (record 0058):
 //
 //	{"purposes": [
 //	  {"name": "client-assertion", "algorithm": "ES256", "operations": ["sign"]},
@@ -27,6 +28,7 @@ import (
 	"strings"
 
 	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	"github.com/truvity/atoom/strictjson"
 )
 
 // The algorithms of the key port (docs/algorithms.md).
@@ -285,8 +287,16 @@ type file struct {
 	Purposes []Declaration `json:"purposes"`
 }
 
-// Parse reads a declaration from JSON (the form in the package comment) and checks it with New. An unknown field, a second document and
-// a file over MaxFile are refused.
+// The members of the file, spelt exactly (record 0058): a member in another case is not one of them.
+var (
+	fileMembers        = []string{"purposes"}
+	declarationMembers = []string{"name", "algorithm", "operations", "slot", "pin_policy", "touch_policy"}
+)
+
+// Parse reads a declaration from JSON (the form in the package comment) and checks it with New. The file is read under the strict
+// profile of a configuration document (record 0058; module strictjson): one JSON object and nothing after it but white space, no member
+// twice at any depth (also one spelt with an escape), valid UTF-8, no lone surrogate escape and at most 64 levels. Every member's name
+// matches exactly: an unknown member, and a known one in another case, are refused. A file over MaxFile is refused.
 func Parse(r io.Reader) (*Set, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, MaxFile+1))
 	if err != nil {
@@ -295,16 +305,50 @@ func Parse(r io.Reader) (*Set, error) {
 	if len(raw) > MaxFile {
 		return nil, &Error{Problems: []string{"file: larger than 1 MiB"}}
 	}
+	obj, ok := strictjson.ParseObject(raw)
+	if !ok {
+		return nil, &Error{Problems: []string{"file: not a declaration of purposes (" + strictWord(raw) + ")"}}
+	}
+	if problems := exactMembers(obj); len(problems) > 0 {
+		return nil, &Error{Problems: problems}
+	}
+	// The members are now unique and spelt exactly, so encoding/json's case-insensitive match and its last-duplicate-wins rule have
+	// nothing left to choose between: it only types the values.
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var f file
 	if err := dec.Decode(&f); err != nil {
 		return nil, &Error{Problems: []string{"file: not a declaration of purposes (" + jsonWord(err) + ")"}}
 	}
-	if dec.More() {
-		return nil, &Error{Problems: []string{"file: more than one document"}}
-	}
 	return New(f.Purposes)
+}
+
+// exactMembers refuses a member that is not one of the file's, spelt exactly, at the top and in each declaration. A problem is a path
+// and a word, never the member's name.
+func exactMembers(obj *strictjson.Object) []string {
+	var problems []string
+	if !obj.Only(fileMembers...) {
+		problems = append(problems, "file: a member that is not purposes (a name matches exactly)")
+	}
+	list, _ := obj.Arr("purposes")
+	for i, v := range list {
+		if d, ok := v.(*strictjson.Object); ok && !d.Only(declarationMembers...) {
+			problems = append(problems, fmt.Sprintf("purposes[%d]: a member that is not %s (a name matches exactly)", i, strings.Join(declarationMembers, ", ")))
+		}
+	}
+	return problems
+}
+
+// strictWord names why a file is not one object under the strict profile, without repeating any value of the file.
+func strictWord(raw []byte) string {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return jsonWord(err) // a syntax error, bytes after the object among them
+	}
+	if _, isObject := v.(map[string]any); !isObject {
+		return "not one JSON object"
+	}
+	return "a member twice, bytes that are not UTF-8, a lone surrogate or a nesting deeper than 64"
 }
 
 // jsonWord names what is wrong with a JSON error without repeating any value of the file.
