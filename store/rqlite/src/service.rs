@@ -13,7 +13,7 @@ use atoom_common::refusal;
 use atoom_store::atoom::common::v1alpha1::IndexEntry;
 use atoom_store::atoom::store::v1alpha1::{
     AddRequest, AddResponse, CapabilitiesRequest, CapabilitiesResponse, DriverItem, Durability,
-    ItemGetRequest, ItemGetResponse, ItemService, ItemServiceExt, QueryRequest, QueryResponse,
+    ItemGetRequest, ItemGetResponse, ItemService, ItemServiceExt, Put, QueryRequest, QueryResponse,
     TailLogRequest, TailLogResponse, TransactRequest, TransactResponse,
 };
 use atoom_store_conformance::rules::{self, now_ms};
@@ -352,11 +352,10 @@ impl ItemService for Driver {
         let mut returning = Vec::with_capacity(req.puts.len());
         for p in &req.puts {
             let key = text(&p.key);
-            let expires = p.expires_at.as_option().map(rules::ts_to_ms);
             stmts.push(ns.delete_index(&key));
             stmts.push(ns.delete_keys(&key));
             returning.push(stmts.len());
-            stmts.push(ns.upsert(&key, &p.value, expires, p.log));
+            stmts.push(ns.upsert(&key, &p.value, expires_ms(p), p.log));
             let mut entries: Vec<_> = p.indexes.iter().map(|e| (&e.name, &e.value)).collect();
             entries.sort();
             entries.dedup();
@@ -389,14 +388,7 @@ impl ItemService for Driver {
         let mut written = Vec::with_capacity(req.puts.len());
         for (p, at) in req.puts.iter().zip(returning) {
             let version = self.returned_version(&out, at).map_err(engine_down)?;
-            written.push(DriverItem {
-                key: p.key.clone(),
-                version,
-                value: p.value.clone(),
-                expires_at: p.expires_at.clone(),
-                indexes: dedup_sorted(&p.indexes),
-                ..DriverItem::default()
-            });
+            written.push(written_item(p, version));
         }
         Response::ok(TransactResponse {
             items: written,
@@ -629,6 +621,25 @@ fn log_rows(found: &[Vec<Value>]) -> anyhow::Result<Vec<TailLogResponse>> {
         .collect()
 }
 
+/// The expiry of a put as the item keeps it: milliseconds since the epoch, saturating at the bounds of `i64`
+/// ([`rules::ts_to_ms`]), or none.
+fn expires_ms(p: &Put) -> Option<i64> {
+    p.expires_at.as_option().map(rules::ts_to_ms)
+}
+
+/// The item a put wrote, as a read would show it: the expiry is the one the row holds ([`expires_ms`]), not the request's, so
+/// an expiry out of range answers the bound and one below a millisecond answers it rounded down.
+fn written_item(p: &Put, version: u64) -> DriverItem {
+    DriverItem {
+        key: p.key.clone(),
+        version,
+        value: p.value.clone(),
+        expires_at: expires_ms(p).map(rules::ms_to_ts).into(),
+        indexes: dedup_sorted(&p.indexes),
+        ..DriverItem::default()
+    }
+}
+
 /// The index entries of a put as a read would show them: by name, then value, without repeats.
 fn dedup_sorted(entries: &[IndexEntry]) -> Vec<IndexEntry> {
     let mut v: Vec<_> = entries
@@ -644,4 +655,48 @@ fn dedup_sorted(entries: &[IndexEntry]) -> Vec<IndexEntry> {
             ..IndexEntry::default()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_expiring(seconds: i64, nanos: i32) -> Put {
+        let mut at = rules::ms_to_ts(0);
+        (at.seconds, at.nanos) = (seconds, nanos);
+        Put {
+            key: b"k".to_vec(),
+            value: b"v".to_vec(),
+            expires_at: at.into(),
+            ..Put::default()
+        }
+    }
+
+    fn answered(p: &Put) -> Option<(i64, i32)> {
+        written_item(p, 1)
+            .expires_at
+            .as_option()
+            .map(|t| (t.seconds, t.nanos))
+    }
+
+    /// A put answers the expiry the row holds: an expiry out of range is the bound `rules::ts_to_ms` saturates to, and one below
+    /// a millisecond is rounded down, as a read of the row shows it.
+    #[test]
+    fn a_put_answers_the_expiry_the_row_holds() {
+        let bound = |ms: i64| {
+            let t = rules::ms_to_ts(ms);
+            Some((t.seconds, t.nanos))
+        };
+        assert_eq!(
+            answered(&put_expiring(i64::MAX / 1000 + 1, 0)),
+            bound(i64::MAX)
+        );
+        assert_eq!(
+            answered(&put_expiring(i64::MIN / 1000 - 1, 0)),
+            bound(i64::MIN)
+        );
+        assert_eq!(answered(&put_expiring(5, 1_500_000)), Some((5, 1_000_000)));
+        assert_eq!(answered(&put_expiring(5, 0)), Some((5, 0)));
+        assert_eq!(answered(&Put::default()), None);
+    }
 }
