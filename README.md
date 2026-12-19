@@ -9,13 +9,13 @@ Ports, drivers, blocks and kits shared by the products in [Built on atoom](#buil
 - **Blocks** are contracts built from other ports and blocks. A block has no backend code, declares its dependencies and gets them passed in, has no cycles, and takes its rules from its host. There is one implementation per block, in the language of its main host. A block moves into atoom at its second consumer. The blocks are `seal`, `token`, `state` and `export`; [`seal`](blocks/seal/README.md), [`token`](blocks/token/README.md) and [`state`](blocks/state/README.md) are built, and `export` is designed. [quota](https://github.com/truvity/quota) is a block that still lives in its own repository and moves here at its second consumer; it is built over atoom's store port, and url-shortener is its first consumer.
 - **Kits** are the tests every driver of a port, and every block, must pass. A kit runs through the ConnectRPC endpoint, in any language.
 
-A consumer calls a port or a block through its generated client, always, also when the driver runs in the same process. The one exception is Cedar, which is used as a library; atoom's [policy](policy/README.md) loads its signed bundle. Anyone can write a driver, inside or outside this repository, and prove it with the port's kit. Each library has its own thin dependencies and its own documentation, and the whole repository has one version.
+A consumer calls a port or a block through its generated client, always, also when the driver runs in the same process. The one exception is Cedar, which is used as a library; atoom's [policy](policy/README.md) loads the policy bundle. Anyone can write a driver, inside or outside this repository, and prove it with the port's kit. Each library has its own thin dependencies and its own documentation, and the whole repository has one version.
 
 ## What atoom is not
 
 atoom owns the contracts and the implementations of the parts. It does not own a product:
 
-- **sluis** (identity) keeps its actors, its registry, its grants and its release train. In the parked v2 built on atoom, its key and store actors are thin hosts around the `seal` and `state` blocks.
+- **sluis** (identity) keeps its actors, its registry, its grants and its release train. In v2, built on atoom, its store actor hosts the `state` block, and its key actor is to host `seal`.
 - **session** (browser sessions) keeps its session contract, and builds its core as a block inside session first.
 - **audit** keeps its model, its records, its classes and its operations. atoom's blob, transport and index ports serve it, and name none of it: the host declares what it needs ([record 0025](docs/decisions/0025-generic-blob-transport-and-index.md)).
 - **ritueel** keeps its ceremonies and its OpenPGP keyring.
@@ -33,7 +33,7 @@ Each product keeps its own repository and pins the atoom version it uses. The ta
 | [quota](https://github.com/truvity/quota) | The store port, [common](common/README.md), [socket](socket/README.md) and the transport port. quota is a block that lives in its own repository and moves here at its second consumer. | In use, on 0.21.0. |
 | [url-shortener](https://github.com/truvity/url-shortener) | quota, and from atoom the store port with its postgres driver, the transport port with its NATS driver, [common](common/README.md) and [socket](socket/README.md). It is quota's first consumer. | In use, on older pins (0.17 and 0.18). |
 | [ritueel](https://github.com/truvity/ritueel) | The key port and its [software](key/software/README.md) driver, in process, for the keys of a test root. | In use, pinned at 0.10.0 on purpose. |
-| [sluis](https://github.com/truvity/sluis) | Nothing yet: sluis v1 does not use atoom. A v2 built on atoom exists and is parked. | Planned. |
+| [sluis](https://github.com/truvity/sluis) | v1 does not use atoom. v2, on the `main` branch, uses the store, key, source, blob, transport, index and destination ports with drivers, and its store actor hosts the `state` block. | In development, pinned at 0.20.0. |
 
 ## Status
 
