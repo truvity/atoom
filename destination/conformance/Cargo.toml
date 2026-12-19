@@ -29,7 +29,7 @@ atoom-destination = { path = ".." }
 atoom-socket = { path = "../../socket", features = ["cli"] }
 aws-lc-rs = "1"
 clap = { version = "4", features = ["derive"] }
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tracing = "0.1"
 

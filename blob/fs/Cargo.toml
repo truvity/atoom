@@ -35,7 +35,7 @@ anyhow = "1"
 atoom-blob-fsdir = { path = "../fsdir" }
 atoom-socket = { path = "../../socket", optional = true }
 clap = { version = "4", features = ["derive", "string"], optional = true }
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "server"] }
 # The backend suite (`suite::run_temp`) makes a temporary directory.
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "time"] }

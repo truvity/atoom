@@ -17,6 +17,6 @@ go_protobuf: v1.36.12
 protoc_gen_go: 1.36.12
 
 # ConnectRPC and Protobuf, Rust (exact pins: two versions of connectrpc in one build fail to compile)
-rust_connectrpc: =0.9.1
+rust_connectrpc: =0.10.0
 rust_buffa: =0.9.2
-rust_connectrpc_build: =0.9.0
+rust_connectrpc_build: =0.10.0
