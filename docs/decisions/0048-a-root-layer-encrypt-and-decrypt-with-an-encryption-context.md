@@ -1,6 +1,6 @@
 # 0048. A root layer: Encrypt and Decrypt with an encryption context, one root key per installation
 
-Status: accepted, 2026-12-16 (owner decision). Partly supersedes [0040](0040-one-wrap-method-for-the-seal-block.md): its lines "no symmetric mode" (no KMS `GenerateDataKey` with an encryption context, and no encryption context per tenant) and "no key-port call that makes a data key". It amends one rule of the key port: "a key never leaves a store" becomes "a root never leaves its store". The rest of 0040 stands.
+Status: accepted, 2026-12-16 (owner decision). Partly supersedes [0040](0040-one-wrap-method-for-the-seal-block.md): its lines "no symmetric mode" (no KMS `GenerateDataKey` with an encryption context, and no encryption context per tenant) and "no key-port call that makes a data key". It amends one rule of the key port: "a key never leaves a store" becomes "a root never leaves its store". The rest of 0040 stands. Partly superseded by [0059](0059-a-data-key-under-a-root-may-also-be-wrapped-for-a-recovery-recipient.md): a data key may also carry wraps for recovery recipients.
 
 ## Context
 
