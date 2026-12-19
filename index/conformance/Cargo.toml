@@ -25,7 +25,7 @@ atoom-common = { path = "../../common" }
 atoom-socket = { path = "../../socket" }
 buffa = { version = "=0.9.2", features = ["json"] }
 clap = { version = "4", features = ["derive"] }
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
 
 [dev-dependencies]
