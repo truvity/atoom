@@ -232,7 +232,7 @@ func (s *Service) connect(strict bool) error {
 	signer, err := sess.card.Certificate(piv.ObjectAttestation, s.budget)
 	if err != nil {
 		sess.close()
-		return &Problems{List: []string{"card.attestation: the card has no attestation certificate"}}
+		return &Problems{List: []string{"card.attestation: the card has no attestation certificate: " + err.Error()}}
 	}
 	keys := map[string]*slotKey{}
 	var problems []string
@@ -294,7 +294,7 @@ func (s *Service) adopt(sess *session, signer []byte, e entry) (*slotKey, error)
 	}
 	der, err := sess.card.Attest(e.slot, s.budget)
 	if err != nil {
-		return nil, refused("attestation: the card made none")
+		return nil, refused("attestation: the card made none: " + err.Error())
 	}
 	ev, err := s.d.verifier.VerifyDER(der, signer)
 	if err != nil {

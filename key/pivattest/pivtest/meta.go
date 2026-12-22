@@ -14,8 +14,8 @@ const (
 
 // getMetadata answers for the PIN (P2 80) and the PUK (P2 81): the algorithm (none), whether the value is the default, and the tries in
 // all and left; for the management key (P2 9B): its algorithm, its touch policy and whether it is the default; for a key slot (9A, 9C,
-// 9D, 9E, 82 to 95): the algorithm, the policies, the origin and the public key of its key, or 6A82 when it holds none. Any other
-// reference is 6A88.
+// 9D, 9E, 82 to 95): the algorithm, the policies, the origin and the public key of its key, or 6A88 when it holds none. Any other
+// reference is 6A88 too.
 func (c *state) getMetadata(cmd *command) reply {
 	if cmd.p1 != 0 {
 		return status(swWrongP1P2) // assumed: R8

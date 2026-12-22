@@ -144,7 +144,7 @@
 //	     management key, and for a wrong witness; 6A80 for data that is not the template the command takes, an algorithm that is not
 //	     part of this card and a point that is not on the curve; 6A86 for a P1 that is not the algorithm of the key or the management key
 //	     and for a P1 or P2 of GENERATE or ATTEST that is no key slot; 6A88 for GENERAL AUTHENTICATE of a P2 that is no key slot; 6A82
-//	     for a key slot with no key (GENERAL AUTHENTICATE, GET METADATA). The PIN policy byte of the metadata of a management key is 00.
+//	     for GENERAL AUTHENTICATE with a key slot that holds no key. The PIN policy byte of the metadata of a management key is 00.
 //	R43  The witness of the card is made from a counter, and the second step of an authentication must be the command right after the
 //	     first: any other command between drops the witness, and the second step is then 6982. A first step, or a refused second one,
 //	     ends an authentication that had succeeded; SELECT ends it too.
@@ -156,4 +156,6 @@
 //
 // What the research pages measured, and is built as measured: an empty VERIFY reads the counter and spends no try (63Cx when the PIN is
 // not verified, 9000 when it is), a wrong PIN answers 63Cx with x the tries left, and a right PIN brings the counter back to its maximum.
+// And, on a card of firmware 5.8.0 (the first run of the key/yubikey test against a real card): GET METADATA of a key slot with no key
+// answers 6A88, not 6A82 as R42 once guessed (seen for the slots 87, 90, 91, 93 and 94).
 package pivtest

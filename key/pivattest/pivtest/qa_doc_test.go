@@ -445,8 +445,8 @@ func TestQaTheRefusalsOfR8SpendNothingAndChangeNothing(t *testing.T) { // assume
 			switch {
 			case p == refMgmt:
 				refuse("GET METADATA of the management key, with data", short(0, insGetMetadata, 0, b, []byte{1}, 0), swWrongLength)
-			case slotObject(b) != 0: // a key slot with no key (assumed: R42)
-				refuse("GET METADATA of an empty slot", short(0, insGetMetadata, 0, b, nil, 0), swNotFound)
+			case slotObject(b) != 0: // a key slot with no key (measured: firmware 5.8.0)
+				refuse("GET METADATA of an empty slot", short(0, insGetMetadata, 0, b, nil, 0), swRefNotFound)
 			default:
 				refuse("GET METADATA P2", short(0, insGetMetadata, 0, b, nil, 0), swRefNotFound)
 			}

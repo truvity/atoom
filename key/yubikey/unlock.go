@@ -54,6 +54,8 @@ func (u unlock) Status(ctx context.Context, _ *connect.Request[keyv1alpha1.Statu
 		switch {
 		case err != nil && lost(err):
 			s.drop("Status", err)
+		case err != nil:
+			s.log().Warn("the PIN counter could not be read", "error", err.Error())
 		case err == nil && !verified:
 			retries = int32(min(n, 15)) //nolint:gosec // a PIN counter is 15 at most
 		}

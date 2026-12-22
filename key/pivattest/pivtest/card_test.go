@@ -301,9 +301,9 @@ func TestMetadataOfPINAndPUK(t *testing.T) {
 		_, sw := send(t, c, metadataCmd(ref))
 		wantSW(t, "reference", sw, swRefNotFound)
 	}
-	for _, ref := range []byte{0x9A, 0x9C, 0x9D, 0x9E, 0x82, 0x95} { // a key slot with no key (assumed: R42)
+	for _, ref := range []byte{0x9A, 0x9C, 0x9D, 0x9E, 0x82, 0x95} { // a key slot with no key (measured: firmware 5.8.0)
 		_, sw := send(t, c, metadataCmd(ref))
-		wantSW(t, "empty slot", sw, swNotFound)
+		wantSW(t, "empty slot", sw, swRefNotFound)
 	}
 	t.Run("options", func(t *testing.T) {
 		c := newSelected(t, Options{PIN: "7654321", MaxPINTries: 5, MaxPUKTries: 4})

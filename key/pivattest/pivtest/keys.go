@@ -283,12 +283,12 @@ func (c *state) attestSlot(cmd *command) reply {
 	return reply{data: bytes.Clone(der), sw: swOK}
 }
 
-// slotMetadata is GET METADATA of a key slot: the algorithm, the policies, the origin (generated) and the public key, or 6A82 for a
-// slot with no key (assumed: R42).
+// slotMetadata is GET METADATA of a key slot: the algorithm, the policies, the origin (generated) and the public key, or 6A88 for a
+// slot with no key (measured on a card of firmware 5.8.0).
 func (c *state) slotMetadata(slot byte) reply {
 	k, found := c.slots[slot]
 	if !found {
-		return status(swNotFound) // assumed: R42
+		return status(swRefNotFound)
 	}
 	return reply{sw: swOK, data: bytes.Join([][]byte{
 		tlv(tagAlgorithm, []byte{k.alg}),
