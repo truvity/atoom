@@ -85,6 +85,10 @@ go-card:
 card-bench *args:
     tools/scripts/card-bench.sh "$@"
 
+# The load test of store/dynamodb, about 40 seconds, against DynamoDB Local in a container, by hand (store/dynamodb/docs/research/dynamodb-load-2026-12-22.md). Never against AWS.
+dynamodb-load:
+    tools/scripts/load-store-dynamodb.sh
+
 # Build the Cargo workspace. A crate that builds only on Linux (the manifest says so: `[package.metadata.atoom] os`) is left out on any
 # other system, and the run says which (tools/scripts/rust-skip.sh).
 rust-build: rust-toolchain
