@@ -5,6 +5,13 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+- `blocks/seal`, `blocks/token`: a seal block that runs as its own process and restarts is told its revoked and retired pairs again
+  (issue #208). `CapabilitiesResponse`, `SignWrappedResponse` and `RevokeWrappedResponse` carry a new field, `start_id`; the token block
+  tells each new start once, and asks `Capabilities` at most once a second while it holds such a pair. Nothing to change in a host's
+  code; the seal block and the token server should both run this release.
+
 ## v0.22.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.22.0, changed or not.

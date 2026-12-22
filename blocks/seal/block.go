@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
@@ -63,6 +64,7 @@ type Block struct {
 	purposes  map[string]Purpose
 	wrapping  *ecdh.PublicKey
 	recipient string
+	startID   string // names this start of the block: a caller sees by it that the revoked pairs held in memory were lost
 	cache     *cache
 	pairs     *pairCache
 
@@ -143,7 +145,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		}
 	}
 	b := &Block{
-		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping),
+		opts: opts, purposes: byName, wrapping: wrapping, recipient: recipientLabel(wrapping), startID: rand.Text(),
 		cache: newCache(opts.CacheTTL, opts.Now), flights: map[keyRef]*flight{}, budgets: map[keyRef]*budget{},
 		pairs: newPairCache(opts.WrappedKeyTTL, opts.Now), pairFlights: map[flightRef]*pairFlight{},
 		rootKeyID: opts.RootKeyID, revoked: map[revokedRef]time.Time{},
@@ -317,7 +319,7 @@ func validAddress(a []string) bool {
 
 // Capabilities says what the block serves.
 func (b *Block) Capabilities(context.Context, *connect.Request[sealv1alpha1.CapabilitiesRequest]) (*connect.Response[sealv1alpha1.CapabilitiesResponse], error) {
-	out := &sealv1alpha1.CapabilitiesResponse{Recipient: b.recipient, SealsPerGeneration: b.opts.SealsPerGeneration, SealReservation: b.opts.SealReservation}
+	out := &sealv1alpha1.CapabilitiesResponse{Recipient: b.recipient, SealsPerGeneration: b.opts.SealsPerGeneration, SealReservation: b.opts.SealReservation, StartId: b.startID}
 	for _, p := range b.opts.Purposes {
 		info := &sealv1alpha1.PurposeInfo{Name: p.Name, Algorithm: p.Algorithm, CallerGeneration: p.CallerGeneration, Code: uint32(p.Code)}
 		switch p.Use {
