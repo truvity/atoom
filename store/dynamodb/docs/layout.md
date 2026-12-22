@@ -94,6 +94,8 @@ The conformance kit deletes what it wrote in chunks of 25 items for this reason.
 
 Every item is in one partition key (`pk = 0x01`) with its key as the sort key, so that a listing by key prefix is one `Query`. DynamoDB can split a hot item collection by sort-key ranges when the table has no local secondary index; it does not promise to, and one partition key value has its own throughput limit that the documentation states per partition. The consumers in mind (sessions with random identifiers; a store of leases and counters) are within it; a consumer that writes thousands of items a second to one key range should say so (options in the research page: partition by the first path segment of the key, which refuses a prefix without one, or shard the partition and merge on read).
 
+The capacity units of a login component's operations, what one partition key carries by arithmetic, the local load test and the plan of a run on AWS are in [research/dynamodb-load-2026-12-22.md](research/dynamodb-load-2026-12-22.md). The rate at which DynamoDB throttles this layout has not been measured.
+
 An index entry is in the partition of its (name, value): an index value that many items share is one partition key, the same remark.
 
 ## Time to live
