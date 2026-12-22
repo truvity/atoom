@@ -63,9 +63,14 @@ type Block struct {
 	// sealOverlap is the overlap of the seal block's declaration of each wrapped-pair purpose (a server only), which ends the seal
 	// block's window of a generation: a retired pair past it is no more for the seal block to refuse.
 	sealOverlap map[string]time.Duration
-	// refused is the wrapped pairs that this process has told the seal block to refuse, by retirement (refuseRetired): each once.
+	// refused is the wrapped pairs that this process has told the seal block to refuse, each with the start_id of the seal block that took
+	// it: a pair is told once to each start of the seal block (refuseRetired).
 	refusedMu sync.Mutex
-	refused   map[refusedPair]struct{}
+	refused   map[refusedPair]string
+	// sealStart is the start_id of the seal block as this process saw it last (noteSealStart), and sealAsk is the earliest time it asks
+	// the seal block's Capabilities for it again. Both are guarded by refusedMu.
+	sealStart string
+	sealAsk   time.Time
 	// sealBackoff is, for a pair whose retirement the seal block did not take, when this process may try again (refuseRetired). It is
 	// guarded by refusedMu, like refused, and an entry goes when the call succeeds or the pair leaves the ring.
 	sealBackoff map[refusedPair]*backoff
@@ -88,6 +93,13 @@ const (
 	sealBackoffCap   = time.Minute
 )
 
+// SealStartEvery is how often at most a server asks the seal block's Capabilities whether it was started again, while it holds a pair
+// inside its window that the seal block was told to refuse. A signature says so too, at once (SignWrappedResponse.start_id).
+const SealStartEvery = time.Second
+
+// sealAskTimeout is the longest that one question for the start_id takes, by the wall clock.
+const sealAskTimeout = time.Second
+
 // currentKey is the current key of a purpose as the block last read it.
 type currentKey struct {
 	key   *publicKey
@@ -103,6 +115,7 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		return nil, err
 	}
 	served := map[string]*sealv1alpha1.PurposeInfo{}
+	start := "" // the seal block's start_id
 	if opts.Seal != nil {
 		caps, err := opts.Seal.Capabilities(ctx, connect.NewRequest(&sealv1alpha1.CapabilitiesRequest{}))
 		if err != nil {
@@ -111,11 +124,12 @@ func New(ctx context.Context, opts Options) (*Block, error) {
 		for _, p := range caps.Msg.GetPurposes() {
 			served[p.GetName()] = p
 		}
+		start = caps.Msg.GetStartId()
 	}
 	b := &Block{
 		opts: opts, purposes: map[string]Purpose{}, current: map[string]*currentKey{},
-		sealOverlap: map[string]time.Duration{}, refused: map[refusedPair]struct{}{},
-		sealBackoff: map[refusedPair]*backoff{},
+		sealOverlap: map[string]time.Duration{}, refused: map[refusedPair]string{},
+		sealBackoff: map[refusedPair]*backoff{}, sealStart: start,
 	}
 	if err := b.checkRoots(ctx); err != nil {
 		return nil, err

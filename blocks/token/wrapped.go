@@ -8,7 +8,7 @@ package token
 //     context, the kid of the ring's public key and the algorithm, and uses the signature it gets. The seal block opens the pair under
 //     its own root, keeps it in its own memory for no longer than the generation's window, and holds the rules of its host. The
 //     server holds no root, calls no Decrypt and keeps no opened key. It never makes a pair. It tells the seal block to refuse a pair that
-//     the ring revoked or retired (RevokeWrapped).
+//     the ring revoked or retired (RevokeWrapped), and tells it again when the seal block was started again (its start_id).
 //   - Both apply the states of record 0024 to the ring at every call that reads it, so an idle ring moves on time.
 
 import (
@@ -403,7 +403,7 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, 
 	if err != nil {
 		return nil, b.ringFailure(ctx, OpSign, p.Name, err)
 	}
-	res, err := b.signWithPair(ctx, p, k, typ, claims, authorization)
+	res, err := b.signWithPair(ctx, p, st, k, typ, claims, authorization)
 	ev := Event{Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: k.GetKid(), Generation: k.GetGeneration()}
 	// A seal block on another host whose clock is behind refuses the generation of the pair this node picked at its own start of it.
 	// Within token.SealOverlap of that start the node signs with the earlier pair instead, while it is still active and inside its own
@@ -411,7 +411,7 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, 
 	// so (ReasonFallback, with both generations).
 	if err != nil && generationRefused(err) {
 		if older := earlierWrapped(st, p, k, now); older != nil {
-			res, err = b.signWithPair(ctx, p, older, typ, claims, authorization)
+			res, err = b.signWithPair(ctx, p, st, older, typ, claims, authorization)
 			ev = Event{
 				Action: EventSign, Op: OpSign, Purpose: p.Name, Kid: older.GetKid(), Reason: ReasonFallback,
 				Generation: older.GetGeneration(), RefusedGeneration: k.GetGeneration(),
@@ -426,8 +426,10 @@ func (b *Block) signWrapped(ctx context.Context, p Purpose, typ string, claims, 
 }
 
 // signWithPair signs with one wrapped pair of the ring through the seal block's SignWrapped, and verifies the signature under the ring's
-// public key. Its errors are the ring's (ringFailure reads them). The caller makes the fact.
-func (b *Block) signWithPair(ctx context.Context, p Purpose, k *tokenv1alpha1.RingKey, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
+// public key. Its errors are the ring's (ringFailure reads them). The caller makes the fact. A signature of another start of the seal
+// block than the one seen last tells the retired pairs of st again; a call that did not reach the seal block has the next read of the
+// ring ask for its start at once.
+func (b *Block) signWithPair(ctx context.Context, p Purpose, st *tokenv1alpha1.RingState, k *tokenv1alpha1.RingKey, typ string, claims, authorization []byte) (*tokenv1alpha1.SignResponse, error) {
 	pub, err := parsePublic(p.Algorithm, k.GetSpkiDer())
 	if err != nil || k.GetKid() != pub.thumbprint() {
 		return nil, errInconsistent
@@ -442,7 +444,15 @@ func (b *Block) signWithPair(ctx context.Context, p Purpose, k *tokenv1alpha1.Ri
 		Blob: k.GetWrappedBlob(), Kid: k.GetKid(), Algorithm: p.Algorithm, Content: []byte(input), Authorization: authorization,
 	}))
 	if err != nil {
+		if connect.CodeOf(err) == connect.CodeUnavailable {
+			b.refusedMu.Lock()
+			b.sealAsk = time.Time{}
+			b.refusedMu.Unlock()
+		}
 		return nil, wrappedSealError(err)
+	}
+	if b.noteSealStart(res.Msg.GetStartId()) {
+		b.refuseRetired(ctx, p, st)
 	}
 	sig := res.Msg.GetSignatureRaw()
 	if res.Msg.GetKid() != k.GetKid() || res.Msg.GetAlgorithm() != p.Algorithm || !pub.verify([]byte(input), sig) {
@@ -493,25 +503,28 @@ func wrappedSealError(err error) error {
 	return err
 }
 
-// revokePair tells the seal block to refuse a wrapped pair of the purpose from now on (RevokeWrapped), and drop it from its memory. A
-// refusal of the seal block is returned as the ring's error (wrappedSealError). The call carries no authorization: the request that
-// caused it (a Revoke, or any call that read the ring) has none to forward for it, and the seal host's rules admit revoke_wrapped by the
-// identity of the server.
-func (b *Block) revokePair(ctx context.Context, op Op, p Purpose, generation uint64, kid string) error {
-	err := b.callRevoke(ctx, p, generation, kid)
+// revokePair tells the seal block to refuse a wrapped pair of the purpose from now on (RevokeWrapped), and drop it from its memory, and
+// answers the start_id of the seal block that took it. A refusal of the seal block is returned as the ring's error (wrappedSealError).
+// The call carries no authorization: the request that caused it (a Revoke, or any call that read the ring) has none to forward for it,
+// and the seal host's rules admit revoke_wrapped by the identity of the server.
+func (b *Block) revokePair(ctx context.Context, op Op, p Purpose, generation uint64, kid string) (string, error) {
+	start, err := b.callRevoke(ctx, p, generation, kid)
 	b.observeSealRevoke(ctx, op, p, kid, err)
 	if err != nil {
-		return wrappedSealError(err)
+		return "", wrappedSealError(err)
 	}
-	return nil
+	return start, nil
 }
 
-// callRevoke is the seal block's RevokeWrapped for a pair, and nothing else: its answer is not read and no fact is made.
-func (b *Block) callRevoke(ctx context.Context, p Purpose, generation uint64, kid string) error {
-	_, err := b.opts.Seal.RevokeWrapped(ctx, connect.NewRequest(&sealv1alpha1.RevokeWrappedRequest{
+// callRevoke is the seal block's RevokeWrapped for a pair, and nothing else: of its answer it reads the start_id, and no fact is made.
+func (b *Block) callRevoke(ctx context.Context, p Purpose, generation uint64, kid string) (string, error) {
+	res, err := b.opts.Seal.RevokeWrapped(ctx, connect.NewRequest(&sealv1alpha1.RevokeWrappedRequest{
 		Purpose: p.Name, Scope: p.Ring.Wrapped.Scope, Generation: generation, Kid: kid,
 	}))
-	return err
+	if err != nil {
+		return "", err
+	}
+	return res.Msg.GetStartId(), nil
 }
 
 // observeSealRevoke reports a call of callRevoke: with no reason when the seal block took it, and with its reason when it did not.
@@ -526,10 +539,50 @@ func (b *Block) observeSealRevoke(ctx context.Context, op Op, p Purpose, kid str
 	b.observeEvent(ctx, ev)
 }
 
-// refuseRetired tells the seal block, once for each pair in this process, to refuse the wrapped pairs of the ring that are no
-// longer pre-published or active (retiring, dropped or revoked): a retired pair signs nothing here, and this keeps a blob that was copied
-// from signing in the seal block until the end of its generation's window. A server calls it wherever it reads the ring, so it is the
-// node that moved the pair or another one. A pair whose window in the seal block has ended is left (the seal block refuses it already).
+// noteSealStart keeps the start_id of an answer of the seal block, and says whether it is another than the one seen last: the seal block
+// was started again, and what it held in memory, the refused pairs, is lost. Every pair told to an earlier start is then told again
+// (refuseRetired), at once: the waits of the failed calls belong to the earlier start and go.
+func (b *Block) noteSealStart(start string) bool {
+	b.refusedMu.Lock()
+	defer b.refusedMu.Unlock()
+	if start == b.sealStart {
+		return false
+	}
+	b.sealStart = start
+	clear(b.sealBackoff)
+	return true
+}
+
+// askSealStart reads the seal block's Capabilities for its start_id, at most once in SealStartEvery by the block's clock. A call that
+// fails changes nothing: the next one is made after the same wait. It is made for a read of the ring that needs nothing else of the seal
+// block (KeySet, Verify), so it is given sealAskTimeout at most: a seal block that hangs does not hold that read.
+func (b *Block) askSealStart(ctx context.Context) {
+	now := b.now()
+	b.refusedMu.Lock()
+	if now.Before(b.sealAsk) && b.sealAsk.Sub(now) <= SealStartEvery { // a clock that stepped back does not stop the asking
+		b.refusedMu.Unlock()
+		return
+	}
+	b.sealAsk = now.Add(SealStartEvery)
+	b.refusedMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, sealAskTimeout)
+	defer cancel()
+	res, err := b.opts.Seal.Capabilities(ctx, connect.NewRequest(&sealv1alpha1.CapabilitiesRequest{}))
+	if err != nil {
+		return
+	}
+	b.noteSealStart(res.Msg.GetStartId())
+}
+
+// refuseRetired tells the seal block, once for each pair and each start of the seal block, to refuse the wrapped pairs of the ring that
+// are no longer pre-published or active (retiring, dropped or revoked): a retired pair signs nothing here, and this keeps a blob that was
+// copied from signing in the seal block until the end of its generation's window. A server calls it wherever it reads the ring, so it is
+// the node that moved the pair or another one. A pair whose window in the seal block has ended is left (the seal block refuses it
+// already).
+//
+// The seal block holds the refused pairs in memory, so a restart of a seal block of its own loses them. While the server holds a pair as
+// told, it asks for the seal block's start_id (askSealStart; a signature says it too), and tells the pairs again when it changed. The
+// calls are idempotent, so a notice that is repeated changes nothing, and one that is lost is made again.
 //
 // A call that fails is made again, but not at every read of the ring: a seal host whose rules deny revoke_wrapped to this server would
 // otherwise be asked, and would refuse, at every Sign, Verify and KeySet. The wait for a pair starts at sealBackoffStart after its first
@@ -542,34 +595,74 @@ func (b *Block) refuseRetired(ctx context.Context, p Purpose, st *tokenv1alpha1.
 	now := b.now()
 	w := p.Ring.Wrapped
 	present := map[string]struct{}{}
+	var due []*tokenv1alpha1.RingKey // the retired pairs whose window in the seal block is open
+	told := false                    // one of them is held as told
 	for _, k := range st.GetKeys() {
 		if !isWrapped(k) || k.GetState() == statePre || k.GetState() == stateActive {
 			continue
 		}
 		present[k.GetKid()] = struct{}{}
+		if k.GetGeneration() > uint64(math.MaxInt64/w.interval().Milliseconds()) || //nolint:gosec // the interval is positive
+			!now.Before(w.startOf(k.GetGeneration()).Add(w.interval()+b.sealOverlap[p.Name])) {
+			continue
+		}
+		due = append(due, k)
+		b.refusedMu.Lock()
+		_, ok := b.refused[refusedPair{purpose: p.Name, kid: k.GetKid()}]
+		b.refusedMu.Unlock()
+		told = told || ok
+	}
+	if told {
+		b.askSealStart(ctx)
+	}
+	// A second pass when an answer of the first showed another start: the pairs passed over as told were told to the earlier one.
+	for range 2 {
+		if !b.tellSeal(ctx, p, due) {
+			break
+		}
+	}
+	// A pair that left the ring (forgotten beyond MaxDropped) is not kept in the set.
+	b.refusedMu.Lock()
+	for key := range b.refused {
+		if _, ok := present[key.kid]; !ok && key.purpose == p.Name {
+			delete(b.refused, key)
+		}
+	}
+	for key := range b.sealBackoff {
+		if _, ok := present[key.kid]; !ok && key.purpose == p.Name {
+			delete(b.sealBackoff, key)
+		}
+	}
+	b.refusedMu.Unlock()
+}
+
+// tellSeal calls RevokeWrapped for the pairs of due that the current start of the seal block was not told of and that no wait holds back,
+// and says whether an answer showed another start.
+func (b *Block) tellSeal(ctx context.Context, p Purpose, due []*tokenv1alpha1.RingKey) (restarted bool) {
+	for _, k := range due {
 		key := refusedPair{purpose: p.Name, kid: k.GetKid()}
 		b.refusedMu.Lock()
-		_, done := b.refused[key]
-		waiting := b.sealBackoff[key] != nil && now.Before(b.sealBackoff[key].next)
+		start, done := b.refused[key]
+		done = done && start == b.sealStart
+		waiting := b.sealBackoff[key] != nil && b.now().Before(b.sealBackoff[key].next)
 		b.refusedMu.Unlock()
-		if done || waiting || k.GetGeneration() > uint64(math.MaxInt64/w.interval().Milliseconds()) { //nolint:gosec // the interval is positive
+		if done || waiting {
 			continue
 		}
-		if !now.Before(w.startOf(k.GetGeneration()).Add(w.interval() + b.sealOverlap[p.Name])) {
-			continue
-		}
-		err := b.callRevoke(ctx, p, k.GetGeneration(), k.GetKid())
+		start, err := b.callRevoke(ctx, p, k.GetGeneration(), k.GetKid())
 		if err != nil && ctx.Err() != nil {
-			return // the caller gave up: the pair has not failed, and no wait is set for it
+			return restarted // the caller gave up: the pair has not failed, and no wait is set for it
 		}
-		b.refusedMu.Lock()
 		if err == nil {
-			b.refused[key] = struct{}{}
+			restarted = b.noteSealStart(start) || restarted
+			b.refusedMu.Lock()
+			b.refused[key] = start
 			delete(b.sealBackoff, key)
 			b.refusedMu.Unlock()
 			b.observeSealRevoke(ctx, OpReconcile, p, k.GetKid(), nil)
 			continue
 		}
+		b.refusedMu.Lock()
 		bo, first := b.sealBackoff[key], false
 		if bo == nil {
 			bo, first = &backoff{delay: sealBackoffStart}, true
@@ -586,19 +679,7 @@ func (b *Block) refuseRetired(ctx context.Context, p Purpose, st *tokenv1alpha1.
 			b.observeSealRevoke(ctx, OpReconcile, p, k.GetKid(), err)
 		}
 	}
-	// A pair that left the ring (forgotten beyond MaxDropped) is not kept in the set.
-	b.refusedMu.Lock()
-	for key := range b.refused {
-		if _, ok := present[key.kid]; !ok && key.purpose == p.Name {
-			delete(b.refused, key)
-		}
-	}
-	for key := range b.sealBackoff {
-		if _, ok := present[key.kid]; !ok && key.purpose == p.Name {
-			delete(b.sealBackoff, key)
-		}
-	}
-	b.refusedMu.Unlock()
+	return restarted
 }
 
 // wrappedEntries are the keys of a wrapped-pair purpose that a key set publishes (keep = published) or a verification uses
