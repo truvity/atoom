@@ -5,6 +5,27 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## v0.22.1 - 2026-12-22
+
+One version for the whole repository: every library is tagged 0.22.1, changed or not.
+
+Libraries that changed since v0.22.0:
+- `key/pivattest`
+- `key/slotplan`
+- `key/yubikey`
+
+The `key/yubikey` driver starts on a YubiKey whose key slots are empty. Its real-card test passes on firmware 5.8.0.
+
+### Fixed
+
+- `key/yubikey`: a card of firmware 5.8.0 answers `6A88` when it is asked for the metadata of an empty key slot. The driver took that for
+  an error and refused to start. For that question alone it now reads `6A88` and `6A82` as "no key in this slot"; every other answer still
+  refuses, and nothing is written. `key/pivattest/pivtest`, the simulated card, answers `6A88` too.
+
+### Changed
+
+- `key/yubikey`: a card error names the command and the slot that got it, never a PIN, a key or a serial.
+
 ## v0.22.0 - 2026-12-18
 
 One version for the whole repository: every library is tagged 0.22.0, changed or not.
