@@ -3,7 +3,7 @@
 package yubikey
 
 // The tests against a REAL YubiKey, by hand. They build only with the tag atoom_card and skip unless ATOOM_YUBIKEY_SERIAL names the
-// card; they refuse to run when CI is set. The card must be in factory state (PIN 123456, PUK 12345678, the factory management key) and
+// card; they refuse to run when CI is set, except in the hand-started hardware workflow (realcard_gate_test.go). The card must be in factory state (PIN 123456, PUK 12345678, the factory management key) and
 // at firmware 5.7 or later. They write keys to slots 87, 90, 91, 93 and 94 (and 95 for the touch test); they never change a PIN, a PUK
 // or a management key, and never reset the card. Run them as a user who may open the card's usbfs node, with no smart-card service
 // holding its CCID interface (pcscd, scdaemon): the driver claims the interface for itself and refuses a busy one as interface_busy.
@@ -35,10 +35,8 @@ import (
 // realCard returns the options of the card the person named, or skips.
 func realCard(t *testing.T) Options {
 	t.Helper()
-	switch os.Getenv("CI") {
-	case "", "false", "0":
-	default:
-		t.Fatal("refused: CI is set; the tests against a real card are run by hand")
+	if why := realCardRefusal(os.Getenv); why != "" {
+		t.Fatal(why)
 	}
 	text := os.Getenv("ATOOM_YUBIKEY_SERIAL")
 	if text == "" {

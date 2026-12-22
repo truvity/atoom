@@ -111,6 +111,11 @@ workflows, pinned to `master`, may use; the group is not open to public reposito
 approval before they run. A workflow that a push to `master` starts runs whatever `master` holds, the dependency updates that merge
 themselves included, so a self-hosted runner trusts every change that can reach `master`.
 
+`.github/workflows/hardware.yaml` is that workflow of its own: the `key/yubikey` test against a real card (`TestRealCard`), on an
+external arm64 test board, started by hand from `master` with `gh workflow run hardware.yaml -f runner=<label> -f serial=<serial>`.
+`runner` is the one-time label of the board's runner and `serial` the serial number of its test card, which must be in the state that
+[the driver's page](key/yubikey/README.md#tests) says. The binary is built on a hosted runner; the board only runs it.
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).

@@ -85,6 +85,16 @@ go-card:
 card-bench *args:
     tools/scripts/card-bench.sh "$@"
 
+# The test binary of key/yubikey with the real-card tests in it, static, for this machine's Linux architecture, as <dir>/yubikey.test. It
+# only compiles: no test runs and no card is opened. .github/workflows/hardware.yaml runs it on an external test board.
+hardware-test-build dir="dist/hardware":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{ dir }}"
+    out=$(cd "{{ dir }}" && pwd)
+    cd key/yubikey
+    CGO_ENABLED=0 go test -c -trimpath -tags atoom_card -o "$out/yubikey.test" .
+
 # Build the Cargo workspace. A crate that builds only on Linux (the manifest says so: `[package.metadata.atoom] os`) is left out on any
 # other system, and the run says which (tools/scripts/rust-skip.sh).
 rust-build: rust-toolchain

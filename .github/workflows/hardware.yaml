@@ -1,0 +1,108 @@
+# The key/yubikey test against a real YubiKey (key/yubikey/README.md, "Tests"), on an external arm64 test board. Started by hand, from
+# master, and by nothing else: no pull request, push or schedule. The test binary is built on a hosted runner; the board has no tool
+# chain, so it downloads the binary, checks its SHA-256 and runs it. It runs TestRealCard only: TestRealCardTouch needs a person to
+# touch the card and is not run here.
+#
+#   gh workflow run hardware.yaml -f runner=atoom-hw-<8 hex> -f serial=<serial of the test card>
+#
+# The test writes keys to PIV slots 87, 90, 91, 93 and 94 of the card, and needs a card in factory state.
+name: Hardware
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: The one-time label of the test board's runner (atoom-hw- and 8 hex digits)
+        required: true
+        type: string
+      serial:
+        description: The serial number of the board's test YubiKey (digits)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One card, so one run at a time; a running test is never cancelled.
+concurrency:
+  group: hardware
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: check the inputs and build the test binary
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      # The inputs are read from the event's file and not through expressions, so that the log never shows the serial before it is masked.
+      - name: The ref and the inputs
+        run: |
+          set -euo pipefail
+          serial=$(jq -r '.inputs.serial' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$serial"
+          label=$(jq -r '.inputs.runner' "$GITHUB_EVENT_PATH")
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::start this workflow from master"
+            exit 1
+          fi
+          if ! [[ "$label" =~ ^atoom-hw-[0-9a-f]{8}$ ]]; then
+            echo "::error::runner must be atoom-hw- and 8 hex digits"
+            exit 1
+          fi
+          if ! [[ "$serial" =~ ^[1-9][0-9]{0,9}$ ]]; then
+            echo "::error::serial must be the card's serial number, digits only"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
+      - name: Build (static, linux/arm64)
+        id: build
+        run: |
+          set -euo pipefail
+          devbox run -- just hardware-test-build dist/hardware
+          file dist/hardware/yubikey.test
+          file dist/hardware/yubikey.test | grep -q 'ARM aarch64.*statically linked'
+          sha256=$(sha256sum dist/hardware/yubikey.test | cut -d' ' -f1)
+          echo "sha256=$sha256" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hardware-test
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+          path: dist/hardware/yubikey.test
+
+  card:
+    name: TestRealCard on the test board
+    needs: build
+    # The label that the build job checked.
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hardware-test
+          path: hardware
+      - name: The binary is the one that was built
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          echo "$SHA256  hardware/yubikey.test" | sha256sum -c -
+          chmod 0700 hardware/yubikey.test
+      - name: TestRealCard
+        env:
+          ATOOM_YUBIKEY_HARDWARE_RUN: "1"
+        run: |
+          set -euo pipefail
+          serial=$(sed -nE 's/.*"serial": *"([0-9]+)".*/\1/p' "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$serial"
+          [ -n "$serial" ] || { echo "::error::no serial in the event" >&2; exit 1; }
+          ATOOM_YUBIKEY_SERIAL=$serial ./hardware/yubikey.test -test.v -test.count=1 -test.timeout=10m \
+            -test.run '^TestRealCard$' 2>&1 | tee hardware/test.log
+          # A skipped test exits 0; here it is a failure.
+          grep -q '^--- PASS: TestRealCard ' hardware/test.log
