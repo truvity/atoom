@@ -5,6 +5,20 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## v0.22.2 - 2026-12-23
+
+One version for the whole repository: every library is tagged 0.22.2, changed or not.
+
+Libraries that changed since v0.22.1:
+- no library changed (the release re-tags every library at the new version)
+
+The Rust executables no longer grow in memory. Replace them: a restart does not help.
+
+### Fixed
+
+- The Rust drivers and blocks grew in memory until the system killed them. They were linked with a musl `malloc` that did not reuse
+  memory freed by another thread. The Go executables were not affected.
+
 ## v0.22.1 - 2026-12-22
 
 One version for the whole repository: every library is tagged 0.22.1, changed or not.
