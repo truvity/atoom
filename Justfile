@@ -8,7 +8,7 @@ default:
 
 # Everything CI runs, in one go: format and lint, build and test every library, the generated code, the dependency rules, the pinned
 # versions, licences, advisories, the breaking-change check, the conformance kits and the release rehearsal.
-check: lint test go-card gen-check check-isolation check-versions check-vocabulary check-licenses check-advisories proto-breaking conformance release-rehearsal release-check-table release-candidate-test
+check: lint test go-card gen-check check-isolation check-versions check-vocabulary check-licenses check-advisories proto-breaking conformance release-rehearsal release-check-table release-candidate-test musl-alloc-check
 
 # Build every library, Go and Rust.
 build: go-build rust-build
@@ -380,8 +380,20 @@ release-rehearsal: rust-toolchain
 #
 # The executables of the drivers that are built anywhere: Go with CGO off and Rust through cargo-zigbuild to static musl, cross-compiled for
 # the architectures given (both by default), into dist/bin/<os>_<arch>/.
-release-build version arches="amd64 arm64": rust-toolchain
+release-build version arches="amd64 arm64": rust-toolchain musl-alloc-check
     tools/release/build.sh {{ version }} {{ arches }}
+
+# The musl malloc of the zig that links the Rust executables (devbox.json) must reuse memory that another thread freed: with zig
+# 0.16.0 and later they grew until the system killed them. It checks the zig that cargo-zigbuild uses, on the architecture of this
+# machine, before a release is built and in CI. Linux only: it runs the program it builds. See the head of the C file.
+musl-alloc-check: rust-toolchain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ "$(uname -s)" != Linux ]; then echo "musl-alloc-check: skipped: it needs Linux"; exit 0; fi
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    cargo-zigbuild zig cc -- -target "$(uname -m)-linux-musl" -O2 -static tools/musl-alloc/cross_thread_free.c -o "$out/check"
+    "$out/check"
 
 # The card driver (it links libpcsclite), built natively for the architecture of this machine in an Ubuntu 22.04 userland (needs docker).
 release-native version:

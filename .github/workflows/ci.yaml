@@ -104,6 +104,8 @@ jobs:
           persist-credentials: false
       - uses: truvity/ci-actions/setup-devbox@3152a8b146886d783af7d999cd1b594c4d89d228 # v3.15.0
       - run: devbox run -- just gen-check proto-breaking check-isolation check-versions check-vocabulary release-check-table
+      # The musl malloc of the zig that links the released Rust executables (see the recipe).
+      - run: devbox run -- just musl-alloc-check
 
   # Licences of the Rust dependencies, and known advisories in the Go and Rust dependencies.
   supply:
