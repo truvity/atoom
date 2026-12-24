@@ -132,11 +132,17 @@ func startKeys(t *testing.T, n int) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &env{raw: raw, api: h, table: table, client: serve(t, svc)}
+}
+
+// serve serves the driver on an HTTP server of the test and returns a client of it.
+func serve(t *testing.T, svc *dynamodb.Service) storev1alpha1connect.ItemServiceClient {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.Handle(svc.Handler())
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return &env{raw: raw, api: h, table: table, client: storev1alpha1connect.NewItemServiceClient(srv.Client(), srv.URL)}
+	return storev1alpha1connect.NewItemServiceClient(srv.Client(), srv.URL)
 }
 
 func (e *env) transact(t *testing.T, req *storev1alpha1.TransactRequest) (*storev1alpha1.TransactResponse, error) {
