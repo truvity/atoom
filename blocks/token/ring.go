@@ -627,13 +627,14 @@ func (b *Block) Revoke(ctx context.Context, req *connect.Request[tokenv1alpha1.R
 	// success until the seal block has it. A minter holds no seal block and only moves the ring; a server's reads of the ring tell the
 	// seal block of it (refuseRetired).
 	if pair && p.wrapped() != nil && b.opts.Role == RoleServer {
-		if serr := b.revokePair(ctx, OpRevoke, p, generation, m.GetKid()); serr != nil {
+		if start, serr := b.revokePair(ctx, OpRevoke, p, generation, m.GetKid()); serr != nil {
 			if err == nil {
 				err = serr
 			}
 		} else {
+			b.noteSealStart(start)
 			b.refusedMu.Lock()
-			b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = struct{}{}
+			b.refused[refusedPair{purpose: p.Name, kid: m.GetKid()}] = start
 			delete(b.sealBackoff, refusedPair{purpose: p.Name, kid: m.GetKid()})
 			b.refusedMu.Unlock()
 		}

@@ -41,6 +41,7 @@ message CapabilitiesResponse {
   string recipient = 2;               // this instance's recipient label: the lower-case base32 of the RFC 7638 thumbprint of its wrapping key
   uint64 seals_per_generation = 3;    // the most seals one generation of a data key makes; the block rotates before it (docs/seal-block.md, "The seal limit")
   uint32 seal_reservation = 4;        // how many seals an instance reserves at once in the durable counter of a generation (N)
+  string start_id = 5;                // names this start of the block: random, new at every start. What the block holds in memory (the pairs RevokeWrapped refused) was lost when it changes
 }
 
 // PurposeInfo is one purpose of the host's declaration, as the block serves it.
@@ -152,6 +153,7 @@ message SignWrappedResponse {
   bytes signature_raw = 2;       // the raw r||s of a JWS (RFC 7518, section 3.4)
   string kid = 3;                // the kid of the key that signed: the RFC 7638 thumbprint of its public key, the same as the request's
   string algorithm = 4;          // the purpose's algorithm
+  string start_id = 5;           // the block's start_id (CapabilitiesResponse): the start that signed
 }
 
 // RevokeWrappedRequest names a wrapped signing pair that SignWrapped must refuse from now on. It carries no blob: the pair is named by
@@ -166,7 +168,9 @@ message RevokeWrappedRequest {
 
 // RevokeWrappedResponse says the pair is refused. It is the same answer for a pair that was open, one that was not, and a generation whose
 // window has ended already.
-message RevokeWrappedResponse {}
+message RevokeWrappedResponse {
+  string start_id = 1;           // the block's start_id (CapabilitiesResponse): the start that holds the refusal
+}
 
 // RotateRequest makes a new generation of the data key of a purpose and scope.
 message RotateRequest {

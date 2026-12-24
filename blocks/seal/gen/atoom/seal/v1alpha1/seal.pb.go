@@ -126,6 +126,7 @@ type CapabilitiesResponse struct {
 	Recipient          string                 `protobuf:"bytes,2,opt,name=recipient,proto3" json:"recipient,omitempty"`                                                // this instance's recipient label: the lower-case base32 of the RFC 7638 thumbprint of its wrapping key
 	SealsPerGeneration uint64                 `protobuf:"varint,3,opt,name=seals_per_generation,json=sealsPerGeneration,proto3" json:"seals_per_generation,omitempty"` // the most seals one generation of a data key makes; the block rotates before it (docs/seal-block.md, "The seal limit")
 	SealReservation    uint32                 `protobuf:"varint,4,opt,name=seal_reservation,json=sealReservation,proto3" json:"seal_reservation,omitempty"`            // how many seals an instance reserves at once in the durable counter of a generation (N)
+	StartId            string                 `protobuf:"bytes,5,opt,name=start_id,json=startId,proto3" json:"start_id,omitempty"`                                     // names this start of the block: random, new at every start. What the block holds in memory (the pairs RevokeWrapped refused) was lost when it changes
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -186,6 +187,13 @@ func (x *CapabilitiesResponse) GetSealReservation() uint32 {
 		return x.SealReservation
 	}
 	return 0
+}
+
+func (x *CapabilitiesResponse) GetStartId() string {
+	if x != nil {
+		return x.StartId
+	}
+	return ""
 }
 
 // PurposeInfo is one purpose of the host's declaration, as the block serves it.
@@ -1070,6 +1078,7 @@ type SignWrappedResponse struct {
 	SignatureRaw  []byte                 `protobuf:"bytes,2,opt,name=signature_raw,json=signatureRaw,proto3" json:"signature_raw,omitempty"` // the raw r||s of a JWS (RFC 7518, section 3.4)
 	Kid           string                 `protobuf:"bytes,3,opt,name=kid,proto3" json:"kid,omitempty"`                                       // the kid of the key that signed: the RFC 7638 thumbprint of its public key, the same as the request's
 	Algorithm     string                 `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`                           // the purpose's algorithm
+	StartId       string                 `protobuf:"bytes,5,opt,name=start_id,json=startId,proto3" json:"start_id,omitempty"`                // the block's start_id (CapabilitiesResponse): the start that signed
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1128,6 +1137,13 @@ func (x *SignWrappedResponse) GetKid() string {
 func (x *SignWrappedResponse) GetAlgorithm() string {
 	if x != nil {
 		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *SignWrappedResponse) GetStartId() string {
+	if x != nil {
+		return x.StartId
 	}
 	return ""
 }
@@ -1214,6 +1230,7 @@ func (x *RevokeWrappedRequest) GetAuthorization() []byte {
 // window has ended already.
 type RevokeWrappedResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	StartId       string                 `protobuf:"bytes,1,opt,name=start_id,json=startId,proto3" json:"start_id,omitempty"` // the block's start_id (CapabilitiesResponse): the start that holds the refusal
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1246,6 +1263,13 @@ func (x *RevokeWrappedResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use RevokeWrappedResponse.ProtoReflect.Descriptor instead.
 func (*RevokeWrappedResponse) Descriptor() ([]byte, []int) {
 	return file_atoom_seal_v1alpha1_seal_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *RevokeWrappedResponse) GetStartId() string {
+	if x != nil {
+		return x.StartId
+	}
+	return ""
 }
 
 // RotateRequest makes a new generation of the data key of a purpose and scope.
@@ -1848,12 +1872,13 @@ var File_atoom_seal_v1alpha1_seal_proto protoreflect.FileDescriptor
 const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\n" +
 	"\x1eatoom/seal/v1alpha1/seal.proto\x12\x13atoom.seal.v1alpha1\"\x15\n" +
-	"\x13CapabilitiesRequest\"\xcf\x01\n" +
+	"\x13CapabilitiesRequest\"\xea\x01\n" +
 	"\x14CapabilitiesResponse\x12<\n" +
 	"\bpurposes\x18\x01 \x03(\v2 .atoom.seal.v1alpha1.PurposeInfoR\bpurposes\x12\x1c\n" +
 	"\trecipient\x18\x02 \x01(\tR\trecipient\x120\n" +
 	"\x14seals_per_generation\x18\x03 \x01(\x04R\x12sealsPerGeneration\x12)\n" +
-	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\"\x96\x02\n" +
+	"\x10seal_reservation\x18\x04 \x01(\rR\x0fsealReservation\x12\x19\n" +
+	"\bstart_id\x18\x05 \x01(\tR\astartId\"\x96\x02\n" +
 	"\vPurposeInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12*\n" +
 	"\x03use\x18\x02 \x01(\x0e2\x18.atoom.seal.v1alpha1.UseR\x03use\x12\x12\n" +
@@ -1923,12 +1948,13 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\talgorithm\x18\b \x01(\tR\talgorithm\x12\x18\n" +
 	"\acontent\x18\t \x01(\fR\acontent\x12$\n" +
 	"\rauthorization\x18\n" +
-	" \x01(\fR\rauthorization\"\x8f\x01\n" +
+	" \x01(\fR\rauthorization\"\xaa\x01\n" +
 	"\x13SignWrappedResponse\x12#\n" +
 	"\rsignature_der\x18\x01 \x01(\fR\fsignatureDer\x12#\n" +
 	"\rsignature_raw\x18\x02 \x01(\fR\fsignatureRaw\x12\x10\n" +
 	"\x03kid\x18\x03 \x01(\tR\x03kid\x12\x1c\n" +
-	"\talgorithm\x18\x04 \x01(\tR\talgorithm\"\x9e\x01\n" +
+	"\talgorithm\x18\x04 \x01(\tR\talgorithm\x12\x19\n" +
+	"\bstart_id\x18\x05 \x01(\tR\astartId\"\x9e\x01\n" +
 	"\x14RevokeWrappedRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12\x1e\n" +
@@ -1936,8 +1962,9 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"generation\x18\x03 \x01(\x04R\n" +
 	"generation\x12\x10\n" +
 	"\x03kid\x18\x04 \x01(\tR\x03kid\x12$\n" +
-	"\rauthorization\x18\x05 \x01(\fR\rauthorization\"\x17\n" +
-	"\x15RevokeWrappedResponse\"e\n" +
+	"\rauthorization\x18\x05 \x01(\fR\rauthorization\"2\n" +
+	"\x15RevokeWrappedResponse\x12\x19\n" +
+	"\bstart_id\x18\x01 \x01(\tR\astartId\"e\n" +
 	"\rRotateRequest\x12\x18\n" +
 	"\apurpose\x18\x01 \x01(\tR\apurpose\x12\x14\n" +
 	"\x05scope\x18\x02 \x01(\tR\x05scope\x12$\n" +

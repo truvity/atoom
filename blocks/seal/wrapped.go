@@ -496,7 +496,7 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 		if err != nil {
 			return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeInternal, ReasonKey, "")
 		}
-		return connect.NewResponse(&sealv1alpha1.SignWrappedResponse{SignatureDer: der, SignatureRaw: raw, Kid: m.GetKid(), Algorithm: p.Algorithm}), nil
+		return connect.NewResponse(&sealv1alpha1.SignWrappedResponse{SignatureDer: der, SignatureRaw: raw, Kid: m.GetKid(), Algorithm: p.Algorithm, StartId: b.startID}), nil
 	}
 	return nil, b.refuse(ctx, OpSignWrapped, p.Name, connect.CodeUnavailable, ReasonRoot, "")
 }
@@ -515,7 +515,8 @@ func (b *Block) SignWrapped(ctx context.Context, req *connect.Request[sealv1alph
 //  4. every opened pair that holds the kid is dropped and wiped, and the opens of it that are under way are marked stale, so none is kept.
 //
 // The set lives in this instance's memory: a restart forgets it, and the generation's window still bounds what a holder of the blob can
-// do. The set is put before the opens are marked, which is the order SignWrapped relies on (it reads the wipe epoch first).
+// do. The answer, like SignWrapped's and Capabilities', carries the start_id of this start, so that a caller sees the restart and tells
+// the block again. The set is put before the opens are marked, which is the order SignWrapped relies on (it reads the wipe epoch first).
 func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1alpha1.RevokeWrappedRequest]) (*connect.Response[sealv1alpha1.RevokeWrappedResponse], error) {
 	m := req.Msg
 	p, ok := b.purposeOf(m.GetPurpose(), UseSignWrapped)
@@ -542,7 +543,7 @@ func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1al
 		return nil, err
 	}
 	if !b.opts.Now().Before(end) {
-		return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{}), nil // SignWrapped refuses the generation already: nothing to keep
+		return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{StartId: b.startID}), nil // SignWrapped refuses the generation already: nothing to keep
 	}
 	r := revokedRef{purpose: p.Name, scope: m.GetScope(), generation: m.GetGeneration(), kid: m.GetKid()}
 	b.refusePair(r, end)
@@ -554,7 +555,7 @@ func (b *Block) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1al
 	})
 	b.pairs.dropPair(r)
 	b.observe(ctx, Event{Action: EventRevokePair, Purpose: p.Name, Scope: r.scope, PairGeneration: r.generation})
-	return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{}), nil
+	return connect.NewResponse(&sealv1alpha1.RevokeWrappedResponse{StartId: b.startID}), nil
 }
 
 // signWithPair checks the opened key against the kid the caller named and the curve of the algorithm, signs the digest of content, and

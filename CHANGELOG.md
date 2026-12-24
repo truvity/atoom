@@ -19,6 +19,14 @@ in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no 
 
 - **`key/awskms`: a KMS access denial is `permission_denied`, reason `denied`** (was `internal`, reason `store`), on any call of the driver, so that a key policy that refuses the driver's role can be told apart from a failure of the service. A denial that STS gives while the SDK refreshes the credentials inside the call is not KMS's: it stays `internal`/`store`, with no request id. A caller that matched `internal`/`store` for a denial matches `permission_denied`/`denied` now. A blob that does not open stays `invalid_argument`, reason `blob`.
 
+### Fixed
+
+- `blocks/seal`, `blocks/token`: a seal block that runs as its own process and restarts is told its revoked and retired pairs again
+  (issue #208). `CapabilitiesResponse`, `SignWrappedResponse` and `RevokeWrappedResponse` carry a new field, `start_id`; the token block
+  tells each new start once, and asks `Capabilities` at most once a second, for at most a second, while it holds such a pair. A
+  `RevokeWrapped` made by a read of the ring now takes at most a second, and a failed one waits before the next. Nothing to
+  change in a host's code; the seal block and the token server should both run this release.
+
 ## v0.24.0 - 2026-12-24
 
 One version for the whole repository: every library is tagged 0.24.0, changed or not.
