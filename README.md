@@ -24,11 +24,11 @@ What atoom proves, and what each consumer proves, is [record 0014](docs/decision
 
 ## Built on atoom
 
-Each product keeps its own repository and pins the atoom version it uses. The table was checked against the products' `go.mod` and `Cargo.toml` files on 2026-12-18; the pins move with each product's own releases.
+Each product keeps its own repository and pins the atoom version it uses. The table was checked against the products' `go.mod` and `Cargo.toml` files on 2026-12-18 (the session row on 2026-12-24); the pins move with each product's own releases.
 
 | Product | What it uses from atoom | Status |
 | --- | --- | --- |
-| [session](https://github.com/truvity/session) | 16 Go modules at 0.21.0: the `seal` and `token` blocks, the key, store, source and transport ports with their drivers, [policy](policy/README.md) and [socket](socket/README.md). It runs a `seal` block, mints tokens and hardens its process. | In use, on 0.21.0. |
+| [session](https://github.com/truvity/session) | 16 Go modules at 0.22.2: the `seal` and `token` blocks, the key, store, source and transport ports with their drivers, [policy](policy/README.md) and [socket](socket/README.md). It runs a `seal` block, mints tokens and hardens its process. | In use, on 0.22.2. |
 | [audit](https://github.com/truvity/audit) | The `seal` block, with its key and store drivers, in its seal service; blob, store and transport drivers in its writer; the source driver in its config reader; the transport port in its emitter. | In use, on 0.21.0 in Go. The Rust crates at the repository root are on 0.13.0. |
 | [quota](https://github.com/truvity/quota) | The store port, [common](common/README.md), [socket](socket/README.md) and the transport port. quota is a block that lives in its own repository and moves here at its second consumer. | In use, on 0.21.0. |
 | [url-shortener](https://github.com/truvity/url-shortener) | quota, and from atoom the store port with its postgres driver, the transport port with its NATS driver, [common](common/README.md) and [socket](socket/README.md). It is quota's first consumer. | In use, on older pins (0.17 and 0.18). |
