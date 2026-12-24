@@ -349,6 +349,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoom-directory"
+version = "0.25.0"
+dependencies = [
+ "buffa",
+ "connectrpc",
+ "connectrpc-build",
+ "serde",
+]
+
+[[package]]
 name = "atoom-index"
 version = "0.25.0"
 dependencies = [

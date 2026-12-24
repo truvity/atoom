@@ -13,6 +13,7 @@ use (
 	./common
 	./destination
 	./directory
+	./directory/conformance
 	./directory/entra
 	./directory/google
 	./directory/memory
@@ -109,6 +110,8 @@ replace atoom.id/transport/nats v0.25.0 => ./transport/nats
 replace atoom.id/transport/sqs v0.25.0 => ./transport/sqs
 
 replace atoom.id/directory v0.0.0 => ./directory
+
+replace atoom.id/directory/conformance v0.0.0 => ./directory/conformance
 
 replace atoom.id/directory/entra v0.0.0 => ./directory/entra
 

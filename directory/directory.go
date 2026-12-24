@@ -1,7 +1,9 @@
-// Package directory is the contract of a read-only company directory: people, groups, the direct members of a group, and whether a
-// person is suspended. The drivers are directory/google (Google Workspace), directory/entra (Microsoft Entra) and directory/memory.
+// Package directory is the directory port: a read-only company directory of accounts, groups, the direct members of a group, and
+// whether an account is suspended. The contract is atoom.directory.v1alpha1.DirectoryService (the stubs are under gen/); consumers
+// call it through the generated client. [NewHandler] serves a driver as the port, and [ReadAccounts] and [ReadGroups] read its
+// streams. The drivers are directory/google (Google Workspace), directory/entra (Microsoft Entra) and directory/memory.
 //
-// The rules every driver keeps, and the package directorytest holds them to:
+// The rules every driver keeps, and the package directorytest and the kit directory/conformance hold them to:
 //
 //   - A full answer or an error. A list is never returned short: a page that fails, a page that is cut off or a paging loop is an error.
 //   - A suspended person is present with Suspended set. An absent person is [ErrNoSuchPerson]; an absent group is [ErrNoSuchGroup].
@@ -16,7 +18,28 @@ package directory
 
 import "context"
 
-// Directory reads one company directory. Implementations are safe for concurrent use.
+// Info says what a driver serves: the answer of the port's Capabilities.
+type Info struct {
+	// Directory is the directory behind the driver: "google", "entra" or "memory".
+	Directory string
+	// AccountIDClaim is the claim of the directory's ID token that equals a person's ID: "sub" or "oid".
+	AccountIDClaim string
+	// Lists says that the lists are served: all people, all groups and the groups of a person.
+	Lists bool
+	// Domains says that Tenant names the verified domains.
+	Domains bool
+}
+
+// Tenant is the company's tenant a credential reaches.
+type Tenant struct {
+	// ID is the directory's own id of the tenant.
+	ID string `json:"id"`
+	// Domains are the verified domains, lower-cased; empty when [Info.Domains] is false.
+	Domains []string `json:"domains,omitempty"`
+}
+
+// Directory reads one company directory: what a driver implements, and what [NewHandler] serves as the port. A consumer calls the
+// port through its generated client (record 0009). Implementations are safe for concurrent use.
 //
 // A key names a person or a group by the provider's id or by an email address: a key with "@" is an address. Which addresses find a
 // person or a group is the driver's to say.
@@ -36,36 +59,46 @@ type Directory interface {
 	// Members returns the direct members of one group; nested groups are not followed. An authoritative absence of the group is
 	// ErrNoSuchGroup; a group with no member is an empty list and no error.
 	Members(ctx context.Context, key string) ([]Member, error)
+
+	// Info says what the driver serves. It sends nothing.
+	Info() Info
+
+	// Tenant returns the tenant. It reaches the provider, so it proves the credential.
+	Tenant(ctx context.Context) (Tenant, error)
+
+	// GroupsOf returns the groups one person is a direct member of. An authoritative absence of the person is ErrNoSuchPerson.
+	GroupsOf(ctx context.Context, key string) ([]Group, error)
 }
 
 // Person is one account of the directory.
 type Person struct {
 	// ID is the provider's stable id of the person, as the provider writes it (Google: the user id; Entra: the object id, never the
 	// per-application subject of a token).
-	ID string
+	ID string `json:"id"`
 	// Email is the primary address, lower-cased.
-	Email string
+	Email string `json:"email"`
 	// Aliases are the person's other addresses, lower-cased and sorted.
-	Aliases []string
+	Aliases []string `json:"aliases,omitempty"`
 
-	GivenName   string
-	FamilyName  string
-	DisplayName string
+	GivenName  string `json:"givenName,omitempty"`
+	FamilyName string `json:"familyName,omitempty"`
+	// DisplayName is not part of the port's account.
+	DisplayName string `json:"displayName,omitempty"`
 
 	// Suspended is true for a person who exists and may not sign in.
-	Suspended bool
+	Suspended bool `json:"suspended,omitempty"`
 	// Guest is true when the provider says the person is from outside the company (Entra userType "Guest"; never set by Google).
-	Guest bool
+	Guest bool `json:"guest,omitempty"`
 }
 
 // Group is one group of the directory.
 type Group struct {
 	// ID is the provider's stable id of the group.
-	ID string
+	ID string `json:"id"`
 	// Email is the group's address, lower-cased. It is empty for a group with no mail address (an Entra security group).
-	Email string
+	Email string `json:"email,omitempty"`
 	// Name is the group's display name. Names need not be unique.
-	Name string
+	Name string `json:"name,omitempty"`
 }
 
 // MemberKind says what a member of a group is.
@@ -84,11 +117,11 @@ const (
 
 // Member is one direct member of a group.
 type Member struct {
-	Kind MemberKind
+	Kind MemberKind `json:"kind"`
 	// ID is the provider's stable id of the member.
-	ID string
+	ID string `json:"id,omitempty"`
 	// Email is the member's address, lower-cased; empty when the member has none.
-	Email string
+	Email string `json:"email,omitempty"`
 }
 
 // TokenSource returns a bearer token for the provider's API. A driver calls it before every request, also from several goroutines at

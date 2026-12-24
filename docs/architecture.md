@@ -56,7 +56,7 @@ atoom/
     scoped/              a handler that keeps one tenant to one key prefix, over any driver, and scopedtest/, its test set (record 0043)
   source/  blob/  transport/  index/  destination/    the other ports, same shape
   policy/                the Cedar loader: Go module and Rust crate side by side, and the decision test set in testdata/ (record 0019)
-  directory/             a read-only company directory: a Go interface, its drivers google/, entra/ and memory/, and directorytest/ (record 0062)
+  directory/             port: a company directory, read only: conformance/, the drivers google/, entra/ and memory/ (record 0062)
   driver/                the registry: a host binds drivers by name, in process or over a socket, checked at start (record 0037)
   strictjson/            the strict JSON reader of a config document, with no engine: shared by policy, the state block and the key port's declaration of purposes (records 0052, 0058)
   blocks/                blocks, one directory each
@@ -113,6 +113,7 @@ Every port has one page, `<port>/docs/<port>-port.md`, in the same shape: the ca
 | `transport` | [transport port](../transport/docs/transport-port.md) | a durable ordered queue to one consumer | `spool`, `nats`, `sqs` |
 | `index` | [index port](../index/docs/index-port.md) | a search index of the records of an append-only log | `sqlite` |
 | `destination` | [destination port](../destination/docs/destination-port.md) | where a published document goes | `dir` |
+| `directory` | [directory port](../directory/docs/directory-port.md) | a company directory: tenant, accounts, groups, direct members; read only | `google`, `entra`, `memory` |
 
 `common` is not a port: it holds the types every port speaks ([refusal](../common/docs/refusal.md)).
 

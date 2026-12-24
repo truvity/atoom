@@ -1,6 +1,6 @@
 # directory/google
 
-The Google Workspace driver of the [directory contract](../docs/directory.md), over the [Admin SDK Directory API](https://developers.google.com/workspace/admin/directory/reference/rest) (REST, v1), standard library only. Nested groups are not followed.
+The Google Workspace driver of the [directory port](../docs/directory-port.md), over the [Admin SDK Directory API](https://developers.google.com/workspace/admin/directory/reference/rest) (REST, v1), standard library only. Nested groups are not followed.
 
 ## Credentials
 
@@ -11,25 +11,17 @@ The host passes the credential in, as one of two:
 | A refresh token from an administrator's consent to an OAuth client | `RefreshToken(clientID, clientSecret, refreshToken, …)`. The consent must cover the scopes below; one that covered more is fine |
 | A service-account key with domain-wide delegation, acting as an administrator | `ServiceAccountKey(keyJSON, subject, …)`. The key must be of type `service_account`; its `token_uri` is used. The key's client id is granted the scopes below |
 
-The scopes are the three of `Scopes()`, all read-only: `admin.directory.user.readonly`, `admin.directory.group.readonly`, `admin.directory.group.member.readonly`. `Tenant` needs a fourth, `ScopeDomains` (`admin.directory.domain.readonly`). With a key, name it in `TokenOptions.Scopes` and only after granting it: with domain-wide delegation one ungranted scope refuses the whole token request. A refresh token carries what was consented to, so a request for domains can be refused until the consent covers it.
+The scopes are the three of `Scopes()`, all read-only: `admin.directory.user.readonly`, `admin.directory.group.readonly`, `admin.directory.group.member.readonly`. With `Options.Domains`, `GetTenant` names the verified domains and needs a fourth, `ScopeDomains` (`admin.directory.domain.readonly`). With a key, name it in `TokenOptions.Scopes` and only after granting it: with domain-wide delegation one ungranted scope refuses the whole token request. A refresh token carries what was consented to, so a request for domains can be refused until the consent covers it.
 
-## Beyond the shared interface
+## The tenant
 
-These are the Google driver's own; `directory.Directory` does not have them.
+The tenant id is the customer id, read from a person's own record (not `customers.get`, which needs one more scope): the record of `Options.Account`, normally the administrator the token acts as, or without it of the first person of a one-person listing. With `Options.Domains`, `domains.list` follows.
 
-| Call | What it gives | Request |
-| --- | --- | --- |
-| `Tenant(ctx, account)` | The customer id and the verified domains | `users.get` of `account` for `customerId` (not `customers.get`, which needs one more scope), then `domains.list` |
-| `GroupsOf(ctx, key)` | The groups a person is a direct member of; unknown key is `ErrNoSuchPerson` | `groups.list` with `userKey` |
-| `Probe(ctx)` | Whether the credential reads now | `users.list`, one person |
-
-`GroupsOf` needs the group scope only. Nested groups are not followed here either.
-
-Under both lies `directory.TokenSource`, a function that returns an access token. A service account acting as itself with an admin role of its own could be fed through it; that is unproven and this library does not test it.
+Under both credentials lies `directory.TokenSource`, a function that returns an access token. A service account acting as itself with an admin role of its own could be fed through it; that is unproven and this library does not test it.
 
 ## The person's id and the sign-in
 
-`Person.ID` is the directory's user id, returned beside `Email`. A host that signs people in with Google can compare it with the `sub` of that person's ID token and report only whether the two are equal. That they are equal for a real tenant is not proven here.
+An account's id is the directory's user id, returned beside its address; `Capabilities` names the claim `sub`. A host that signs people in with Google can compare the id with the `sub` of that person's ID token and report only whether the two are equal. That they are equal for a real tenant is not proven here.
 
 ## What the driver reads
 
@@ -40,6 +32,7 @@ Under both lies `directory.TokenSource`, a function that returns an access token
 | `Groups` | `groups.list`, 200 a page |
 | `Group` | `groups.get` |
 | `Members` | `members.list`, `includeDerivedMembership=false`, 200 a page |
+| `GroupsOf` | `groups.list` with `userKey`; unknown key is `absent` |
 
 - `Suspended` is true for a suspended and for an archived account.
 - `Aliases` are `aliases`, `nonEditableAliases` and the addresses of the `emails` block. The last can hold addresses of other domains.

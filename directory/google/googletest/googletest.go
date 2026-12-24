@@ -191,7 +191,11 @@ func serve(w http.ResponseWriter, r *http.Request, fx directorytest.Fixture, cus
 	userKey := r.URL.Query().Get("userKey")
 	switch {
 	case len(parts) == 1 && parts[0] == "users":
-		page(w, r, "users", mapped(fx.People, userOf))
+		page(w, r, "users", mapped(fx.People, func(p directory.Person) any {
+			out := userFields(p)
+			out["customerId"] = customer
+			return out
+		}))
 	case len(parts) == 2 && parts[0] == "users":
 		if p, ok := person(parts[1]); ok {
 			out := userFields(p)
@@ -261,8 +265,6 @@ func mapped[T any](in []T, f func(T) any) []any {
 	}
 	return out
 }
-
-func userOf(p directory.Person) any { return userFields(p) }
 
 func userFields(p directory.Person) map[string]any {
 	return map[string]any{

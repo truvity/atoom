@@ -26,7 +26,7 @@ const (
 	ScopeMembers = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
 )
 
-// ScopeDomains is needed by [Directory.Tenant] alone, to list the domains. It is not one of [Scopes]: with domain-wide delegation
+// ScopeDomains is needed by [Options.Domains] alone, to list the domains. It is not one of [Scopes]: with domain-wide delegation
 // one scope that was not granted refuses the whole token request.
 const ScopeDomains = "https://www.googleapis.com/auth/admin.directory.domain.readonly"
 
@@ -51,6 +51,11 @@ type Options struct {
 	// CustomerID is the Workspace's customer id. Empty is "my_customer", the tenant of the account the token acts as, which is right
 	// for both credentials of this package.
 	CustomerID string
+	// Account is the id or address of a person of the Workspace, normally the administrator the token acts as: Tenant reads the
+	// customer id from that record. Empty: from the first person of the listing.
+	Account string
+	// Domains makes Tenant name the verified domains, which needs [ScopeDomains].
+	Domains bool
 	// HTTPClient sends the requests (optional).
 	HTTPClient *http.Client
 	// BaseURL replaces the API's root (optional; for tests).
@@ -62,6 +67,8 @@ type Options struct {
 type Directory struct {
 	api      *restapi.Client
 	customer string
+	account  string
+	domains  bool
 }
 
 var _ directory.Directory = (*Directory)(nil)
@@ -81,11 +88,12 @@ func New(o Options) (*Directory, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Directory{api: api, customer: o.CustomerID}, nil
+	return &Directory{api: api, customer: o.CustomerID, account: o.Account, domains: o.Domains}, nil
 }
 
 type user struct {
 	ID           string `json:"id"`
+	CustomerID   string `json:"customerId"`
 	PrimaryEmail string `json:"primaryEmail"`
 	Name         struct {
 		GivenName  string `json:"givenName"`
@@ -252,7 +260,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 func normalize(op, key string) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || key == "." || key == ".." {
-		return "", &directory.Error{Op: op, Message: "not a key"}
+		return "", &directory.Error{Op: op, Kind: directory.ErrInvalid, Message: "not a key"}
 	}
 	if strings.Contains(key, "@") {
 		key = strings.ToLower(key)

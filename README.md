@@ -37,7 +37,7 @@ Each product keeps its own repository and pins the atoom version it uses. The ta
 
 ## Status
 
-The current version is the latest tag on the [releases page](https://github.com/truvity/atoom/releases); the [changelog](CHANGELOG.md) says what each release holds and what is on `master` since. Seven ports with kits and their drivers are built, one version for the whole repository:
+The current version is the latest tag on the [releases page](https://github.com/truvity/atoom/releases); the [changelog](CHANGELOG.md) says what each release holds and what is on `master` since. Eight ports with kits and their drivers are built, one version for the whole repository:
 
 | Port | What it abstracts | Drivers built |
 | --- | --- | --- |
@@ -48,12 +48,11 @@ The current version is the latest tag on the [releases page](https://github.com/
 | [transport](transport/README.md) | a durable ordered queue | [spool](transport/spool/README.md), [nats](transport/nats/README.md), [sqs](transport/sqs/README.md) |
 | [index](index/README.md) | a search index of an append-only log | [sqlite](index/sqlite/README.md) |
 | [destination](destination/README.md) | where a published document goes | [dir](destination/dir/README.md) |
+| [directory](directory/README.md) | a company directory, read only | [google](directory/google/README.md), [entra](directory/entra/README.md), [memory](directory/memory/README.md) (unreleased; [record 0062](docs/decisions/0062-the-directory-is-a-connectrpc-port.md)) |
 
 Three blocks are built: [seal](blocks/seal/README.md), data keys per purpose and scope, sealing, keyed hashes and signing by purpose, over the key and store ports; [token](blocks/token/README.md), compact JWS signed by purpose through `seal`, with a rotation ring of keys kept in the store; and [state](blocks/state/README.md), in Rust, a registry of kinds that each product declares over the store and source ports (items, config and secrets, counters, with a thin main `block-state`). The block `export` is designed ([record 0035](docs/decisions/0035-the-export-block.md)) and is built when a second consumer is named.
 
 The Cedar loader is [policy](policy/README.md): the policy bundle, its loading rules and the decision test set, in Go and Rust ([record 0019](docs/decisions/0019-the-policy-bundle-and-its-loader.md)). No configuration is signed ([record 0052](docs/decisions/0052-configuration-is-never-signed-and-the-signed-mode-is-removed.md)): the loader and the state block read the plain document their source serves, trusted by who may write that source.
-
-[directory](directory/README.md) is a read-only company directory (people, groups, direct members, suspension) with drivers for Google Workspace, Microsoft Entra and memory: a Go library, not a port ([record 0062](docs/decisions/0062-the-directory-is-a-go-library.md)).
 
 The shared libraries are [common](common/README.md) (the types every port speaks), [socket](socket/README.md) (the socket host and its guard), [strictjson](strictjson/README.md) (the strict JSON reader of a config document, which `policy` and the state block share) and, for the card driver, [key/slotplan](key/slotplan/README.md), [key/pinrelease](key/pinrelease/README.md) and, for a card over direct USB, [key/usbccid](key/usbccid/README.md) (discovery, the claimed interface and, in its package `ccid`, the CCID reader; [record 0026](docs/decisions/0026-one-yubikey-driver-over-direct-usb.md)) and [key/pivattest](key/pivattest/README.md) (the check of a YubiKey PIV attestation, with no card and no cgo).
 

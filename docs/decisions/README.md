@@ -70,7 +70,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0059](0059-a-data-key-under-a-root-may-also-be-wrapped-for-a-recovery-recipient.md) | A data key under a root may also be wrapped for a recovery recipient: a host declares P-384 recovery keys, the `seal` block writes their wraps beside the blob and never opens them (accepted; partly supersedes 0048) | 2026-12-19 |
 | [0060](0060-a-part-of-an-id-may-hold-a-colon.md) | A part of an id may hold a colon: a name that others already know, such as an OAuth client id, is the id of its item as it is (accepted) | 2026-12-24 |
 | [0061](0061-modules-are-named-under-atoom-id.md) | Go modules are `atoom.id/<dir>` and Rust takes `https://atoom.id/git`; the repository stays on GitHub (partly supersedes 0015) | 2026-12-24 |
-| [0062](0062-the-directory-is-a-go-library.md) | The read-only company directory is a Go library with drivers, not a port (proposed) | 2026-12-24 |
+| [0062](0062-the-directory-is-a-connectrpc-port.md) | The company directory is a read-only ConnectRPC port with drivers (proposed) | 2026-12-24 |
 
 0039 is not used.
 

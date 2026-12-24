@@ -1,6 +1,6 @@
 # directory/entra
 
-The Microsoft Entra driver of the [directory contract](../docs/directory.md), over Microsoft Graph v1.0, standard library only. Nested groups are not followed.
+The Microsoft Entra driver of the [directory port](../docs/directory-port.md), over Microsoft Graph v1.0. Nested groups are not followed. **Nothing here has been run against a real tenant.**
 
 ## Credentials
 
@@ -10,6 +10,7 @@ The driver takes a `directory.TokenSource` of the host's for Graph (scope `entra
 | --- | --- |
 | [`User.Read.All`](https://learn.microsoft.com/en-us/graph/api/user-list) | people, `accountEnabled`, and member persons |
 | [`GroupMember.Read.All`](https://learn.microsoft.com/en-us/graph/api/group-list-members) | groups and their members |
+| `Organization.Read.All` | the tenant and its verified domains |
 | `Member.Read.Hidden` | only for groups of hidden membership; then set `Options.ReadsHiddenMembers` |
 
 Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMembership` is `ErrNotAllowed`: the driver could not know that an answer is all of it.
@@ -23,8 +24,12 @@ Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMember
 | `Groups` | `/groups`, 999 a page |
 | `Group` | `/groups/{id}`, or a filter on `mail` |
 | `Members` | the group, then `/groups/{id}/members` with no query option |
+| `GroupsOf` | the person, then `/users/{id}/memberOf`, groups only |
+| `Tenant` | `/organization` with `$select=id,verifiedDomains` |
 
-- `Person.ID` is the object id. `Email` is `mail`, else the userPrincipalName. `Aliases` are the userPrincipalName (unless it is a guest's `#EXT#` form) and the `smtp:` proxy addresses.
+- An account's id is the object id (claim `oid`). Its address is the sign-in name (userPrincipalName); for a guest, whose sign-in name is of the `#EXT#` form, it is `mail`. `mail` and the `smtp:` proxy addresses are aliases.
+- Without `Member.Read.Hidden`, `GroupsOf` may silently leave out groups of hidden membership; `GetGroup` and `ListGroups` refuse such a group.
+- A 404 is an absence only with the code `Request_ResourceNotFound`.
 - `Suspended` is `accountEnabled: false`. An answer without `accountEnabled` is an error, not "enabled".
 - `Guest` is `userType` `Guest`. Guests are part of `People`.
 - A security group with no mail has an empty `Email` and is found by id only.

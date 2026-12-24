@@ -12,50 +12,24 @@ import (
 	"time"
 
 	"atoom.id/directory"
+	"atoom.id/directory/fixture"
 )
 
 // Fixture is the content of a test directory.
-type Fixture struct {
-	People []directory.Person
-	Groups []directory.Group
-	// Members maps a group id to its direct members.
-	Members map[string][]directory.Member
-}
+type Fixture = fixture.Fixture
 
 // The ids of the fixture of [NewFixture].
 const (
-	Active    = "10001"   // ada@example.com, with the alias a.lovelace@example.com
-	Suspended = "10002"   // bob@example.com
-	Another   = "10003"   // cy@example.com
-	Eng       = "g-eng"   // Active, Suspended and the group Ops
-	Ops       = "g-ops"   // Another
-	Empty     = "g-empty" // nobody
+	Active    = fixture.Active
+	Suspended = fixture.Suspended
+	Another   = fixture.Another
+	Eng       = fixture.Eng
+	Ops       = fixture.Ops
+	Empty     = fixture.Empty
 )
 
 // NewFixture returns the fixture the suite runs over.
-func NewFixture() Fixture {
-	return Fixture{
-		People: []directory.Person{
-			{ID: Active, Email: "ada@example.com", Aliases: []string{"a.lovelace@example.com"}, GivenName: "Ada", FamilyName: "Lovelace", DisplayName: "Ada Lovelace"},
-			{ID: Suspended, Email: "bob@example.com", GivenName: "Bob", FamilyName: "Stone", DisplayName: "Bob Stone", Suspended: true},
-			{ID: Another, Email: "cy@example.com", GivenName: "Cy", FamilyName: "Young", DisplayName: "Cy Young"},
-		},
-		Groups: []directory.Group{
-			{ID: Empty, Email: "empty@example.com", Name: "Empty"},
-			{ID: Eng, Email: "eng@example.com", Name: "Engineering"},
-			{ID: Ops, Email: "ops@example.com", Name: "Operations"},
-		},
-		Members: map[string][]directory.Member{
-			Empty: {},
-			Eng: {
-				{Kind: directory.KindPerson, ID: Active, Email: "ada@example.com"},
-				{Kind: directory.KindPerson, ID: Suspended, Email: "bob@example.com"},
-				{Kind: directory.KindGroup, ID: Ops, Email: "ops@example.com"},
-			},
-			Ops: {{Kind: directory.KindPerson, ID: Another, Email: "cy@example.com"}},
-		},
-	}
-}
+func NewFixture() Fixture { return fixture.New() }
 
 // Fault is a failure a harness injects into its provider.
 type Fault int

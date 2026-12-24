@@ -14,6 +14,7 @@ members = [
   "destination",
   "destination/conformance",
   "destination/dir",
+  "directory",
   "index",
   "index/conformance",
   "index/sqlite",

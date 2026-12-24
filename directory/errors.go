@@ -21,6 +21,8 @@ var (
 	ErrRateLimited = errors.New("directory: rate limited")
 	// ErrUnavailable: the directory was not reached, failed, or did not give a full answer. Ask later.
 	ErrUnavailable = errors.New("directory: the directory is not reachable")
+	// ErrInvalid: the request is wrong: an empty reference, or one the directory cannot hold.
+	ErrInvalid = errors.New("directory: not a key")
 )
 
 // Error is a failed request to a provider. It holds no credential and no token.

@@ -61,6 +61,7 @@ func New(o Options) (*Directory, error) {
 	}
 	api, err := restapi.New(restapi.Config{
 		Tokens: o.Tokens, BaseURL: o.BaseURL, HTTPClient: o.HTTPClient, Limits: o.Limits, ProviderError: providerError,
+		Absent: absent,
 	})
 	if err != nil {
 		return nil, err
@@ -258,9 +259,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 			if o.UserPrincipalName == "" {
 				return &directory.Error{Op: op, Kind: directory.ErrNotAllowed, Message: "a member person cannot be read: is User.Read.All granted?"}
 			}
-			if m.Email == "" {
-				m.Email = strings.ToLower(o.UserPrincipalName)
-			}
+			m.Email = address(o.UserPrincipalName, o.Mail)
 		case "#microsoft.graph.group":
 			m.Kind = directory.KindGroup
 		case "":
@@ -287,7 +286,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 func normalize(op, key string) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || key == "." || key == ".." {
-		return "", &directory.Error{Op: op, Message: "not a key"}
+		return "", &directory.Error{Op: op, Kind: directory.ErrInvalid, Message: "not a key"}
 	}
 	if strings.Contains(key, "@") {
 		key = strings.ToLower(key)
@@ -315,18 +314,17 @@ func person(op string, u user) (directory.Person, error) {
 	}
 	upn := strings.ToLower(u.UserPrincipalName)
 	out := directory.Person{
-		ID: u.ID, Email: strings.ToLower(u.Mail),
+		ID: u.ID, Email: address(u.UserPrincipalName, u.Mail),
 		GivenName: u.GivenName, FamilyName: u.Surname, DisplayName: u.DisplayName,
 		Suspended: !*u.AccountEnabled,
 		Guest:     strings.EqualFold(u.UserType, "Guest"),
 	}
-	if out.Email == "" {
-		out.Email = upn
-	}
-	// The userPrincipalName of a guest ("name_domain#EXT#@tenant") is nobody's address.
 	all := []string{}
 	if !strings.Contains(upn, "#") {
 		all = append(all, upn)
+	}
+	if u.Mail != "" {
+		all = append(all, strings.ToLower(u.Mail))
 	}
 	for _, p := range u.ProxyAddresses {
 		if scheme, address, ok := strings.Cut(p, ":"); ok && strings.EqualFold(scheme, "smtp") {
@@ -342,6 +340,18 @@ func person(op string, u user) (directory.Person, error) {
 	out.Aliases = slices.Compact(out.Aliases)
 	return out, nil
 }
+
+// address is a person's address: the sign-in name (userPrincipalName), other addresses being aliases. A guest's sign-in name
+// ("name_domain#EXT#@tenant") is nobody's address, so a guest's is the mail address.
+func address(upn, mail string) string {
+	if strings.Contains(upn, "#") && mail != "" {
+		return strings.ToLower(mail)
+	}
+	return strings.ToLower(upn)
+}
+
+// absent: only Graph's own code makes a 404 an absence. A 404 without it came from something else on the way.
+func absent(code string) bool { return code == "Request_ResourceNotFound" }
 
 // providerError reads Graph's error body.
 func providerError(body []byte) (string, string) {

@@ -18,14 +18,35 @@ import (
 )
 
 func TestTenant(t *testing.T) {
-	s, d := start(t, directory.Limits{})
+	s := googletest.New(t, directorytest.NewFixture())
 	s.SetTenant("C0north", googletest.Domain{Name: "North.Example", Verified: true}, googletest.Domain{Name: "claimed.example"},
 		googletest.Domain{Name: "south.example", Verified: true})
-	got, err := d.Tenant(context.Background(), "ada@example.com")
-	if err != nil || got.ID != "C0north" || !slices.Equal(got.Domains, []string{"north.example", "south.example"}) {
-		t.Fatal(got, err)
+	for _, account := range []string{"", "ada@example.com"} {
+		for _, domains := range []bool{false, true} {
+			o := s.Options()
+			o.Account, o.Domains = account, domains
+			d, err := google.New(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if domains {
+				want = []string{"north.example", "south.example"}
+			}
+			got, err := d.Tenant(context.Background())
+			if err != nil || got.ID != "C0north" || !slices.Equal(got.Domains, want) || d.Info().Domains != domains {
+				t.Fatal(account, domains, got, err)
+			}
+		}
 	}
-	if _, err := d.Tenant(context.Background(), "nobody@example.com"); !errors.Is(err, directory.ErrNoSuchPerson) {
+	// A wrong configured account is no statement about anybody the caller asked for.
+	o := s.Options()
+	o.Account = "nobody@example.com"
+	d, err := google.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Tenant(context.Background()); !errors.Is(err, directory.ErrUnavailable) || errors.Is(err, directory.ErrNoSuchPerson) {
 		t.Fatal(err)
 	}
 }
@@ -53,12 +74,11 @@ func TestGroupsOfIsDirectOnly(t *testing.T) {
 }
 
 // The driver's own calls fail the same way as the shared ones.
-func TestTenantGroupsOfAndProbeFaults(t *testing.T) {
+func TestTenantAndGroupsOfFaults(t *testing.T) {
 	ctx := context.Background()
 	calls := map[string]func(*google.Directory) error{
-		"Tenant":   func(d *google.Directory) error { _, err := d.Tenant(ctx, directorytest.Active); return err },
+		"Tenant":   func(d *google.Directory) error { _, err := d.Tenant(ctx); return err },
 		"GroupsOf": func(d *google.Directory) error { _, err := d.GroupsOf(ctx, directorytest.Active); return err },
-		"Probe":    func(d *google.Directory) error { return d.Probe(ctx) },
 	}
 	for fault, want := range map[directorytest.Fault]error{
 		directorytest.ThrottleAlways: directory.ErrRateLimited,

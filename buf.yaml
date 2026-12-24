@@ -8,6 +8,7 @@ modules:
   - path: blocks/token/proto
   - path: common/proto
   - path: destination/proto
+  - path: directory/proto
   - path: index/proto
   - path: source/proto
   - path: store/proto

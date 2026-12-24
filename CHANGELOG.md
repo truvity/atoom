@@ -9,7 +9,7 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 ### Added
 
-- **`directory`, `directory/google`, `directory/entra`, `directory/memory`: a read-only company directory** (record 0062; new Go libraries, standard library only). People, groups, the direct members of a group and whether a person is suspended, from Google Workspace, Microsoft Entra or memory, with a conformance suite and simulated servers for tests. Nested groups are not followed. See [the directory contract](directory/docs/directory.md).
+- **`directory`: a new port, a company directory, read only** (record 0062, proposed; `atoom.directory.v1alpha1.DirectoryService`): the tenant, accounts, groups, their direct members and whether an account is suspended. The drivers `directory/google` (Google Workspace), `directory/entra` (Microsoft Entra, not run against a real tenant) and `directory/memory`, the conformance kit `directory/conformance`, Go stubs and the Rust crate `atoom-directory`. Nested groups are reported and not followed. No driver is in the release table. See [the directory port](directory/docs/directory-port.md).
 
 ## v0.25.0 - 2026-12-24
 

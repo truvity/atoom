@@ -22,6 +22,9 @@ import (
 // Token is the access token the server accepts.
 const Token = "entratest-access-token" // #nosec G101 -- a fixture of a test server, not a credential
 
+// TenantID is the tenant id of the server; its one verified domain is example.com.
+const TenantID = "00000000-0000-0000-0000-0000000000e1"
+
 // Server is a simulated Graph with one item a page. It is safe for concurrent use.
 //
 // A person's Email is both mail and userPrincipalName. A person is found by the object id or the userPrincipalName, and by a filter
@@ -153,6 +156,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				_ = json.NewEncoder(w).Encode(userOf(p, selected))
 				return
 			}
+		}
+		Error(w, http.StatusNotFound, "Request_ResourceNotFound", "no user")
+	case len(parts) == 1 && parts[0] == "organization":
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": []any{map[string]any{
+			"id": TenantID, "verifiedDomains": []any{map[string]string{"name": "example.com"}},
+		}}})
+	case len(parts) == 3 && parts[0] == "users" && parts[2] == "memberOf":
+		for _, p := range fx.People {
+			if p.ID != parts[1] {
+				continue
+			}
+			var items []any
+			for _, g := range fx.Groups {
+				for _, m := range fx.Members[g.ID] {
+					if m.ID == p.ID {
+						items = append(items, map[string]string{"@odata.type": "#microsoft.graph.group", "id": g.ID, "mail": g.Email, "displayName": g.Name})
+						break
+					}
+				}
+			}
+			s.page(w, r, items)
+			return
 		}
 		Error(w, http.StatusNotFound, "Request_ResourceNotFound", "no user")
 	case len(parts) == 1 && parts[0] == "groups":
