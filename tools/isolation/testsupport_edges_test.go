@@ -121,8 +121,8 @@ func TestImportsAreReadWhateverTheirForm(t *testing.T) {
 		{"a package of this repository that is not test support", header + "import \"" + modulePrefix + "common/call\"\n", 0},
 		{"the standard library", header + "import (\n\t\"testing\"\n\t\"net/http/httptest\"\n\t\"testing/iotest\"\n)\n", 0},
 		{"another module with the same tail", header + "import \"github.com/other/atoom/common/call/calltest\"\n", 0},
-		{"a module whose name starts like this one", header + "import \"github.com/truvity/atoomx/common/call/calltest\"\n", 0},
-		{"the module path without a package", header + "import \"github.com/truvity/atoom\"\n", 0},
+		{"a module whose name starts like this one", header + "import \"atoom.idx/common/call/calltest\"\n", 0},
+		{"the module path without a package", header + "import \"atoom.id\"\n", 0},
 		{"the module path with a slash and nothing after it", header + "import \"" + modulePrefix + "\"\n", 0},
 		{"no import", header, 0},
 	}

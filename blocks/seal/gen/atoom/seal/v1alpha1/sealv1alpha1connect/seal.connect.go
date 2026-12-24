@@ -10,10 +10,10 @@
 package sealv1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

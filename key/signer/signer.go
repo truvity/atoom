@@ -59,10 +59,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/purpose"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/keyid"
+	"atoom.id/key/purpose"
 )
 
 // DefaultTimeout is the deadline of each call of the port when WithTimeout is not given: two minutes. A key in hardware may wait for a

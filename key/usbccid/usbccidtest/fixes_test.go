@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // Tests of the simulator that hold what the review round fixed, each with a neighbour that already held.

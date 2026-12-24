@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
+	"atoom.id/common/call"
 )
 
 // inMemory serves h at path on an in-memory transport and returns the http.Client that reaches it: the way a Go consumer links a driver in

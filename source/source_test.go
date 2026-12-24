@@ -11,8 +11,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 // The procedure names are part of the contract: a driver in another language is dialled by them.

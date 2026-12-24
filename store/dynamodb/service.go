@@ -15,7 +15,7 @@ import (
 	"github.com/aws/smithy-go"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // msToTime is the time of a number of milliseconds since the epoch; tsToMs is the other way (the engines keep expiry in milliseconds).

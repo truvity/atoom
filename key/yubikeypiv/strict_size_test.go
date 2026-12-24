@@ -7,8 +7,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/pivattest"
+	"atoom.id/common/refusal"
+	"atoom.id/key/pivattest"
 )
 
 // E. The size check of the peer path. A certificate of a card is about 1 KiB; the bytes that a peer sends are refused over the library's limit

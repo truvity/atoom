@@ -11,9 +11,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // bytesFieldsOf walks a message and lists its bytes fields as "Message.field".

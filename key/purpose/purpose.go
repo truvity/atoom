@@ -27,8 +27,8 @@ import (
 	"slices"
 	"strings"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/strictjson"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/strictjson"
 )
 
 // The algorithms of the key port (docs/algorithms.md).

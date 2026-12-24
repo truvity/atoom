@@ -27,7 +27,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // The object identifiers of the Yubico attestation extensions (developers.yubico.com, PIV attestation).

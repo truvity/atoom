@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/key/slotplan
+module atoom.id/key/slotplan
 
 go 1.27.0
 

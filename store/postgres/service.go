@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // msToTs is the timestamp of a number of milliseconds since the epoch; tsToMs is the other way (the engines keep expiry in milliseconds).

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // This file holds the in-memory CCID device the tests run against. It implements usbccid.Port, speaks the bulk-out and bulk-in messages

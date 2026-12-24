@@ -1,5 +1,5 @@
 // Command ssm is the thin main of the AWS Systems Manager Parameter Store driver of the source port: it serves the parameters below one path,
-// SecureStrings decrypted, on a UNIX socket, and does nothing else. The library (github.com/truvity/atoom/source/ssm) is the driver; a
+// SecureStrings decrypted, on a UNIX socket, and does nothing else. The library (atoom.id/source/ssm) is the driver; a
 // program that needs the driver inside its own process (a Lambda function) links the library instead and needs no socket.
 //
 //	ssm serve --socket PATH [--path /HIERARCHY] [--parameter NAME=PARAMETER]...
@@ -8,7 +8,7 @@
 //	ssm version  (also --version)
 //
 // The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_SSM) come from the AWS SDK's own configuration chain: the
-// environment, the shared files, the role of the host. The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode
+// environment, the shared files, the role of the host. The socket is guarded (atoom.id/socket, docs/socket-guard.md): mode
 // 0600 and the uid of the process by default; --allow-uid names the callers, and a caller outside the set is refused with the reason caller.
 // check reads one value and says whether it can be served, with its size and label and never the value; it exits 3 when it cannot. The
 // exit status is 0 on success, 1 on a failure, 2 on a usage error.
@@ -35,8 +35,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
 
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/source/ssm"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/source/ssm"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

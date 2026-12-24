@@ -1,6 +1,6 @@
 // Package ssm is the AWS Systems Manager Parameter Store driver of the source port of atoom, atoom.source.v1alpha1.SourceService, in Go:
 // the secret source contract (and the source of small values) over the parameters of one account and region. The Go module is
-// github.com/truvity/atoom/source/ssm. A Go program, a Lambda function for one, links it and mounts its handler in its own process; the
+// atoom.id/source/ssm. A Go program, a Lambda function for one, links it and mounts its handler in its own process; the
 // thin main (cmd/ssm) serves it on a UNIX socket.
 //
 //   - A value is asked for by a kebab-case name (upstream-workforce, site). The name is the last segment of a parameter below the path the
@@ -33,9 +33,9 @@ import (
 	awsssm "github.com/aws/aws-sdk-go-v2/service/ssm"
 	"github.com/aws/smithy-go"
 
-	"github.com/truvity/atoom/common/refusal"
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	"atoom.id/common/refusal"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 // ValueMax is the size over which a value is refused, the same as the file and AppConfig drivers'. Parameter Store itself holds at most

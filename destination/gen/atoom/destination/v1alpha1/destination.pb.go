@@ -754,8 +754,8 @@ const file_atoom_destination_v1alpha1_destination_proto_rawDesc = "" +
 	"\x06Delete\x12).atoom.destination.v1alpha1.DeleteRequest\x1a*.atoom.destination.v1alpha1.DeleteResponse\x12Y\n" +
 	"\x04List\x12'.atoom.destination.v1alpha1.ListRequest\x1a(.atoom.destination.v1alpha1.ListResponse\x12\\\n" +
 	"\x05Purge\x12(.atoom.destination.v1alpha1.PurgeRequest\x1a).atoom.destination.v1alpha1.PurgeResponse\x12e\n" +
-	"\bReadBack\x12+.atoom.destination.v1alpha1.ReadBackRequest\x1a,.atoom.destination.v1alpha1.ReadBackResponseB\x95\x02\n" +
-	"\x1ecom.atoom.destination.v1alpha1B\x10DestinationProtoP\x01ZWgithub.com/truvity/atoom/destination/gen/atoom/destination/v1alpha1;destinationv1alpha1\xa2\x02\x03ADX\xaa\x02\x1aAtoom.Destination.V1alpha1\xca\x02\x1aAtoom\\Destination\\V1alpha1\xe2\x02&Atoom\\Destination\\V1alpha1\\GPBMetadata\xea\x02\x1cAtoom::Destination::V1alpha1b\x06proto3"
+	"\bReadBack\x12+.atoom.destination.v1alpha1.ReadBackRequest\x1a,.atoom.destination.v1alpha1.ReadBackResponseB\x85\x02\n" +
+	"\x1ecom.atoom.destination.v1alpha1B\x10DestinationProtoP\x01ZGatoom.id/destination/gen/atoom/destination/v1alpha1;destinationv1alpha1\xa2\x02\x03ADX\xaa\x02\x1aAtoom.Destination.V1alpha1\xca\x02\x1aAtoom\\Destination\\V1alpha1\xe2\x02&Atoom\\Destination\\V1alpha1\\GPBMetadata\xea\x02\x1cAtoom::Destination::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_destination_v1alpha1_destination_proto_rawDescOnce sync.Once

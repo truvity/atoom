@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // good is a verifier over a test PKI, and a slot certificate and f9 of it; the f9 states no Basic Constraints when old is true.

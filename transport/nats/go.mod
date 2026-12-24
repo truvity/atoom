@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/transport/nats
+module atoom.id/transport/nats
 
 go 1.27.0
 
@@ -8,9 +8,9 @@ require (
 	connectrpc.com/connect v1.21.1
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.55.0
-	github.com/truvity/atoom/common v0.23.0
-	github.com/truvity/atoom/socket v0.23.0
-	github.com/truvity/atoom/transport v0.23.0
+	atoom.id/common v0.23.0
+	atoom.id/socket v0.23.0
+	atoom.id/transport v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 

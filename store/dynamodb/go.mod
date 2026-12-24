@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/store/dynamodb
+module atoom.id/store/dynamodb
 
 go 1.27.0
 
@@ -10,10 +10,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.74.1
 	github.com/aws/smithy-go v1.28.9
-	github.com/truvity/atoom/common v0.23.0
-	github.com/truvity/atoom/driver v0.23.0
-	github.com/truvity/atoom/socket v0.23.0
-	github.com/truvity/atoom/store v0.23.0
+	atoom.id/common v0.23.0
+	atoom.id/driver v0.23.0
+	atoom.id/socket v0.23.0
+	atoom.id/store v0.23.0
 	golang.org/x/sys v0.43.0 // indirect
 	google.golang.org/protobuf v1.36.12
 )

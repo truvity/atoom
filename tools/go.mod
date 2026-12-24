@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/tools
+module atoom.id/tools
 
 go 1.27.0
 

@@ -30,7 +30,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/purpose"
 )
 
 // The algorithms of the key-store port (keystore.proto).

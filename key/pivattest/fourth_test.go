@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The fourth declared difference: both certificates are read again from their Raw bytes. A changed field of either struct has no effect, a

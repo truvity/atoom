@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 func loadCorpus(t *testing.T) *attesttest.Corpus {

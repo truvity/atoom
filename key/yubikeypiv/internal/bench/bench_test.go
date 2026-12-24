@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/yubikeypiv"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/bench"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	"atoom.id/key/yubikeypiv"
+	"atoom.id/key/yubikeypiv/internal/bench"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // startDriver serves the driver over the fake card, with the admin socket open to this process's uid, and returns a client of the admin

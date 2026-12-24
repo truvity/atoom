@@ -66,7 +66,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("key/software", []string{"key"}, nil),
 				goLib("key/awskms", []string{"key", "key/software"}, nil),
 			},
-			want: "key/awskms (go github.com/truvity/atoom/key/awskms): requires key/software",
+			want: "key/awskms (go atoom.id/key/awskms): requires key/software",
 		},
 		{
 			name: "a driver requires another port",
@@ -102,8 +102,8 @@ func TestWrongDependenciesFail(t *testing.T) {
 		},
 		{
 			name: "a wrong module path",
-			libs: []lib{{Dir: "key", Lang: "go", Name: "github.com/truvity/atoom/keys"}},
-			want: "the name must be github.com/truvity/atoom/key",
+			libs: []lib{{Dir: "key", Lang: "go", Name: "atoom.id/keys"}},
+			want: "the name must be atoom.id/key",
 		},
 		{
 			name: "a wrong crate name",
@@ -122,7 +122,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("key/software", []string{"key"}, nil),
 				goLib("blocks/seal", []string{"key", "key/software"}, nil),
 			},
-			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires key/software: a block may require only common, the ports",
+			want: "blocks/seal (go atoom.id/blocks/seal): requires key/software: a block may require only common, the ports",
 		},
 		{
 			name: "a port requires a block",
@@ -130,7 +130,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("key", []string{"blocks/seal"}, nil),
 				goLib("blocks/seal", []string{"key"}, nil),
 			},
-			want: "key (go github.com/truvity/atoom/key): requires blocks/seal",
+			want: "key (go atoom.id/key): requires blocks/seal",
 		},
 		{
 			name: "a driver requires a block",
@@ -139,7 +139,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("key/software", []string{"key", "blocks/seal"}, nil),
 				goLib("blocks/seal", []string{"key"}, nil),
 			},
-			want: "key/software (go github.com/truvity/atoom/key/software): requires blocks/seal",
+			want: "key/software (go atoom.id/key/software): requires blocks/seal",
 		},
 		{
 			name: "two blocks require each other",
@@ -156,7 +156,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("source/file", []string{"source"}, nil),
 				goLib("policy", []string{"source", "source/file"}, nil),
 			},
-			want: "policy (go github.com/truvity/atoom/policy): requires source/file: a library around an engine may require only common, the ports",
+			want: "policy (go atoom.id/policy): requires source/file: a library around an engine may require only common, the ports",
 		},
 		{
 			name: "a library around an engine requires a block",
@@ -165,7 +165,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("blocks/seal", []string{"key"}, nil),
 				goLib("policy", []string{"blocks/seal"}, nil),
 			},
-			want: "policy (go github.com/truvity/atoom/policy): requires blocks/seal",
+			want: "policy (go atoom.id/policy): requires blocks/seal",
 		},
 		{
 			name: "a block requires the library around an engine",
@@ -173,7 +173,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("policy", nil, nil),
 				goLib("blocks/seal", []string{"policy"}, nil),
 			},
-			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires policy: a library around an engine is linked by a consumer",
+			want: "blocks/seal (go atoom.id/blocks/seal): requires policy: a library around an engine is linked by a consumer",
 		},
 		{
 			name: "the state block requires policy, not the strict JSON reader",
@@ -181,7 +181,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("policy", nil, nil),
 				goLib("blocks/state", []string{"policy"}, nil),
 			},
-			want: "blocks/state (go github.com/truvity/atoom/blocks/state): requires policy: a library around an engine is linked by a consumer",
+			want: "blocks/state (go atoom.id/blocks/state): requires policy: a library around an engine is linked by a consumer",
 		},
 		{
 			name: "the registry requires a driver",
@@ -190,7 +190,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("key/software", []string{"key"}, nil),
 				goLib("driver", []string{"key", "key/software"}, nil),
 			},
-			want: "driver (go github.com/truvity/atoom/driver): requires key/software: a registry library may require only common, the ports and the shared libraries",
+			want: "driver (go atoom.id/driver): requires key/software: a registry library may require only common, the ports and the shared libraries",
 		},
 		{
 			name: "the registry requires a block",
@@ -199,7 +199,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("blocks/seal", []string{"key"}, nil),
 				goLib("driver", []string{"blocks/seal"}, nil),
 			},
-			want: "driver (go github.com/truvity/atoom/driver): requires blocks/seal",
+			want: "driver (go atoom.id/driver): requires blocks/seal",
 		},
 		{
 			name: "a port requires the registry",
@@ -207,7 +207,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("driver", nil, nil),
 				goLib("key", []string{"driver"}, nil),
 			},
-			want: "key (go github.com/truvity/atoom/key): requires driver: the registry is required by a driver",
+			want: "key (go atoom.id/key): requires driver: the registry is required by a driver",
 		},
 		{
 			name: "a block requires the registry",
@@ -215,7 +215,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("driver", nil, nil),
 				goLib("blocks/seal", []string{"driver"}, nil),
 			},
-			want: "blocks/seal (go github.com/truvity/atoom/blocks/seal): requires driver: the registry is required by a driver",
+			want: "blocks/seal (go atoom.id/blocks/seal): requires driver: the registry is required by a driver",
 		},
 		{
 			name: "a library around an engine requires the registry",
@@ -223,7 +223,7 @@ func TestWrongDependenciesFail(t *testing.T) {
 				goLib("driver", nil, nil),
 				goLib("policy", []string{"driver"}, nil),
 			},
-			want: "policy (go github.com/truvity/atoom/policy): requires driver",
+			want: "policy (go atoom.id/policy): requires driver",
 		},
 		{
 			name: "the registry requires a backend SDK",
@@ -253,14 +253,14 @@ func TestWrongDependenciesFail(t *testing.T) {
 
 func TestParseGoMod(t *testing.T) {
 	data := []byte(`{
-	  "Module": {"Path": "github.com/truvity/atoom/key/software"},
+	  "Module": {"Path": "atoom.id/key/software"},
 	  "Require": [
-	    {"Path": "github.com/truvity/atoom/key", "Version": "v0.1.0"},
-	    {"Path": "github.com/truvity/atoom/key/awskms", "Version": "v0.1.0"},
+	    {"Path": "atoom.id/key", "Version": "v0.1.0"},
+	    {"Path": "atoom.id/key/awskms", "Version": "v0.1.0"},
 	    {"Path": "example.com/sdk", "Version": "v1.0.0"},
 	    {"Path": "example.com/indirect", "Version": "v1.0.0", "Indirect": true}
 	  ],
-	  "Replace": [{"Old": {"Path": "github.com/truvity/atoom/key"}, "New": {"Path": "../"}}]
+	  "Replace": [{"Old": {"Path": "atoom.id/key"}, "New": {"Path": "../"}}]
 	}`)
 	l, err := parseGoMod("key/software", data)
 	if err != nil {
@@ -270,7 +270,7 @@ func TestParseGoMod(t *testing.T) {
 		t.Fatalf("parsed wrongly: %+v", l)
 	}
 	got := strings.Join(check(l, shared{}), "\n")
-	if !strings.Contains(got, "requires key/awskms") || !strings.Contains(got, "replaces github.com/truvity/atoom/key") {
+	if !strings.Contains(got, "requires key/awskms") || !strings.Contains(got, "replaces atoom.id/key") {
 		t.Fatalf("problems missing:\n%s", got)
 	}
 }

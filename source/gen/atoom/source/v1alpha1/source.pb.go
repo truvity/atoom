@@ -410,8 +410,8 @@ const file_atoom_source_v1alpha1_source_proto_rawDesc = "" +
 	"\rSourceService\x12g\n" +
 	"\fCapabilities\x12*.atoom.source.v1alpha1.CapabilitiesRequest\x1a+.atoom.source.v1alpha1.CapabilitiesResponse\x12O\n" +
 	"\x04Read\x12\".atoom.source.v1alpha1.ReadRequest\x1a#.atoom.source.v1alpha1.ReadResponse\x12`\n" +
-	"\x05Watch\x12).atoom.source.v1alpha1.SourceWatchRequest\x1a*.atoom.source.v1alpha1.SourceWatchResponse0\x01B\xe8\x01\n" +
-	"\x19com.atoom.source.v1alpha1B\vSourceProtoP\x01ZHgithub.com/truvity/atoom/source/gen/atoom/source/v1alpha1;sourcev1alpha1\xa2\x02\x03ASX\xaa\x02\x15Atoom.Source.V1alpha1\xca\x02\x15Atoom\\Source\\V1alpha1\xe2\x02!Atoom\\Source\\V1alpha1\\GPBMetadata\xea\x02\x17Atoom::Source::V1alpha1b\x06proto3"
+	"\x05Watch\x12).atoom.source.v1alpha1.SourceWatchRequest\x1a*.atoom.source.v1alpha1.SourceWatchResponse0\x01B\xd8\x01\n" +
+	"\x19com.atoom.source.v1alpha1B\vSourceProtoP\x01Z8atoom.id/source/gen/atoom/source/v1alpha1;sourcev1alpha1\xa2\x02\x03ASX\xaa\x02\x15Atoom.Source.V1alpha1\xca\x02\x15Atoom\\Source\\V1alpha1\xe2\x02!Atoom\\Source\\V1alpha1\\GPBMetadata\xea\x02\x17Atoom::Source::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_source_v1alpha1_source_proto_rawDescOnce sync.Once

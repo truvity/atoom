@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The three declared differences from the check this library replaces, each pinned by tests of its own:

@@ -1,5 +1,5 @@
 // Package awskms is the AWS KMS key driver of atoom: the key port, atoom.key.v1alpha1, served over asymmetric keys, and symmetric root
-// keys, that live in AWS KMS and never leave it. The Go module is github.com/truvity/atoom/key/awskms.
+// keys, that live in AWS KMS and never leave it. The Go module is atoom.id/key/awskms.
 //
 // It is a library and a thin main, like every driver of this repository. The library is the Connect handler and the logic behind
 // it: New takes a KMS client and returns a Service that a program mounts in-process (a Lambda function links it in and calls it on an
@@ -38,8 +38,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
-	keyv1alpha1connect "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	keyv1alpha1connect "atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 // DefaultAliasPrefix is the prefix of the aliases of the keys that the driver finds and makes: alias/atoom/<purpose>.

@@ -10,9 +10,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/common/refusal"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // The seal limit and the compromised marks (docs/seal-block.md, "The seal limit", "Compromised generations"). Two more kinds of item,

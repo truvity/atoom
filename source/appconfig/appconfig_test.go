@@ -18,12 +18,12 @@ import (
 	"connectrpc.com/connect"
 	"github.com/aws/aws-sdk-go-v2/service/appconfigdata"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/source/appconfig"
-	"github.com/truvity/atoom/source/appconfig/internal/appconfigfake"
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	"atoom.id/source/appconfig"
+	"atoom.id/source/appconfig/internal/appconfigfake"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 const (

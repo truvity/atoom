@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/key/pinrelease
+module atoom.id/key/pinrelease
 
 go 1.27.0
 

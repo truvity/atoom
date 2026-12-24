@@ -1,5 +1,5 @@
 // Package dynamodb is the DynamoDB driver of the item port of atoom, atoom.store.v1alpha1.ItemService: versioned items with an expiry and
-// declared indexes, kept in one DynamoDB table. The Go module is github.com/truvity/atoom/store/dynamodb.
+// declared indexes, kept in one DynamoDB table. The Go module is atoom.id/store/dynamodb.
 //
 // It is a library and a thin main. The library is the Connect handler and the logic behind it: New takes a DynamoDB client and the name of
 // a table and returns a Service that a program mounts in-process (a Lambda function links it in and calls it on an in-memory transport;
@@ -30,7 +30,7 @@ import (
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // The attributes of the table. The two key attributes are binary: a key is bytes, and DynamoDB orders binary by unsigned byte, which is

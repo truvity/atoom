@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 // G. The card-level errors, I. power, J. concurrency.

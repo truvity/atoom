@@ -47,11 +47,11 @@ for dir in $libs; do
     while IFS= read -r dep; do
         [ -n "$dep" ] || continue
         go mod edit -require="$dep@v$version" "$f"
-    done < <(jq -r '.Require[]? | select(.Path | startswith("github.com/truvity/atoom/")) | .Path' <<<"$json")
+    done < <(jq -r '.Require[]? | select(.Path | startswith("atoom.id/")) | .Path' <<<"$json")
     while IFS= read -r old; do
         [ -n "$old" ] || continue
         go mod edit -dropreplace="$old" "$f"
-    done < <(jq -r '.Replace[]? | select(.Old.Path | startswith("github.com/truvity/atoom/")) | .Old.Path' <<<"$json")
+    done < <(jq -r '.Replace[]? | select(.Old.Path | startswith("atoom.id/")) | .Old.Path' <<<"$json")
 done
 
 # 2b. go.work resolves the siblings at the new version to their directories: the release PR requires a version whose tag does not exist
@@ -61,7 +61,7 @@ if [ -f go.work ]; then
     while IFS= read -r old; do
         [ -n "$old" ] || continue
         go work edit -dropreplace="$old"
-    done < <(go work edit -json | jq -r '.Replace[]? | select(.Old.Path | startswith("github.com/truvity/atoom/")) | select(.Old.Version != "") | .Old.Path + "@" + .Old.Version')
+    done < <(go work edit -json | jq -r '.Replace[]? | select(.Old.Path | startswith("atoom.id/")) | select(.Old.Version != "") | .Old.Path + "@" + .Old.Version')
     for dir in $libs; do
         go work edit -replace="$(module_path "$dir")@v$version=./$dir"
     done

@@ -148,8 +148,8 @@
         "dependencies, which Renovate skips anyway; the names are listed so that a later version requirement is covered too."
       ],
       "matchPackageNames": [
-        "github.com/truvity/atoom",
-        "github.com/truvity/atoom/**",
+        "atoom.id",
+        "atoom.id/**",
         "atoom-**"
       ],
       "enabled": false

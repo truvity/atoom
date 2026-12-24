@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // This file holds the tests of Options.Clock. Every clock in it is virtual (usbccidtest.Clock), the fake Port moves it from inside a

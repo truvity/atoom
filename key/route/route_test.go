@@ -7,9 +7,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/route"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/route"
 )
 
 // driver is a stand-in of one key driver: it serves its purposes and says which it is in every answer. A handler of the contract is a

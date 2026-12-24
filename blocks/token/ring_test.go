@@ -10,14 +10,14 @@ import (
 
 	"connectrpc.com/connect"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/blocks/token"
-	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token/internal/tokentest"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/socket"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/blocks/token"
+	tokenv1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/blocks/token/internal/tokentest"
+	"atoom.id/common/call"
+	"atoom.id/key/purpose"
+	"atoom.id/socket"
 )
 
 // clock is a time a test moves.

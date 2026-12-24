@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/socket"
+	"atoom.id/common/call"
+	"atoom.id/socket"
 )
 
 // A call through InProcess reaches the handler over HTTP/2 with the correlation id of the caller's context and its deadline, many at

@@ -12,7 +12,7 @@ import (
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // maxAttempts is how many times a Transact reads, decides and writes again after it loses a race: each loss means another writer changed

@@ -59,7 +59,7 @@ var allowList = policy{
 		// Until, Sleep, After, AfterFunc, Tick, NewTimer, NewTicker, Parse of a zone, LoadLocation.
 		"time": {"Date", "Duration", "January", "Millisecond", "Minute", "Time", "UTC"},
 		// The Port interface that is implemented, and the errors that it names.
-		"github.com/truvity/atoom/key/usbccid": {
+		"atoom.id/key/usbccid": {
 			"Port", "ErrAlreadyClaimed", "ErrBadEndpoint", "ErrBadLength", "ErrBusy", "ErrClosed", "ErrGone", "ErrNoSuchInterface",
 			"ErrNotClaimed", "ErrStalled", "ErrTimeout",
 		},
@@ -335,7 +335,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 func ok(d time.Duration) error { return fmt.Errorf("x %d: %w", d/time.Millisecond, usbccid.ErrBusy) }
@@ -353,7 +353,7 @@ func TestSourceCheckScansWhatItShould(t *testing.T) {
 		want string // a part of the violation line
 	}{
 		{"an import that is not listed", "a.go", head + "import \"os\"\n\nvar _ = os.Args\n", `the import "os" is not on the allow-list`},
-		{"an import of the reader", "a.go", head + "import \"github.com/truvity/atoom/key/usbccid/ccid\"\n\nvar _ = ccid.MaxATR\n", `"github.com/truvity/atoom/key/usbccid/ccid" is not on the allow-list`},
+		{"an import of the reader", "a.go", head + "import \"atoom.id/key/usbccid/ccid\"\n\nvar _ = ccid.MaxATR\n", `"atoom.id/key/usbccid/ccid" is not on the allow-list`},
 		{"cgo", "a.go", head + "import \"C\"\n", `import "C"`},
 		{"a dot import", "a.go", head + "import . \"time\"\n\nvar _ = Second\n", "has a name"},
 		{"a blank import", "a.go", head + "import _ \"time\"\n", "has a name"},
@@ -368,7 +368,7 @@ func TestSourceCheckScansWhatItShould(t *testing.T) {
 		{"a scan of a stream", "a.go", head + "import \"fmt\"\n\nvar _ = fmt.Scan\n", "fmt.Scan is not on the allow-list"},
 		{"a system call", "a.go", head + "import \"syscall\"\n\nvar _ = syscall.Open\n", "syscall.Open is not on the allow-list"},
 		{"an errno that is not listed", "a.go", head + "import \"syscall\"\n\nvar _ = syscall.EPIPE\n", "syscall.EPIPE is not on the allow-list"},
-		{"a package of the module that is not listed", "a.go", head + "import \"github.com/truvity/atoom/key/usbccid\"\n\nvar _ = usbccid.Open\n", "usbccid.Open is not on the allow-list"},
+		{"a package of the module that is not listed", "a.go", head + "import \"atoom.id/key/usbccid\"\n\nvar _ = usbccid.Open\n", "usbccid.Open is not on the allow-list"},
 		{"a go statement", "a.go", head + "func f() { go f() }\n", "a go statement"},
 		{"a channel type", "a.go", head + "var c chan int\n", "a channel type"},
 		{"a channel in a parameter", "a.go", head + "func f(c <-chan int) {}\n", "a channel type"},
@@ -393,7 +393,7 @@ func TestSourceCheckScansWhatItShould(t *testing.T) {
 		{"a dot in the name", "x.y.go", head, "not lower-case letters"},
 		{"no name", ".go", head, "not lower-case letters"},
 		{"another suffix", "x.go.orig", head, "not lower-case letters"},
-		{"a write to a sentinel", "a.go", head + "import \"github.com/truvity/atoom/key/usbccid\"\n\nfunc f() { usbccid.ErrBusy = nil }\n", "a write to usbccid.ErrBusy"},
+		{"a write to a sentinel", "a.go", head + "import \"atoom.id/key/usbccid\"\n\nfunc f() { usbccid.ErrBusy = nil }\n", "a write to usbccid.ErrBusy"},
 		{"a write to a location", "a.go", head + "import \"time\"\n\nfunc f() { time.UTC = nil }\n", "a write to time.UTC"},
 		{"a write through a pointer", "a.go", head + "import \"time\"\n\nfunc f() { *time.UTC = *time.UTC }\n", "a write to time.UTC"},
 		{"a write in parentheses", "a.go", head + "import \"time\"\n\nfunc f() { (time.UTC) = nil }\n", "a write to time.UTC"},
@@ -403,7 +403,7 @@ func TestSourceCheckScansWhatItShould(t *testing.T) {
 		{"an increment", "a.go", head + "import \"time\"\n\nfunc f() { time.Millisecond++ }\n", "an increment or a decrement of time.Millisecond"},
 		{"a decrement", "a.go", head + "import \"time\"\n\nfunc f() { time.Millisecond-- }\n", "an increment or a decrement of time.Millisecond"},
 		{"a write by range", "a.go", head + "import \"time\"\n\nfunc f(s []int) { for time.Millisecond = range s {} }\n", "a write to time.Millisecond (range)"},
-		{"the address of a sentinel taken", "a.go", head + "import \"github.com/truvity/atoom/key/usbccid\"\n\nvar p = &usbccid.ErrTimeout\n", "the address of usbccid.ErrTimeout"},
+		{"the address of a sentinel taken", "a.go", head + "import \"atoom.id/key/usbccid\"\n\nvar p = &usbccid.ErrTimeout\n", "the address of usbccid.ErrTimeout"},
 		{"the address of a field", "a.go", head + "import \"time\"\n\nvar p = &time.UTC.X\n", "the address of time.UTC"},
 		{"Local as a call", "a.go", head + "import \"time\"\n\nfunc f() int { return time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).Local().Hour() }\n", "the selector .Local"},
 		{"Local as a method value", "a.go", head + "import \"time\"\n\nvar t time.Time\nvar _ = t.Local\n", "the selector .Local"},
@@ -449,7 +449,7 @@ func TestSourceCheckAcceptsWhatTheListHolds(t *testing.T) {
 		"package usbccidtest\n\nimport \"sync\"\n\nvar _ sync.Mutex\n",
 		"package usbccidtest\n\nfunc f(time int) int { return time }\n", // a local named like a package that is not imported
 		// Reads of an allowed variable are not writes, and neither is a write to something that only holds one.
-		"package usbccidtest\n\nimport \"github.com/truvity/atoom/key/usbccid\"\n\nvar e = usbccid.ErrBusy\n\nfunc f(err error) bool { return err == usbccid.ErrBusy }\n",
+		"package usbccidtest\n\nimport \"atoom.id/key/usbccid\"\n\nvar e = usbccid.ErrBusy\n\nfunc f(err error) bool { return err == usbccid.ErrBusy }\n",
 		"package usbccidtest\n\nimport \"time\"\n\nvar m = map[time.Duration]int{}\n\nfunc f() { m[time.Millisecond] = 1; x := time.UTC; _ = x }\n",
 		"package usbccidtest\n\nimport \"time\"\n\ntype s struct{ d time.Duration }\n\nfunc f(v *s) { v.d = time.Millisecond; v.d++; _ = &v.d }\n",
 		"package usbccidtest\n\ntype T struct{ Local int }\n", // a field or a method that is only DECLARED with such a name is no selector

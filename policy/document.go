@@ -4,7 +4,7 @@ import (
 	"crypto/sha512"
 	"errors"
 
-	"github.com/truvity/atoom/strictjson"
+	"atoom.id/strictjson"
 )
 
 // The document is the plain bundle payload its source serves (record 0052): there is no signature, no publisher and no seq. Trust in it

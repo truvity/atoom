@@ -27,9 +27,9 @@ import (
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/truvity/atoom/store/dynamodb"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/dynamodb"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 const fakeTable = "atoom-fake"

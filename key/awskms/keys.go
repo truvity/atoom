@@ -10,8 +10,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/keyid"
+	"atoom.id/key/purpose"
 )
 
 // The algorithms of the key-store port (keystore.proto).

@@ -12,10 +12,10 @@
 package indexv1alpha2connect
 
 import (
+	v1alpha2 "atoom.id/index/gen/atoom/index/v1alpha2"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha2 "github.com/truvity/atoom/index/gen/atoom/index/v1alpha2"
 	http "net/http"
 	strings "strings"
 )

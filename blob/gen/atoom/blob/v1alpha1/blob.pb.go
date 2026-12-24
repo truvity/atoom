@@ -474,8 +474,8 @@ const file_atoom_blob_v1alpha1_blob_proto_rawDesc = "" +
 	"\x06Create\x12\".atoom.blob.v1alpha1.CreateRequest\x1a#.atoom.blob.v1alpha1.CreateResponse\x12H\n" +
 	"\x03Put\x12\x1f.atoom.blob.v1alpha1.PutRequest\x1a .atoom.blob.v1alpha1.PutResponse\x12P\n" +
 	"\x03Get\x12#.atoom.blob.v1alpha1.BlobGetRequest\x1a$.atoom.blob.v1alpha1.BlobGetResponse\x12S\n" +
-	"\x04List\x12$.atoom.blob.v1alpha1.BlobListRequest\x1a%.atoom.blob.v1alpha1.BlobListResponseB\xd6\x01\n" +
-	"\x17com.atoom.blob.v1alpha1B\tBlobProtoP\x01ZBgithub.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1;blobv1alpha1\xa2\x02\x03ABX\xaa\x02\x13Atoom.Blob.V1alpha1\xca\x02\x13Atoom\\Blob\\V1alpha1\xe2\x02\x1fAtoom\\Blob\\V1alpha1\\GPBMetadata\xea\x02\x15Atoom::Blob::V1alpha1b\x06proto3"
+	"\x04List\x12$.atoom.blob.v1alpha1.BlobListRequest\x1a%.atoom.blob.v1alpha1.BlobListResponseB\xc6\x01\n" +
+	"\x17com.atoom.blob.v1alpha1B\tBlobProtoP\x01Z2atoom.id/blob/gen/atoom/blob/v1alpha1;blobv1alpha1\xa2\x02\x03ABX\xaa\x02\x13Atoom.Blob.V1alpha1\xca\x02\x13Atoom\\Blob\\V1alpha1\xe2\x02\x1fAtoom\\Blob\\V1alpha1\\GPBMetadata\xea\x02\x15Atoom::Blob::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_blob_v1alpha1_blob_proto_rawDescOnce sync.Once

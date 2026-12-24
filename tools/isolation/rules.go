@@ -9,7 +9,7 @@ import (
 )
 
 // modulePrefix is the module path of the repository: a Go library at directory d has the path modulePrefix + d.
-const modulePrefix = "github.com/truvity/atoom/"
+const modulePrefix = "atoom.id/"
 
 // cratePrefix starts the name of every Rust library of the repository: the library at directory d is atoom-<d with dashes>.
 const cratePrefix = "atoom-"

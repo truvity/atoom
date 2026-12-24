@@ -22,12 +22,12 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pinrelease"
-	"github.com/truvity/atoom/key/yubikeypiv"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pinrelease"
+	"atoom.id/key/yubikeypiv"
+	"atoom.id/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // The card tests of the PIN release run on the fake cards of cardtest, in factory state (PIN 123456): two cards of one

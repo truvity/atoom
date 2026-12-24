@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // verifies: REQ-KEYS-048

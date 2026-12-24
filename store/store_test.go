@@ -9,9 +9,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // The procedure names are part of the contract: a driver in another language is dialled by them.

@@ -5,7 +5,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
 )
 
 // The wire names are part of the contract: a Connect error detail carries the full name of its message.

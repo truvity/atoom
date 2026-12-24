@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // A device that keeps sending (NotQuiet) sends a stale message only when the pipe is empty: what is queued is read in its place, and

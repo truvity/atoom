@@ -10,10 +10,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/awskms/internal/kmsfake"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/awskms"
+	"atoom.id/key/awskms/internal/kmsfake"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 )
 
 // logLine is one line a logRecorder received.

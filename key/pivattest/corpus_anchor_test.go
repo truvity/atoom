@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The six cases of the corpus where a trust anchor is given as the slot certificate (the PIV attestation intermediate and the root, each with

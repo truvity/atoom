@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"net/http"
 
-	"github.com/truvity/atoom/socket/satoken"
+	"atoom.id/socket/satoken"
 )
 
 // TokenAuthenticator is the [Authenticator] of projected Kubernetes ServiceAccount tokens (record 0027): it reads the request's

@@ -1,6 +1,6 @@
 [package]
 name = "atoom-policy"
-description = "The Cedar policy loader (records 0019 and 0052): a policy bundle read through the source port as the plain document its source serves, validated against its schema in strict mode and swapped in atomically, and decisions with cedar-policy that carry the digest of their set. The Go twin is the module github.com/truvity/atoom/policy, and both run the decision test set in testdata/."
+description = "The Cedar policy loader (records 0019 and 0052): a policy bundle read through the source port as the plain document its source serves, validated against its schema in strict mode and swapped in atomically, and decisions with cedar-policy that carry the digest of their set. The Go twin is the module atoom.id/policy, and both run the decision test set in testdata/."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

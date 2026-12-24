@@ -1,5 +1,5 @@
 // Command sqs is the thin main of the Amazon SQS driver of the transport port: it serves the transport over one SQS FIFO queue, both sides
-// (Emit, Receive and Ack) on one UNIX socket, and does nothing else. The library (github.com/truvity/atoom/transport/sqs) is the driver; a
+// (Emit, Receive and Ack) on one UNIX socket, and does nothing else. The library (atoom.id/transport/sqs) is the driver; a
 // program that needs the driver inside its own process (a Lambda function that emits) links the library instead and needs no socket.
 //
 //	sqs serve --socket PATH --queue-url URL [--emitter NAME] [--message-group ID] [--wait-time D|0s] [--visibility-timeout D]
@@ -8,7 +8,7 @@
 //
 // Every message emitted through the socket carries the --emitter name (default local). The region, the credentials and an endpoint of
 // another place (AWS_ENDPOINT_URL_SQS) come from the AWS SDK's own configuration chain: the environment, the shared files, the role of the
-// host. The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
+// host. The socket is guarded (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers, and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a
 // failure, 2 on a usage error.
 package main
@@ -28,8 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/transport/sqs"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/transport/sqs"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

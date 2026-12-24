@@ -9,10 +9,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/call/calltest"
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	"atoom.id/common/call"
+	"atoom.id/common/call/calltest"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // The client of the kit carries the call, over h2c and over HTTP/1.1, for the unary calls of the key-store service: the deadline of the

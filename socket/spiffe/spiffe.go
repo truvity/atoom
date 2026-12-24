@@ -1,6 +1,6 @@
 // Package spiffe verifies a SPIFFE workload certificate (an X.509-SVID, as csi-driver-spiffe issues it) presented by a client in the
 // TLS handshake, against a trust bundle file (record 0027, Q8 B): the second authenticator of the network listener of
-// github.com/truvity/atoom/socket, which hands it to the listener through socket.SPIFFEAuthenticator. It uses the standard library
+// atoom.id/socket, which hands it to the listener through socket.SPIFFEAuthenticator. It uses the standard library
 // only, and fetches nothing.
 //
 // A client is accepted when it presented a certificate that is valid now, chains to the trust bundle (the certificates after the first

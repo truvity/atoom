@@ -3,7 +3,7 @@ package satoken
 import (
 	"time"
 
-	"github.com/truvity/atoom/socket/jwks"
+	"atoom.id/socket/jwks"
 )
 
 // The view that this profile has of a key set, over the package jwks: the algorithms of this profile are RS256 and ES256, so a P-384 key

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // An oracle for the adapter fromEvidence, written from the code the driver had before it used the library, and a replay of the corpus through

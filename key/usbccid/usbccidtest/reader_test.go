@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // These tests run the REAL ccid.Reader over the simulated Port.

@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/slotplan"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/purpose"
+	"atoom.id/key/slotplan"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 func mustPlan(t *testing.T, decls []purpose.Declaration) []entry {

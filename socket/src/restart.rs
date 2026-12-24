@@ -4,7 +4,7 @@
 //! same pace. `RestartSteps=` and `RestartMaxDelaySec=` (systemd 254) would slow it down, but an older systemd (Amazon Linux 2023 has
 //! 252) does not know them. So a program that is about to exit with a failure under systemd first sleeps 2, 4, 8, 16, 30, 30 ...
 //! seconds, by the count of failures in a row that it keeps in a small file, and the same unit then behaves the same on every
-//! systemd. The Go twin is the package `github.com/truvity/atoom/socket/restart`; the page `socket/docs/restart.md` says what a
+//! systemd. The Go twin is the package `atoom.id/socket/restart`; the page `socket/docs/restart.md` says what a
 //! host sets.
 //!
 //! The file is the one the unit names in an environment variable of the host's choosing (the host passes its name), in a directory

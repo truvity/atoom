@@ -9,8 +9,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/source/ssm"
-	"github.com/truvity/atoom/source/ssm/internal/ssmfake"
+	"atoom.id/source/ssm"
+	"atoom.id/source/ssm/internal/ssmfake"
 )
 
 // logLine is one line a logRecorder received.

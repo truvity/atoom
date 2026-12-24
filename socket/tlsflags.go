@@ -6,8 +6,8 @@ import (
 	"flag"
 	"time"
 
-	"github.com/truvity/atoom/socket/satoken"
-	"github.com/truvity/atoom/socket/spiffe"
+	"atoom.id/socket/satoken"
+	"atoom.id/socket/spiffe"
 )
 
 // TLSFlags holds the flags of the network listener, as [Flags] holds those of the UNIX socket (record 0027). No environment variable

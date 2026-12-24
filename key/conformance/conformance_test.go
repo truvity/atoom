@@ -11,10 +11,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 // capsOnly is a driver that answers Capabilities and nothing else: enough to test what the kit skips and what it fails.

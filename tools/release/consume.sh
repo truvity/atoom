@@ -25,7 +25,7 @@ crates=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')
 
 if [ "$list" -eq 1 ]; then
     for dir in $libs; do echo "go get $(module_path "$dir")@v$version"; done
-    for c in $crates; do echo "cargo: $c = { git = \"https://github.com/truvity/atoom\", tag = \"v$version\" }"; done
+    for c in $crates; do echo "cargo: $c = { git = \"https://atoom.id/git\", tag = \"v$version\" }"; done
     exit 0
 fi
 
@@ -60,7 +60,7 @@ mkdir -p "$work/rustsmoke/src"
 {
     printf '[package]\nname = "atoom-smoke"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n\n[dependencies]\n'
     for c in $crates; do
-        printf '%s = { git = "https://github.com/truvity/atoom", tag = "v%s" }\n' "$c" "$version"
+        printf '%s = { git = "https://atoom.id/git", tag = "v%s" }\n' "$c" "$version"
     done
 } >"$work/rustsmoke/Cargo.toml"
 echo 'fn main() {}' >"$work/rustsmoke/src/main.rs"

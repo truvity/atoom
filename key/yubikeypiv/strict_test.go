@@ -23,12 +23,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/yubikeypiv"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/yubikeypiv"
+	"atoom.id/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // The driver believes an attestation only when it is one: the library's Generated on both paths, each fact stated before it is compared, and

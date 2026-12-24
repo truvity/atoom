@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket/restart"
+	"atoom.id/socket/restart"
 )
 
 // fakeClock is a clock that moves only when the test says so. Sleep returns at once (the time passes) unless hold is set,

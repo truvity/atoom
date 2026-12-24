@@ -1,5 +1,5 @@
 // Command file is the thin main of the Go file driver of the source port: it serves the config source over a directory of config
-// documents, on a UNIX socket, and does nothing else. The library (github.com/truvity/atoom/source/file) is the driver; a program that
+// documents, on a UNIX socket, and does nothing else. The library (atoom.id/source/file) is the driver; a program that
 // needs the driver inside its own process links the library instead and needs no socket.
 //
 //	file serve --socket PATH --dir DIR
@@ -7,7 +7,7 @@
 //	file check --dir DIR
 //	file version  (also --version)
 //
-// The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
+// The socket is guarded (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers, and a caller outside the set is refused with the reason caller. check opens the directory and says whether
 // it can be served; it exits 3 when it cannot. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 package main
@@ -23,9 +23,9 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/truvity/atoom/source/file"
+	"atoom.id/source/file"
 
-	atoomsocket "github.com/truvity/atoom/socket"
+	atoomsocket "atoom.id/socket"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

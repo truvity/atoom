@@ -364,8 +364,8 @@ const file_atoom_key_v1alpha1_unlock_proto_rawDesc = "" +
 	"\rUnlockService\x12O\n" +
 	"\x06Status\x12!.atoom.key.v1alpha1.StatusRequest\x1a\".atoom.key.v1alpha1.StatusResponse\x12O\n" +
 	"\x06Unlock\x12!.atoom.key.v1alpha1.UnlockRequest\x1a\".atoom.key.v1alpha1.UnlockResponse\x12I\n" +
-	"\x04Lock\x12\x1f.atoom.key.v1alpha1.LockRequest\x1a .atoom.key.v1alpha1.LockResponseB\xd0\x01\n" +
-	"\x16com.atoom.key.v1alpha1B\vUnlockProtoP\x01Z?github.com/truvity/atoom/key/gen/atoom/key/v1alpha1;keyv1alpha1\xa2\x02\x03AKX\xaa\x02\x12Atoom.Key.V1alpha1\xca\x02\x12Atoom\\Key\\V1alpha1\xe2\x02\x1eAtoom\\Key\\V1alpha1\\GPBMetadata\xea\x02\x14Atoom::Key::V1alpha1b\x06proto3"
+	"\x04Lock\x12\x1f.atoom.key.v1alpha1.LockRequest\x1a .atoom.key.v1alpha1.LockResponseB\xc0\x01\n" +
+	"\x16com.atoom.key.v1alpha1B\vUnlockProtoP\x01Z/atoom.id/key/gen/atoom/key/v1alpha1;keyv1alpha1\xa2\x02\x03AKX\xaa\x02\x12Atoom.Key.V1alpha1\xca\x02\x12Atoom\\Key\\V1alpha1\xe2\x02\x1eAtoom\\Key\\V1alpha1\\GPBMetadata\xea\x02\x14Atoom::Key::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_key_v1alpha1_unlock_proto_rawDescOnce sync.Once

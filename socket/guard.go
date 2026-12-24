@@ -10,7 +10,7 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/truvity/atoom/common/refusal"
+	"atoom.id/common/refusal"
 )
 
 // ReasonCaller is the reason of the Refusal of a caller the guard does not admit.

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/conformance"
+	"atoom.id/key/conformance"
 )
 
 func TestUsage(t *testing.T) {

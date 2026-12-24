@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/yubikeypiv"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	"atoom.id/key/yubikeypiv"
+	"atoom.id/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // These tests run the driver over a fake card whose attestations are read by the real code of the card build: the library key/pivattest and

@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // A caller that writes its bytes while VerifyDER runs commits a data race of its own, which the race detector would report; this test is for

@@ -17,15 +17,15 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
-	"github.com/truvity/atoom/key/pivattest/pivtest"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/pivtest"
+	"atoom.id/key/purpose"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // The world of a test: simulated YubiKeys (pivtest cards behind usbccidtest devices) on a simulated bus, a test PKI of the vendor's

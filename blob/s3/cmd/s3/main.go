@@ -1,5 +1,5 @@
 // Command s3 is the thin main of the Amazon S3 driver of the blob port: it serves the blob contract over one S3 bucket, under a key
-// prefix, on one UNIX socket, and does nothing else. The library (github.com/truvity/atoom/blob/s3) is the driver; a program that needs
+// prefix, on one UNIX socket, and does nothing else. The library (atoom.id/blob/s3) is the driver; a program that needs
 // the driver inside its own process links the library instead and needs no socket.
 //
 //	s3 serve --socket PATH --bucket NAME [--prefix P/] [--pointer NAME]... [--path-style] [--sse-kms-key-id KEY]
@@ -11,7 +11,7 @@
 // host). --sse-kms-key-id names the KMS key every write encrypts its object with (SSE-KMS); without it the driver sends no encryption
 // header and the bucket's default encryption applies. The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_S3)
 // come from the AWS SDK's own configuration chain: the environment, the shared files, the role of the host. The socket is guarded
-// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
+// (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
 // and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 //
 // Started by Lambda as the extension atoom-blob-s3 (no argument, AWS_LAMBDA_RUNTIME_API set), it serves with the flags of
@@ -36,8 +36,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/truvity/atoom/blob/s3"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/blob/s3"
+	atoomsocket "atoom.id/socket"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

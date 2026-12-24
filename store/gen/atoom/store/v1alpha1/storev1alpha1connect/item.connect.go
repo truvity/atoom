@@ -8,10 +8,10 @@
 package storev1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

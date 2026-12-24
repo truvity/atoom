@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
+	tokenv1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
+	"atoom.id/key/purpose"
 )
 
 func TestTheTombstonesAreBounded(t *testing.T) {

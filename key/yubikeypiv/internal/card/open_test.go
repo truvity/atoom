@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	"atoom.id/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // The reader names are in the form pcsc-lite gives: the driver's name, the index, the slot.

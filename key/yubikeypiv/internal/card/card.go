@@ -15,7 +15,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/truvity/atoom/key/pivattest"
+	"atoom.id/key/pivattest"
 )
 
 // Slot is the key reference of a PIV slot: 0x9a, 0x9c, 0x9d or a retired slot 0x82 to 0x95 (NIST SP 800-73-4).

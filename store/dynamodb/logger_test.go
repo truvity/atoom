@@ -13,8 +13,8 @@ import (
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/smithy-go"
 
-	"github.com/truvity/atoom/store/dynamodb"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/dynamodb"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // logLine is one line a logRecorder received.

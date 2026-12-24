@@ -7,10 +7,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/call/calltest"
-	destinationv1alpha1 "github.com/truvity/atoom/destination/gen/atoom/destination/v1alpha1"
-	"github.com/truvity/atoom/destination/gen/atoom/destination/v1alpha1/destinationv1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/common/call/calltest"
+	destinationv1alpha1 "atoom.id/destination/gen/atoom/destination/v1alpha1"
+	"atoom.id/destination/gen/atoom/destination/v1alpha1/destinationv1alpha1connect"
 )
 
 // The client of this port carries the call: the deadline of the context of a call goes out as Connect-Timeout-Ms and the correlation id

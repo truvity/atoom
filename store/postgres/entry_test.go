@@ -13,10 +13,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/driver"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
-	"github.com/truvity/atoom/store/postgres"
+	"atoom.id/driver"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/postgres"
 )
 
 func TestTheEntryBindsTheDriverByName(t *testing.T) {

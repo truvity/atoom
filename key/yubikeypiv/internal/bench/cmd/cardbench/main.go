@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/bench"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/bench"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 const maxHold = 300 // seconds

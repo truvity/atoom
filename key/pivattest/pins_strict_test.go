@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The pins: what Default trusts, what its construction refuses, and what NewVerifierFromPEM (which has no table) lets through.

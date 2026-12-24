@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/driver
+module atoom.id/driver
 
 go 1.27.0
 
@@ -6,11 +6,11 @@ toolchain go1.27.5
 
 require (
 	connectrpc.com/connect v1.21.1
-	github.com/truvity/atoom/common v0.23.0
-	github.com/truvity/atoom/key v0.23.0
-	github.com/truvity/atoom/socket v0.23.0
-	github.com/truvity/atoom/source v0.23.0
-	github.com/truvity/atoom/store v0.23.0
+	atoom.id/common v0.23.0
+	atoom.id/key v0.23.0
+	atoom.id/socket v0.23.0
+	atoom.id/source v0.23.0
+	atoom.id/store v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 

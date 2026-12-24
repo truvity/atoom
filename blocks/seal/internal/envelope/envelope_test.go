@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/truvity/atoom/blocks/seal/internal/envelope"
+	"atoom.id/blocks/seal/internal/envelope"
 )
 
 // The vector of sluis key@ (its store-api page, "The sealed envelope"): the domain sluis-seal-v1, the purpose code 0x01 (data),

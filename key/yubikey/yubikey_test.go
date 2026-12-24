@@ -11,13 +11,13 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
-	"github.com/truvity/atoom/key/pivattest/pivtest"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/pivtest"
+	"atoom.id/key/purpose"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 const factoryPIN = "123456"

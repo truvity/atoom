@@ -5,7 +5,7 @@ import (
 	"crypto/tls"
 	"net/http"
 
-	"github.com/truvity/atoom/socket/spiffe"
+	"atoom.id/socket/spiffe"
 )
 
 // SPIFFEAuthenticator is the [Authenticator] of SPIFFE workload certificates (record 0027, Q8 B): the server asks the client for a

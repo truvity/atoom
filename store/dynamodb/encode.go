@@ -11,8 +11,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 // The partitions of the table. An item's partition is one constant: every item is in one item collection, so that a listing by key prefix

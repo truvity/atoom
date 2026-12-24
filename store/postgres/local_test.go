@@ -26,12 +26,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	atoomsocket "github.com/truvity/atoom/socket"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
-	"github.com/truvity/atoom/store/postgres"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
+	atoomsocket "atoom.id/socket"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/postgres"
 )
 
 var schemaSeq atomic.Int64

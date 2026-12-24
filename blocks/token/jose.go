@@ -16,7 +16,7 @@ import (
 	"math/big"
 	"unicode/utf8"
 
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/purpose"
 )
 
 // b64 is base64url without padding (RFC 7515, section 2), strict on decoding: no padding, no white space, no stray bits.

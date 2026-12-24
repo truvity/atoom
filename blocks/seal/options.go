@@ -9,9 +9,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // Use is what a purpose of the host's declaration is for.

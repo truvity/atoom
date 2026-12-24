@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // This file holds what the QA tests share: made-up secrets, the check that no run of them is in an error text, the check that the

@@ -19,13 +19,13 @@ import (
 
 	"connectrpc.com/connect"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
-	"github.com/truvity/atoom/blocks/seal/internal/envelope"
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
+	"atoom.id/blocks/seal/internal/envelope"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signature"
 )
 
 // The reasons of the block's refusals: a closed list (docs/seal-block.md, "Refusals").

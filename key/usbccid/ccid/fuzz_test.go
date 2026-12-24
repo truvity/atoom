@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // FuzzAnswers feeds the reader whatever bytes a hostile or broken reader could send in answer to one command, cut into packets as the

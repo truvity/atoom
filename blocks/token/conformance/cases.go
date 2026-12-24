@@ -22,10 +22,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/token"
-	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/token"
+	tokenv1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/key/purpose"
 )
 
 // Cases are the kit's cases, in the order they run (docs/token-block.md, "The kit").

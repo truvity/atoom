@@ -10,10 +10,10 @@
 package destinationv1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/destination/gen/atoom/destination/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/destination/gen/atoom/destination/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

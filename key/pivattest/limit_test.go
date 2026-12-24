@@ -7,8 +7,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Difference 6: a certificate longer than MaxCertificateSize is refused before it is parsed, on the one path every entry shares. The tests make

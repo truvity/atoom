@@ -87,7 +87,7 @@ jobs:
           echo "run=$run" >>"$GITHUB_OUTPUT"
 
   # The tags of the Go libraries, on the commit of the root tag, once the gate has passed. The bot cuts the root tag alone (the shared workflow knows no
-  # modules), and `go get github.com/truvity/atoom/store/dynamodb@vX.Y.Z` finds a module by a tag that carries its directory. The libraries are found, not
+  # modules), and `go get atoom.id/store/dynamodb@vX.Y.Z` finds a module by a tag that carries its directory. The libraries are found, not
   # listed: tools/release/tag-modules.sh takes them from the same source as `just release-tag` and verify-tags.sh (tools/release/common.sh), refuses a
   # tree that is not the prepared release, keeps a tag that is already there on this commit and refuses one on another, makes the missing tags annotated
   # and unsigned, and pushes them together (all or none), so the job can be run again.

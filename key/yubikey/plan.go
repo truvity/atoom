@@ -5,11 +5,11 @@ import (
 	"slices"
 	"strconv"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/slotplan"
-	"github.com/truvity/atoom/key/yubikey/internal/piv"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/purpose"
+	"atoom.id/key/slotplan"
+	"atoom.id/key/yubikey/internal/piv"
 )
 
 // The algorithms of the key port that this driver holds.

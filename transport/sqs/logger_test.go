@@ -10,9 +10,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/sqs"
-	"github.com/truvity/atoom/transport/sqs/internal/sqsfake"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/sqs"
+	"atoom.id/transport/sqs/internal/sqsfake"
 )
 
 // logLine is one line a logRecorder received.

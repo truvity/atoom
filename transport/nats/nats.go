@@ -1,5 +1,5 @@
 // Package nats is the NATS JetStream driver of the transport port of atoom, atoom.transport.v1alpha1.TransportService, in Go: the transport
-// contract over one JetStream stream and one durable consumer. The Go module is github.com/truvity/atoom/transport/nats. A Go program links
+// contract over one JetStream stream and one durable consumer. The Go module is atoom.id/transport/nats. A Go program links
 // it and mounts its handler in its own process, so that its messages reach the consumer with no sidecar; the thin main (cmd/nats) serves
 // both sides on a UNIX socket.
 //
@@ -39,9 +39,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/truvity/atoom/common/refusal"
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
+	"atoom.id/common/refusal"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
 )
 
 const (

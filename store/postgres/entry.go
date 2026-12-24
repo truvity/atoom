@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/driver"
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/driver"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // EntryName is the name of the driver's entry in a registry: the driver's id (docs/packages.md).

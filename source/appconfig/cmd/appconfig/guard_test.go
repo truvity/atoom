@@ -14,10 +14,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 // serveWith runs the main over a fake AppConfig that holds one document, with the guard flags `extra`, and waits for its socket. The returned

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // Tests of the session rules: the shared sequence counter, the drain of the IN pipe, the checks of the

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/truvity/atoom/transport/nats/internal/natstest"
+	"atoom.id/transport/nats/internal/natstest"
 )
 
 func main() {

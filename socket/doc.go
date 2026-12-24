@@ -9,12 +9,12 @@
 //     one, a symlink or another kind of file is refused. The socket has its group and mode from the moment it is reachable (it is made
 //     under a temporary name and renamed).
 //   - The context of a handler carries the correlation id of the request and the deadline of the caller, to hand down to the calls it
-//     makes: see the package github.com/truvity/atoom/common/call.
+//     makes: see the package atoom.id/common/call.
 //   - [Allow] says who may call: the uid of this process (the default), exactly the listed uids, every uid, or the host's own rule
 //     ([AllowFunc]), a function of the peer and the procedure that admits a call or names the reason of its refusal.
 //   - Config.OnRefused is told of every call the guard refuses, for a host that audits its refusals; Config.DefaultDeadline gives a
 //     call that carries no deadline one.
-//   - The package github.com/truvity/atoom/socket/restart is the restart back-off of a program run by systemd.
+//   - The package atoom.id/socket/restart is the restart back-off of a program run by systemd.
 //   - [PeerFromContext] is the caller of the call that a handler is serving.
 //   - [ServeTLS] is the network listener (record 0027): TCP with TLS 1.3, the server certificate reloaded from its files, and the same
 //     guard behind an [Authenticator] that says, for every request before its message is decoded, which workload called. A refusal of
@@ -22,12 +22,12 @@
 //     both listeners and [CallerFromContext] the caller of a call on either; [PeerFromContext] is false on the network listener.
 //   - [DialTLS] is the client of the network listener: a CA file, a server name apart from the dialled address, and a token file read at
 //     each call or a client certificate.
-//   - The package github.com/truvity/atoom/socket/satoken verifies projected Kubernetes ServiceAccount tokens against the issuer's key
+//   - The package atoom.id/socket/satoken verifies projected Kubernetes ServiceAccount tokens against the issuer's key
 //     set; [TokenAuthenticator] is its Authenticator, and [TLSFlags] registers the flags of the network listener (--listen, --tls-cert,
 //     --tls-key, --token-issuer, --token-audience, --token-jwks-url, --token-jwks-ca, --token-jwks-bearer-file, --token-max-lifetime).
-//   - The package github.com/truvity/atoom/socket/spiffe verifies SPIFFE workload certificates against a trust bundle file;
+//   - The package atoom.id/socket/spiffe verifies SPIFFE workload certificates against a trust bundle file;
 //     [SPIFFEAuthenticator] is its Authenticator, and the flags --spiffe-trust-domain, --spiffe-cluster and --spiffe-bundle select it instead of tokens.
-//   - The package github.com/truvity/atoom/socket/sockettest is test support for a host of the network listener: a TEST ONLY CA and a
+//   - The package atoom.id/socket/sockettest is test support for a host of the network listener: a TEST ONLY CA and a
 //     fake issuer of tokens.
 //   - [Flags] registers the flags --allow-uid, --allow-any-uid, --socket-gid and --socket-mode on a flag set, so that every thin main
 //     spells them the same.

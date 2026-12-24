@@ -9,7 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/source/appconfig"
+	"atoom.id/source/appconfig"
 )
 
 // logLine is one line a logRecorder received.

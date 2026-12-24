@@ -10,10 +10,10 @@
 package tokenv1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

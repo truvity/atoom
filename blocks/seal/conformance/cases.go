@@ -17,11 +17,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/seal"
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
+	"atoom.id/blocks/seal"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signature"
 )
 
 // Cases are the kit's cases, in the order they run (docs/seal-block.md, "The kit").

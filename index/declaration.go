@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	indexv1alpha2 "github.com/truvity/atoom/index/gen/atoom/index/v1alpha2"
+	indexv1alpha2 "atoom.id/index/gen/atoom/index/v1alpha2"
 )
 
 // The limits and the fixed names of a declaration (record 0025): the same as the Rust twin, atoom_index::declaration, and held to the

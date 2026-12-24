@@ -51,17 +51,17 @@ git_ tag v0.0.1
 # The fixture libraries, as the real ones are: siblings require each other at the last release and carry replace lines.
 mkdir -p "$repo/fixture/software" "$repo/fixture/awskms"
 gomod() { # dir requires... (replace lines for every sibling)
-    local dir=$1 mod=github.com/truvity/atoom/$1
+    local dir=$1 mod=atoom.id/$1
     shift
     {
         printf 'module %s\n\ngo 1.27.0\n\ntoolchain go1.27.4\n\n' "$mod"
-        for dep in "$@"; do printf 'require github.com/truvity/atoom/%s v0.0.1\n' "$dep"; done
+        for dep in "$@"; do printf 'require atoom.id/%s v0.0.1\n' "$dep"; done
         for dep in "$@"; do
             up=..
             rest=${dir#*/}
             [ "$rest" = "$dir" ] || up=../..
             rel=$up/$dep
-            printf 'replace github.com/truvity/atoom/%s => %s\n' "$dep" "$rel"
+            printf 'replace atoom.id/%s => %s\n' "$dep" "$rel"
         done
     } >"$repo/$dir/go.mod"
 }
@@ -93,13 +93,13 @@ expect_ok "prepare ${rv}" run_in_repo tools/release/prepare.sh ${rv}
 contains "the workspace version" "$(cat "$repo/Cargo.toml")" "version = \"${rv}\""
 contains "the lock file follows" "$(grep -A1 'name = "atoom-common"' "$repo/Cargo.lock")" "version = \"${rv}\""
 sw=$(cat "$repo/fixture/software/go.mod")
-contains "fixture/software requires fixture at the new version" "$sw" "github.com/truvity/atoom/fixture v${rv}"
-contains "fixture/software requires common at the new version" "$sw" "github.com/truvity/atoom/common v${rv}"
+contains "fixture/software requires fixture at the new version" "$sw" "atoom.id/fixture v${rv}"
+contains "fixture/software requires common at the new version" "$sw" "atoom.id/common v${rv}"
 lacks "fixture/software has no replace" "$sw" "replace"
 lacks "fixture has no replace" "$(cat "$repo/fixture/go.mod")" "replace"
 gw=$(cat "$repo/go.work")
-contains "go.work replaces fixture at the new version" "$gw" "github.com/truvity/atoom/fixture v${rv} => ./fixture"
-contains "go.work replaces fixture/software at the new version" "$gw" "github.com/truvity/atoom/fixture/software v${rv} => ./fixture/software"
+contains "go.work replaces fixture at the new version" "$gw" "atoom.id/fixture v${rv} => ./fixture"
+contains "go.work replaces fixture/software at the new version" "$gw" "atoom.id/fixture/software v${rv} => ./fixture/software"
 lacks "go.work keeps no replace at the placeholder version" "$gw" "v0.0.0 =>"
 # Only the new section: the sections of the real releases above it name libraries too.
 cl=$(awk -v h="## v${rv} - " 'index($0, h) == 1 { on = 1; print; next } /^## / { on = 0 } on' "$repo/CHANGELOG.md")
@@ -201,13 +201,13 @@ git_ tag --list "v${rv}" "*/v${rv}" | while read -r t; do git_ tag -d "$t" >/dev
 
 # 4. The consumption check, as a listing.
 expect_ok "consume lists what it fetches" run_in_repo tools/release/consume.sh --list ${rv}
-contains "the listing has a Go library" "$out" "go get github.com/truvity/atoom/fixture/software@v${rv}"
+contains "the listing has a Go library" "$out" "go get atoom.id/fixture/software@v${rv}"
 contains "the listing has the Rust crate" "$out" "atoom-common"
 
 # 5. The isolation check: the prepared fixture passes; a driver that requires another driver, and a port that requires a backend SDK, fail.
 (cd "$root" && go build -o "$tmp/isolation" ./tools/isolation)
 expect_ok "isolation on the prepared fixture" "$tmp/isolation" -root "$repo"
-printf 'require github.com/truvity/atoom/fixture/awskms v%s\n' "$rv" >>"$repo/fixture/software/go.mod"
+printf 'require atoom.id/fixture/awskms v%s\n' "$rv" >>"$repo/fixture/software/go.mod"
 expect_fail "isolation on a driver that requires another driver" "$tmp/isolation" -root "$repo"
 contains "names the wrong dependency" "$out" "requires fixture/awskms"
 git_ checkout -q -- fixture/software/go.mod
@@ -215,7 +215,7 @@ printf 'require github.com/aws/aws-sdk-go-v2 v1.0.0\n' >>"$repo/fixture/go.mod"
 expect_fail "isolation on a port that requires a backend SDK" "$tmp/isolation" -root "$repo"
 contains "names the SDK" "$out" "it requires github.com/aws/aws-sdk-go-v2"
 git_ checkout -q -- fixture/go.mod
-mkdir "$repo/orphan" && printf 'module github.com/truvity/atoom/orphan\n\ngo 1.27.0\n' >"$repo/orphan/go.mod"
+mkdir "$repo/orphan" && printf 'module atoom.id/orphan\n\ngo 1.27.0\n' >"$repo/orphan/go.mod"
 expect_fail "isolation on a module that go.work does not list" "$tmp/isolation" -root "$repo"
 contains "names the missing go.work line" "$out" "go.work does not list"
 

@@ -14,9 +14,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/blocks/seal/internal/wrap"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/blocks/seal/internal/wrap"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // errNoKey says there is no wrap of the data key at all: the key was never made, or it was erased.

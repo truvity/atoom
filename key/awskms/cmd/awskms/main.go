@@ -1,5 +1,5 @@
 // Command awskms is the thin main of the AWS KMS key driver: it serves the key port over KMS keys, on a UNIX socket, and does nothing else.
-// The library (github.com/truvity/atoom/key/awskms) is the driver; a program that needs the driver inside its own process (a Lambda
+// The library (atoom.id/key/awskms) is the driver; a program that needs the driver inside its own process (a Lambda
 // function) links the library instead and needs no socket.
 //
 //	awskms serve --socket PATH --purposes FILE [--alias-prefix atoom] [--create-keys]
@@ -7,11 +7,11 @@
 //	awskms version  (also --version)
 //
 // --purposes names the JSON file in which the host declares its purposes: a name, an algorithm (ES384, ES256, RS256, ECDH-P384 or ROOT)
-// and the operations (sign, agree, encrypt or decrypt) of each (github.com/truvity/atoom/key/purpose). The driver finds or makes a KMS key for those names only.
+// and the operations (sign, agree, encrypt or decrypt) of each (atoom.id/key/purpose). The driver finds or makes a KMS key for those names only.
 //
 // The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_KMS) come from the AWS SDK's own configuration chain:
 // the environment, the shared files, the role of the host. The socket is guarded
-// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so that no other process may
+// (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so that no other process may
 // sign with the keys; --allow-uid names the callers, and a caller outside the set is refused with the reason caller. The exit status is 0
 // on success, 1 on a failure, 2 on a usage error.
 //
@@ -19,7 +19,7 @@
 // ATOOM_KEY_AWSKMS_ARGS, a JSON array, on /tmp/atoom/key-awskms.sock unless they name --socket, registers with the Extensions API once the
 // socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 //
-// When the declaration brings key material into this process, serve first hardens it (github.com/truvity/atoom/common/harden, records
+// When the declaration brings key material into this process, serve first hardens it (atoom.id/common/harden, records
 // 0049 and 0055): a ROOT purpose with decrypt or encrypt (Decrypt and GenerateDataKey answer working keys in the clear), or any purpose
 // that allows agree (Ecdh is KMS DeriveSharedSecret, which answers the raw ECDH shared secret, from which the host derives its keys). It is
 // non-dumpable, writes no core file, has no heap profile or debug endpoint, and keeps its memory out of swap: all of it locked, or, where
@@ -46,16 +46,16 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/purpose"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/harden"
+	"atoom.id/key/awskms"
+	"atoom.id/key/purpose"
+	atoomsocket "atoom.id/socket"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.
 var version = ""
 
-// hardenProcess is the process hardening of record 0049 (github.com/truvity/atoom/common/harden). The tests of this main run the
+// hardenProcess is the process hardening of record 0049 (atoom.id/common/harden). The tests of this main run the
 // command in their own process, which must not be closed to dumps or locked in memory, so they replace it; the binary never does.
 var hardenProcess = harden.Process
 

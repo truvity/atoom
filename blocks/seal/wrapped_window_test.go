@@ -12,11 +12,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/conformance"
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/conformance"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/purpose"
 )
 
 // countingRules counts the calls it is asked for and refuses those that deny names, with an error of its own.

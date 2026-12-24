@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/conformance"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/conformance"
+	"atoom.id/key/purpose"
 )
 
 // --print-declaration writes the declaration that a host starts the driver under test with, and it is the file that the thin mains read.

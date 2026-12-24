@@ -6,7 +6,7 @@ import (
 	"crypto/elliptic"
 	"errors"
 
-	"github.com/truvity/atoom/key/pinrelease"
+	"atoom.id/key/pinrelease"
 )
 
 // The driver does not verify the key plan of a PIN release: the host does, through PeerKeys (sluis verifies its signed KeyPlan, the

@@ -1,6 +1,6 @@
 package purpose
 
-import keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+import keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 
 // MaxContextValue is the longest value of a field of the encryption context, in octets: the limit that every driver of the root layer and
 // every caller of it holds to (key/docs/key-port.md, "The root layer"). KMS limits the whole context and answers a mistake with an error

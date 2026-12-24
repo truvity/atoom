@@ -11,10 +11,10 @@
 package statev1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/blocks/state/gen/atoom/state/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

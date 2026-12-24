@@ -11,9 +11,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/socket"
+	"atoom.id/common/call"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/socket"
 )
 
 // The server of the thin mains hands the correlation id and the deadline of a call to its handler: a handler that calls on with its own

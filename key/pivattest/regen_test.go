@@ -4,8 +4,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The corpus is committed data. This test makes a new one, only when ATOOM_PIVATTEST_WRITE_CORPUS names the file to write (the committed

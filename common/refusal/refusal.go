@@ -12,7 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
 )
 
 // New returns a Connect error with the code and the Refusal detail. The reason is a word from the closed list of

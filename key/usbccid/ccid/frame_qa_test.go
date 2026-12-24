@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // B. Framing: the ten bytes of every message the reader sends, the fields of every answer it reads, the sequence numbers, stale

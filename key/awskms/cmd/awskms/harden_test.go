@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/purpose"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/harden"
+	"atoom.id/key/awskms"
+	"atoom.id/key/purpose"
+	atoomsocket "atoom.id/socket"
 )
 
 // TestMain keeps the test binary from hardening itself: the kit's declaration allows agree, so every test that serves it would call

@@ -19,10 +19,10 @@ import (
 	"io"
 	"time"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/token"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 // Client is a client of the block under test.

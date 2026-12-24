@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/blob/s3/internal/s3fake"
+	"atoom.id/blob/s3/internal/s3fake"
 )
 
 func main() {

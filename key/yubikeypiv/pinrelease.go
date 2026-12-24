@@ -12,11 +12,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pinrelease"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pinrelease"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // The PIN release between boards (ADR 0006, "Touch and PIN"; decided 2026-11-04). The PIN never leaves this process:

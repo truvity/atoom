@@ -20,12 +20,6 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
-github.com/truvity/atoom/common v0.12.0 h1:Qc9+FETlyMhCrbso0RaIrRDeajW/8InYqWFkICEngoo=
-github.com/truvity/atoom/common v0.12.0/go.mod h1:j4/sfCnyowvfb+0FP6lFT5tOAU8d/xStWPJZxiy3Rcw=
-github.com/truvity/atoom/socket v0.12.0 h1:pPGKPD/m8SsHlETc6Q8pgZ8XUxIDeeit3KajIBrynB0=
-github.com/truvity/atoom/socket v0.12.0/go.mod h1:emaqwJti91fAscf1CFyuTl/ZS5NpHP98fh/0uQBMmaU=
-github.com/truvity/atoom/store v0.12.0 h1:4pwIZ87XW2qjLumNDbzSoUW/8Apd7y1/c3WcrekKtfY=
-github.com/truvity/atoom/store v0.12.0/go.mod h1:4kPbdNq6AcKUQG7svoJwW2ciLzgGDldi4nYgWqsyrB0=
 golang.org/x/sync v0.22.0 h1:SZjpbeLmrCk4xhRSZFNZW5gFUeCeFgjekvI/+gfScek=
 golang.org/x/sync v0.22.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
 golang.org/x/sys v0.43.0 h1:Rlag2XtaFTxp19wS8MXlJwTvoh8ArU6ezoyFsMyCTNI=

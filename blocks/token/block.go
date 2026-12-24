@@ -13,10 +13,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/common/refusal"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	tokenv1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/common/refusal"
 )
 
 // The reasons of the block's refusals: a closed list (docs/token-block.md, "Refusals").

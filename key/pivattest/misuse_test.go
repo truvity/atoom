@@ -7,8 +7,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Misuse: what Evidence says when a caller holds the call wrongly, and what a caller could mistake for the attestation of its key. The

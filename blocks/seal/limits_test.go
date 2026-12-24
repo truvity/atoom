@@ -9,10 +9,10 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/conformance"
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/conformance"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
 )
 
 func generationOf(env []byte) uint32 { return binary.BigEndian.Uint32(env[2:6]) }

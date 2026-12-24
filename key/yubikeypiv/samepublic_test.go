@@ -13,9 +13,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // verifies: REQ-KEYS-274

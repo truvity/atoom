@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket/satoken"
-	"github.com/truvity/atoom/socket/sockettest"
+	"atoom.id/socket/satoken"
+	"atoom.id/socket/sockettest"
 )
 
 const audience = "seal-test"

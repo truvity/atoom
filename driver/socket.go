@@ -7,8 +7,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/call"
+	atoomsocket "atoom.id/socket"
 )
 
 // socketSettings are the settings of the socket entry.

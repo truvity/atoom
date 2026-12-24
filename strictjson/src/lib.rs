@@ -4,7 +4,7 @@
 //! (`1e400`; record 0057, which the Go reader checks itself) are refused by `serde_json` itself.
 //!
 //! It moved out of `atoom-signed` when the signed mode was removed (record 0052), so that a payload reader keeps the profile without a
-//! library named for signatures. The Go twin is the module `github.com/truvity/atoom/strictjson`; both run the vectors in `testdata/`.
+//! library named for signatures. The Go twin is the module `atoom.id/strictjson`; both run the vectors in `testdata/`.
 
 use std::collections::HashSet;
 use std::fmt;

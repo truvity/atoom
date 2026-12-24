@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/conformance"
-	"github.com/truvity/atoom/key/pivattest/pivtest"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/conformance"
+	"atoom.id/key/pivattest/pivtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // emptySlotCard is a simulated card that answers GET METADATA of an empty key slot with a status word of the test's.

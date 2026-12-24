@@ -11,9 +11,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/call/calltest"
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/call"
+	"atoom.id/common/call/calltest"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
 )
 
 // The messages of the test service are Refusal, the one message every atoom library has. The handler answers what it saw: the id in

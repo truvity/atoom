@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The build decides between a clock error and a table error (pins.go): the clock is named only when a certificate that it puts outside its

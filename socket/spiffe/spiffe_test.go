@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket/sockettest"
-	"github.com/truvity/atoom/socket/spiffe"
+	"atoom.id/socket/sockettest"
+	"atoom.id/socket/spiffe"
 )
 
 const (

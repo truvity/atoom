@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // ReaderName is the name of the one reader of Card.Opener, in the form pcsc-lite gives (the name of the driver, the index and the

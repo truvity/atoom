@@ -1,8 +1,8 @@
 // Package satoken verifies projected Kubernetes ServiceAccount tokens in the process, against the key set of the cluster's issuer
-// (record 0027): the token check of the network listener of github.com/truvity/atoom/socket, which hands it to the listener through
+// (record 0027): the token check of the network listener of atoom.id/socket, which hands it to the listener through
 // socket.TokenAuthenticator. It uses the standard library only.
 //
-// It is the Kubernetes ServiceAccount profile of [github.com/truvity/atoom/socket/jwks] (record 0046), which holds the rules of the
+// It is the Kubernetes ServiceAccount profile of [atoom.id/socket/jwks] (record 0046), which holds the rules of the
 // verification: one issuer, RS256 and ES256, a typ absent or "JWT", iat required, and the longest lifetime. What stays here is the
 // extraction of the kubernetes.io claims into an [Identity].
 //
@@ -33,7 +33,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/truvity/atoom/socket/jwks"
+	"atoom.id/socket/jwks"
 )
 
 // Error is the refusal of a token: a fixed word for the log.

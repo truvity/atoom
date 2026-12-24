@@ -12,9 +12,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/yubikeypiv"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card/cardtest"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/yubikeypiv"
+	"atoom.id/key/yubikeypiv/internal/card/cardtest"
 )
 
 // logLine is one line a logRecorder received.

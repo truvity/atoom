@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/source/ssm/internal/ssmfake"
+	"atoom.id/source/ssm/internal/ssmfake"
 )
 
 type puts []string

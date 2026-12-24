@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket/jwks"
+	"atoom.id/socket/jwks"
 )
 
 func TestNewMakesNoRequestAndTheFirstRequestFetches(t *testing.T) {

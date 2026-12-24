@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Default keeps only a success. Through the seam (the cache behind Default, with the clock given) a build at a time before the pinned

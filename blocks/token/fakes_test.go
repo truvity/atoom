@@ -5,15 +5,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token/internal/tokentest"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
+	"atoom.id/blocks/token"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/blocks/token/internal/tokentest"
+	"atoom.id/common/call"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/socket"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // stack is a seal block over fakeKeys, and a token block over it, each called in-process through its client.

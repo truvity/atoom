@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 // Client is a client of the block under test.

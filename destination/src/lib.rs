@@ -2,7 +2,7 @@
 //!
 //! The contract is the proto package `atoom.destination.v1alpha1` (`DestinationService`: `Put`, `Delete`, `List`, `Purge`, `ReadBack`);
 //! the generated messages, the client (`DestinationServiceClient`) and the service trait (`DestinationService`,
-//! `DestinationServiceExt`) are in [`atoom::destination::v1alpha1`]. The Go twin is the module `github.com/truvity/atoom/destination`.
+//! `DestinationServiceExt`) are in [`atoom::destination::v1alpha1`]. The Go twin is the module `atoom.id/destination`.
 //!
 //! The crate also holds what a Rust consumer or driver of the port shares and needs no more than `std` for: the [`Destination`] trait
 //! of the five calls, [`Document`] and the other values it passes, [`Error`], and the rules every driver applies the same way

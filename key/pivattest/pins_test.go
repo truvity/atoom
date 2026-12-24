@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The six certificates that the package trusts, by name and digest. This table is written out a second time here on purpose: the test

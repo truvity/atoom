@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/common/harden"
+	"atoom.id/common/harden"
 )
 
 // The main hardens the process before it reads its command (record 0049). The tests give hardenFirst a stand-in for harden.Process: the

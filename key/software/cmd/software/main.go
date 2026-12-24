@@ -1,5 +1,5 @@
 // Command software is the thin main of the software key driver: it serves the key port over keys held in files, on a UNIX
-// socket, and does nothing else. The library (github.com/truvity/atoom/key/software) is the driver; a larger system that needs names for
+// socket, and does nothing else. The library (atoom.id/key/software) is the driver; a larger system that needs names for
 // its callers or a command line of its own wraps the library instead (sluis does, until its host is deleted).
 //
 //	software serve --socket PATH --state-dir DIR --purposes FILE
@@ -8,9 +8,9 @@
 //	software version  (also --version)
 //
 // --purposes names the JSON file in which the host declares its purposes: a name, an algorithm (ES384, ES256, RS256 or ECDH-P384) and
-// the operations (sign or agree) of each (github.com/truvity/atoom/key/purpose). The driver holds a key for those names and no other.
+// the operations (sign or agree) of each (atoom.id/key/purpose). The driver holds a key for those names and no other.
 //
-// The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so
+// The socket is guarded (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so
 // that no other process may use the keys; --allow-uid names the callers, and a caller outside the set is refused with the reason
 // caller. The exit status is 0 on success, 1 on a refusal or a failure, 2 on a usage error.
 //
@@ -18,7 +18,7 @@
 // ATOOM_KEY_SOFTWARE_ARGS, a JSON array, on /tmp/atoom/key-software.sock unless they name --socket, registers with the Extensions API once the
 // socket answers and stops on SHUTDOWN (socket.LambdaMain, record 0038).
 //
-// Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
+// Every command but version first hardens the process (atoom.id/common/harden, record 0049): non-dumpable, no core file,
 // no heap profile or debug endpoint, and the memory out of swap: all of it locked, or, where the lock is refused for want of a limit or a
 // privilege, a host with no swap at all that a watcher keeps checking. A step that fails ends the main with status 1, so a host that has
 // swap needs RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK. When the watcher finds swap, the main stops serving and exits with status 70.
@@ -36,10 +36,10 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/software"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/harden"
+	"atoom.id/key/purpose"
+	"atoom.id/key/software"
+	atoomsocket "atoom.id/socket"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.
@@ -52,7 +52,7 @@ func main() {
 	os.Exit(atoomsocket.LambdaMain(os.Args, []string{"serve"}, os.Stderr, func(args []string) int { return run(args, os.Stdout, os.Stderr) }))
 }
 
-// hardenFirst hardens the process before anything else is opened (record 0049; github.com/truvity/atoom/common/harden): a main that
+// hardenFirst hardens the process before anything else is opened (record 0049; atoom.id/common/harden): a main that
 // holds a software root must be closed to dumps, locked in memory and free of debug endpoints. Every command but version takes the
 // steps, and a step that fails ends the main with status 1 before the command is read. The start line of serve, and of the Lambda
 // extension (no argument), names the steps.

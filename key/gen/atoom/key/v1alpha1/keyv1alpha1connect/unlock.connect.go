@@ -8,10 +8,10 @@
 package keyv1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

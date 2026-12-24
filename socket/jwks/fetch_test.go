@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket/jwks"
+	"atoom.id/socket/jwks"
 )
 
 // notReady waits a little and says that the verifier never got a key set.

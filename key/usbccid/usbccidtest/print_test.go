@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // secret is a made-up PIN in a command, and the answer to it: the bytes that nothing printed may show. They are words, with no run of

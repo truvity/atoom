@@ -6,8 +6,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Generated says that a card whose attestation key the vendor's PIV intermediate certified attested the key: the chain that was verified is

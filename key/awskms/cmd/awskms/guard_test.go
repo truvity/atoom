@@ -12,9 +12,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // serveWith runs the main with the guard flags `extra` and waits for its socket. The returned function stops it (the way a service

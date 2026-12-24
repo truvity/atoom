@@ -25,8 +25,8 @@ import (
 
 	"github.com/go-piv/piv-go/v2/piv"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The differential test of the attestation library (key/pivattest) and of the card driver's use of it. It holds the library to the check

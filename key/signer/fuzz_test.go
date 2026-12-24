@@ -8,10 +8,10 @@ import (
 	"sync"
 	"testing"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
-	"github.com/truvity/atoom/key/signer"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signature"
+	"atoom.id/key/signer"
 )
 
 // ecTarget is a Signer whose store answers, to every Sign, with the bytes that the current iteration of the fuzz target sets.

@@ -21,8 +21,8 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/truvity/atoom/key/conformance"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/conformance"
+	"atoom.id/key/purpose"
 )
 
 func main() {

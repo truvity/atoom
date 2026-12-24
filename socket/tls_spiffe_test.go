@@ -11,9 +11,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/socket/sockettest"
-	"github.com/truvity/atoom/socket/spiffe"
+	"atoom.id/socket"
+	"atoom.id/socket/sockettest"
+	"atoom.id/socket/spiffe"
 )
 
 // The network listener with the SPIFFE authenticator (record 0027, Q8 B): the client presents a workload certificate, the server

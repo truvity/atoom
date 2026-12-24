@@ -13,8 +13,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 func newPKI(t *testing.T, o attesttest.PKIOptions) (*attesttest.PKI, *pivattest.Verifier) {

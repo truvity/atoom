@@ -431,8 +431,8 @@ const file_atoom_transport_v1alpha1_transport_proto_rawDesc = "" +
 	"\x10TransportService\x12U\n" +
 	"\x04Emit\x12%.atoom.transport.v1alpha1.EmitRequest\x1a&.atoom.transport.v1alpha1.EmitResponse\x12`\n" +
 	"\aReceive\x12(.atoom.transport.v1alpha1.ReceiveRequest\x1a).atoom.transport.v1alpha1.ReceiveResponse0\x01\x12R\n" +
-	"\x03Ack\x12$.atoom.transport.v1alpha1.AckRequest\x1a%.atoom.transport.v1alpha1.AckResponseB\x83\x02\n" +
-	"\x1ccom.atoom.transport.v1alpha1B\x0eTransportProtoP\x01ZQgithub.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1;transportv1alpha1\xa2\x02\x03ATX\xaa\x02\x18Atoom.Transport.V1alpha1\xca\x02\x18Atoom\\Transport\\V1alpha1\xe2\x02$Atoom\\Transport\\V1alpha1\\GPBMetadata\xea\x02\x1aAtoom::Transport::V1alpha1b\x06proto3"
+	"\x03Ack\x12$.atoom.transport.v1alpha1.AckRequest\x1a%.atoom.transport.v1alpha1.AckResponseB\xf3\x01\n" +
+	"\x1ccom.atoom.transport.v1alpha1B\x0eTransportProtoP\x01ZAatoom.id/transport/gen/atoom/transport/v1alpha1;transportv1alpha1\xa2\x02\x03ATX\xaa\x02\x18Atoom.Transport.V1alpha1\xca\x02\x18Atoom\\Transport\\V1alpha1\xe2\x02$Atoom\\Transport\\V1alpha1\\GPBMetadata\xea\x02\x1aAtoom::Transport::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_transport_v1alpha1_transport_proto_rawDescOnce sync.Once

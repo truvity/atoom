@@ -8,10 +8,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/driver"
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/driver"
+	"atoom.id/key/awskms"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 func TestTheEntryBindsTheDriverByNameAndHoldsItToItsPurposes(t *testing.T) {

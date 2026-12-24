@@ -6,7 +6,7 @@ import (
 	"crypto/rand"
 	"testing"
 
-	"github.com/truvity/atoom/blocks/seal/internal/wrap"
+	"atoom.id/blocks/seal/internal/wrap"
 )
 
 func ctx() wrap.Context {

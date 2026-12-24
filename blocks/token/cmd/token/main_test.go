@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/blocks/token/conformance"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token/internal/tokentest"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/token"
+	"atoom.id/blocks/token/conformance"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/blocks/token/internal/tokentest"
+	"atoom.id/common/call"
+	"atoom.id/common/harden"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // shortDir is a directory whose socket paths fit the 108 bytes of a UNIX socket address.

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 func TestSlotFromName(t *testing.T) {

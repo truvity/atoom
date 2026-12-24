@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // These tests hold the package doc and the doc of the usbccid.Port interface against the code, sentence by sentence. The sentence a

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The kinds of case a careful reader expects in the corpus, counted by name. A kind that shrinks, or whose golden answer is not the one

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
+	"atoom.id/common/call"
 )
 
 // Sent is what one call carried.

@@ -2,6 +2,6 @@
 //!
 //! The contract is the proto package `atoom.blob.v1alpha1` (`BlobService`: `Create`, `Put`, `Get`, `List`); the generated messages,
 //! the client (`BlobServiceClient`) and the service trait (`BlobService`, `BlobServiceExt`) are in [`atoom::blob::v1alpha1`]. The Go
-//! twin is the module `github.com/truvity/atoom/blob`.
+//! twin is the module `atoom.id/blob`.
 #![allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 connectrpc::include_generated!();

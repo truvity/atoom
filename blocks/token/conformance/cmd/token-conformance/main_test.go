@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/blocks/token/conformance"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/token"
+	"atoom.id/blocks/token/conformance"
+	"atoom.id/key/purpose"
 )
 
 func TestUsage(t *testing.T) {

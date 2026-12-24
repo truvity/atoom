@@ -25,11 +25,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/store/dynamodb"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/store/dynamodb"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 var tableSeq atomic.Int64

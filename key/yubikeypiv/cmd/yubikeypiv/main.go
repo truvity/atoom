@@ -1,5 +1,5 @@
 // Command yubikeypiv is the thin main of the YubiKey PIV key driver: it serves the key port over the keys of a card, on a UNIX socket,
-// and the unlock service on a local admin socket, and does nothing else. The library (github.com/truvity/atoom/key/yubikeypiv) is the
+// and the unlock service on a local admin socket, and does nothing else. The library (atoom.id/key/yubikeypiv) is the
 // driver; a larger system that needs a peer check, an owner, a signed key plan or a command line of its own wraps the library instead
 // (sluis does). This main takes no key plan, so it releases no PIN to a peer: the PIN is delivered on the admin socket alone.
 //
@@ -11,14 +11,14 @@
 //
 // --purposes names the JSON file in which the host declares its purposes: a name, an algorithm (ES384, ES256, RS256 or ECDH-P384), the
 // operations (sign or agree) and, for a purpose that is not in the reference slot map (key/slotplan), its PIV slot
-// (github.com/truvity/atoom/key/purpose). The driver holds a key for those names and no other, each in the slot the file or the map gives it.
+// (atoom.id/key/purpose). The driver holds a key for those names and no other, each in the slot the file or the map gives it.
 //
-// The key socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
+// The key socket is guarded (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // the guard flags do not apply to the admin socket, which admits --admin-uid only. The driver holds the card exclusively and starts locked: it has no PIN until an administrator delivers it on the admin socket. A build
 // without the build tag atoom_card has the same commands and refuses to open a card; the executable that talks to a card is built
 // natively with the tag and CGO_ENABLED=1. The exit status is 0 on success, 1 on a refusal or a failure, 2 on a usage error.
 //
-// Every command but version first hardens the process (github.com/truvity/atoom/common/harden, record 0049): non-dumpable, no core file,
+// Every command but version first hardens the process (atoom.id/common/harden, record 0049): non-dumpable, no core file,
 // no heap profile or debug endpoint, and the memory out of swap: all of it locked, or, where the lock is refused for want of a limit or a
 // privilege, a host with no swap at all that a watcher keeps checking. A step that fails ends the main with status 1, so a host that has
 // swap needs LimitMEMLOCK=infinity or CAP_IPC_LOCK (a unit of systemd, say). When the watcher finds swap, the main stops serving, wipes
@@ -38,10 +38,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/yubikeypiv"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/harden"
+	"atoom.id/key/purpose"
+	"atoom.id/key/yubikeypiv"
+	atoomsocket "atoom.id/socket"
 )
 
 // factoryHelp is the text of --allow-factory-defaults (yubikeypiv.Options.AllowFactoryDefaults).
@@ -74,7 +74,7 @@ func stopOnSwapLoss(stderr io.Writer, stop context.CancelFunc) {
 // swapLossGrace is how long the hook lets Run wipe the PIN and close the card; harden gives a hook a few seconds and then exits.
 const swapLossGrace = 2 * time.Second
 
-// hardenFirst hardens the process before anything else is opened (record 0049; github.com/truvity/atoom/common/harden): a main that
+// hardenFirst hardens the process before anything else is opened (record 0049; atoom.id/common/harden): a main that
 // holds the PIN of a card must be closed to dumps, locked in memory and free of debug endpoints. Every command but version takes the
 // steps, and a step that fails ends the main with status 1 before the command is read. The start line of serve names the steps.
 func hardenFirst(args []string, stderr io.Writer, process func() (harden.Report, error)) int {

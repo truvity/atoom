@@ -1,5 +1,5 @@
 // Package sqs is the Amazon SQS driver of the transport port of atoom, atoom.transport.v1alpha1.TransportService, in Go: the transport
-// contract over one SQS FIFO queue. The Go module is github.com/truvity/atoom/transport/sqs. A Go program, a Lambda function for one, links
+// contract over one SQS FIFO queue. The Go module is atoom.id/transport/sqs. A Go program, a Lambda function for one, links
 // it and mounts its handler in its own process, so that a Lambda function emits with no sidecar; the thin main (cmd/sqs) serves both sides on
 // a UNIX socket.
 //
@@ -39,9 +39,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/truvity/atoom/common/refusal"
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
+	"atoom.id/common/refusal"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
 )
 
 const (

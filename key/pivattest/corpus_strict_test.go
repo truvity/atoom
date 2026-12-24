@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The replay of the corpus below is stricter than the one of corpus_test.go: it holds every fact of the Evidence to a value derived outside

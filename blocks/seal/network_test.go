@@ -10,13 +10,13 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/seal/conformance"
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/socket/satoken"
-	"github.com/truvity/atoom/socket/sockettest"
+	"atoom.id/blocks/seal/conformance"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/socket"
+	"atoom.id/socket/satoken"
+	"atoom.id/socket/sockettest"
 )
 
 // The kit of the block, once through the network listener of the socket module (record 0027): the block served by socket.ServeTLS

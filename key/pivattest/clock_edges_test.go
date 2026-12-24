@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
+	"atoom.id/key/pivattest"
 )
 
 // ErrClock at the edges of the validity of every pinned certificate, through the build form that takes the time (BuildFromAt): the machine's clock

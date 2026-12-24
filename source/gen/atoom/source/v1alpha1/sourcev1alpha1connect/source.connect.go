@@ -7,10 +7,10 @@
 package sourcev1alpha1connect
 
 import (
+	v1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
 	connect "connectrpc.com/connect"
 	context "context"
 	errors "errors"
-	v1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
 	http "net/http"
 	strings "strings"
 )

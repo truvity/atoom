@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/strictjson
+module atoom.id/strictjson
 
 go 1.27.0
 

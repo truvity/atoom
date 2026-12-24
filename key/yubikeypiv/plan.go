@@ -5,11 +5,11 @@ import (
 	"slices"
 	"strconv"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/pinrelease"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/slotplan"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/pinrelease"
+	"atoom.id/key/purpose"
+	"atoom.id/key/slotplan"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // The algorithms of the key-store port (keystore.proto).

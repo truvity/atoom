@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/key/usbccid
+module atoom.id/key/usbccid
 
 go 1.27.0
 

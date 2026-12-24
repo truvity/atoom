@@ -5,7 +5,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // The PIN release calls of the port (ADR 0006, "Touch and PIN"), as a store without a card answers them. A software

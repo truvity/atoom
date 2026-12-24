@@ -12,10 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/truvity/atoom/common/call"
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/nats"
-	"github.com/truvity/atoom/transport/nats/internal/natstest"
+	"atoom.id/common/call"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/nats"
+	"atoom.id/transport/nats/internal/natstest"
 )
 
 // server starts an embedded NATS server with JetStream and returns a JetStream context over a connection to it, and the server's URL.

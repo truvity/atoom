@@ -11,9 +11,9 @@ import (
 	"github.com/aws/smithy-go"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/purpose"
 )
 
 // The reasons of the refusals of the port (a closed list; docs/key-port.md of the key port).

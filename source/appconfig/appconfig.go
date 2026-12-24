@@ -1,5 +1,5 @@
 // Package appconfig is the AWS AppConfig driver of the source port of atoom, atoom.source.v1alpha1.SourceService, in Go: the config source
-// contract over the configurations that AppConfig deploys. The Go module is github.com/truvity/atoom/source/appconfig. A Go program, a
+// contract over the configurations that AppConfig deploys. The Go module is atoom.id/source/appconfig. A Go program, a
 // Lambda function for one, links it and mounts its handler in its own process; the thin main (cmd/appconfig) serves it on a UNIX socket.
 //
 //   - A document is asked for by a kebab-case name (site, policy-bundle). The name is the identifier of a configuration profile (its name or
@@ -32,9 +32,9 @@ import (
 	"github.com/aws/smithy-go"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/truvity/atoom/common/refusal"
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	"atoom.id/common/refusal"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 const (

@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/key/pivattest
+module atoom.id/key/pivattest
 
 go 1.27.0
 

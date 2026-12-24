@@ -16,8 +16,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/socket"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/socket"
 )
 
 // mib is a mebibyte.

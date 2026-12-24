@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 func TestParseLayout(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 // Port is one handle of a simulated Device, and implements usbccid.Port with the behaviour that interface documents: the claim of the

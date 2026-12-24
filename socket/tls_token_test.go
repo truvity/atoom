@@ -14,10 +14,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/socket/satoken"
-	"github.com/truvity/atoom/socket/sockettest"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/socket"
+	"atoom.id/socket/satoken"
+	"atoom.id/socket/sockettest"
 )
 
 // The network listener with the verifier of projected ServiceAccount tokens (socket/satoken) against a fake issuer: every row of the

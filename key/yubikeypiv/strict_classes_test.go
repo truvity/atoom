@@ -11,8 +11,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // The refusal of an adoption whose attestation check failed is worded by where the error comes from: "clock" and "pins" for an error of building

@@ -19,11 +19,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signature"
 )
 
 // The reasons of SignWrapped that the other calls do not have (docs/seal-block.md, "Refusals").

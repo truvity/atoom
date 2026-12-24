@@ -17,11 +17,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/truvity/atoom/blocks/state"
-	statev1alpha1 "github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1"
-	"github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1/statev1alpha1connect"
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
+	"atoom.id/blocks/state"
+	statev1alpha1 "atoom.id/blocks/state/gen/atoom/state/v1alpha1"
+	"atoom.id/blocks/state/gen/atoom/state/v1alpha1/statev1alpha1connect"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
 )
 
 // The vectors of the address encoding, as the Rust block tests them.

@@ -6,8 +6,8 @@ package dynamodb_test
 import (
 	"testing"
 
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
-	"github.com/truvity/atoom/store/scoped/scopedtest"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/scoped/scopedtest"
 )
 
 func TestScopedKit(t *testing.T) {

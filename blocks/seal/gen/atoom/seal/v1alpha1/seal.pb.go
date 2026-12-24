@@ -1999,8 +1999,8 @@ const file_atoom_seal_v1alpha1_seal_proto_rawDesc = "" +
 	"\x06Rotate\x12\".atoom.seal.v1alpha1.RotateRequest\x1a#.atoom.seal.v1alpha1.RotateResponse\x12N\n" +
 	"\x05Erase\x12!.atoom.seal.v1alpha1.EraseRequest\x1a\".atoom.seal.v1alpha1.EraseResponse\x12Q\n" +
 	"\x06Rewrap\x12\".atoom.seal.v1alpha1.RewrapRequest\x1a#.atoom.seal.v1alpha1.RewrapResponse\x12l\n" +
-	"\x0fMarkCompromised\x12+.atoom.seal.v1alpha1.MarkCompromisedRequest\x1a,.atoom.seal.v1alpha1.MarkCompromisedResponseB\xdd\x01\n" +
-	"\x17com.atoom.seal.v1alpha1B\tSealProtoP\x01ZIgithub.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1;sealv1alpha1\xa2\x02\x03ASX\xaa\x02\x13Atoom.Seal.V1alpha1\xca\x02\x13Atoom\\Seal\\V1alpha1\xe2\x02\x1fAtoom\\Seal\\V1alpha1\\GPBMetadata\xea\x02\x15Atoom::Seal::V1alpha1b\x06proto3"
+	"\x0fMarkCompromised\x12+.atoom.seal.v1alpha1.MarkCompromisedRequest\x1a,.atoom.seal.v1alpha1.MarkCompromisedResponseB\xcd\x01\n" +
+	"\x17com.atoom.seal.v1alpha1B\tSealProtoP\x01Z9atoom.id/blocks/seal/gen/atoom/seal/v1alpha1;sealv1alpha1\xa2\x02\x03ASX\xaa\x02\x13Atoom.Seal.V1alpha1\xca\x02\x13Atoom\\Seal\\V1alpha1\xe2\x02\x1fAtoom\\Seal\\V1alpha1\\GPBMetadata\xea\x02\x15Atoom::Seal::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_seal_v1alpha1_seal_proto_rawDescOnce sync.Once

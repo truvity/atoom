@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/common
+module atoom.id/common
 
 go 1.27.0
 

@@ -4,7 +4,7 @@
 //! The contract is the proto package `atoom.index.v1alpha2` (`IndexService`: `GetCursor`, `Apply`; `IndexReadService`: `Search`); the
 //! generated messages, the clients (`IndexServiceClient`, `IndexReadServiceClient`) and the service traits are in
 //! [`atoom::index::v1alpha2`]. [`declaration`] checks what a host declares to a driver (the kinds and the columns). The Go twin is the
-//! module `github.com/truvity/atoom/index`.
+//! module `atoom.id/index`.
 
 pub mod declaration;
 

@@ -5,8 +5,8 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/common/call"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 )
 
 // Dial returns a client of the key-store service of the driver that listens on a UNIX socket. It speaks HTTP/2 without TLS (h2c), which

@@ -24,14 +24,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/awskms/internal/kmsfake"
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signature"
+	"atoom.id/common/refusal"
+	"atoom.id/key/awskms"
+	"atoom.id/key/awskms/internal/kmsfake"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signature"
 )
 
 // hostPurposes is the declaration of a host on AWS: the reference purposes of sluis, without the PIN release key, which a KMS key has no

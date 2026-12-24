@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 // Dir is the direction of a bulk call.

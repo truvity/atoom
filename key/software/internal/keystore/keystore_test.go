@@ -20,8 +20,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/software/internal/keystore"
+	"atoom.id/key/purpose"
+	"atoom.id/key/software/internal/keystore"
 )
 
 // refSet is the declaration of sluis, the purposes the tests of this package use.

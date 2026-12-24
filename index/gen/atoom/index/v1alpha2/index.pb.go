@@ -1079,9 +1079,9 @@ const file_atoom_index_v1alpha2_index_proto_rawDesc = "" +
 	"\tGetCursor\x12&.atoom.index.v1alpha2.GetCursorRequest\x1a'.atoom.index.v1alpha2.GetCursorResponse\x12P\n" +
 	"\x05Apply\x12\".atoom.index.v1alpha2.ApplyRequest\x1a#.atoom.index.v1alpha2.ApplyResponse2g\n" +
 	"\x10IndexReadService\x12S\n" +
-	"\x06Search\x12#.atoom.index.v1alpha2.SearchRequest\x1a$.atoom.index.v1alpha2.SearchResponseB\xdf\x01\n" +
+	"\x06Search\x12#.atoom.index.v1alpha2.SearchRequest\x1a$.atoom.index.v1alpha2.SearchResponseB\xcf\x01\n" +
 	"\x18com.atoom.index.v1alpha2B\n" +
-	"IndexProtoP\x01ZEgithub.com/truvity/atoom/index/gen/atoom/index/v1alpha2;indexv1alpha2\xa2\x02\x03AIX\xaa\x02\x14Atoom.Index.V1alpha2\xca\x02\x14Atoom\\Index\\V1alpha2\xe2\x02 Atoom\\Index\\V1alpha2\\GPBMetadata\xea\x02\x16Atoom::Index::V1alpha2b\x06proto3"
+	"IndexProtoP\x01Z5atoom.id/index/gen/atoom/index/v1alpha2;indexv1alpha2\xa2\x02\x03AIX\xaa\x02\x14Atoom.Index.V1alpha2\xca\x02\x14Atoom\\Index\\V1alpha2\xe2\x02 Atoom\\Index\\V1alpha2\\GPBMetadata\xea\x02\x16Atoom::Index::V1alpha2b\x06proto3"
 
 var (
 	file_atoom_index_v1alpha2_index_proto_rawDescOnce sync.Once

@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/source/appconfig/internal/appconfigfake"
+	"atoom.id/source/appconfig/internal/appconfigfake"
 )
 
 type deploys []string

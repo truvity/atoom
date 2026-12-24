@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/purpose"
 )
 
 func TestUsage(t *testing.T) {

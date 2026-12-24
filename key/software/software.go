@@ -1,6 +1,6 @@
 // Package software is the software key driver of atoom: the key port, atoom.key.v1alpha1, served over keys held in files (sluis
 // ADR 0011, "The local installation"). It holds a key for every purpose its host declares, ES256, ES384,
-// RS256 or ECDH-P384 as the declaration says (key/purpose), and for no other name. The Go module is github.com/truvity/atoom/key/software.
+// RS256 or ECDH-P384 as the declaration says (key/purpose), and for no other name. The Go module is atoom.id/key/software.
 //
 // It is a library and a thin main. The library is the Connect handler and the logic behind it: New opens a state directory and returns
 // a Service that a program mounts in-process, on an in-memory transport or on a server of its own (Handler), and Run does the
@@ -23,12 +23,12 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/software/internal/keystore"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/keyid"
+	"atoom.id/key/purpose"
+	"atoom.id/key/software/internal/keystore"
 )
 
 // Problems is a state directory or a key file that the driver refuses. Each problem names the state directory or the purpose of a key

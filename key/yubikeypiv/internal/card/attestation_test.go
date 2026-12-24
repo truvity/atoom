@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // These tests have no build tag and no cgo: the reading of an attestation is the library key/pivattest and the adapter of attestation.go, and

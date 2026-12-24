@@ -3,6 +3,6 @@
 //!
 //! The contract is the proto package `atoom.source.v1alpha1` (`SourceService`: `Capabilities`, `Read`, `Watch`); the generated
 //! messages, the client (`SourceServiceClient`) and the service trait (`SourceService`, `SourceServiceExt`) are in
-//! [`atoom::source::v1alpha1`]. The Go twin is the module `github.com/truvity/atoom/source`.
+//! [`atoom::source::v1alpha1`]. The Go twin is the module `atoom.id/source`.
 #![allow(clippy::all, missing_docs, unreachable_pub, unused_qualifications)]
 connectrpc::include_generated!();

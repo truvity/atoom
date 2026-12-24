@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Fixed times for the tests of the chain: a test never reads the clock of the machine to decide an outcome. The window of a test PKI is

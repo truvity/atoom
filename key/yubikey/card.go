@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/yubikey/internal/piv"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/yubikey/internal/piv"
 )
 
 // VendorYubico is the USB vendor id of the cards this driver looks for.

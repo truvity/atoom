@@ -1,5 +1,5 @@
 // Command dynamodb is the thin main of the DynamoDB item driver: it serves the item port over a DynamoDB table, on a UNIX socket, and
-// does nothing else. The library (github.com/truvity/atoom/store/dynamodb) is the driver; a program that needs the driver inside its own
+// does nothing else. The library (atoom.id/store/dynamodb) is the driver; a program that needs the driver inside its own
 // process (a Lambda function) links the library instead and needs no socket.
 //
 //	dynamodb serve --socket PATH [--table NAME] [--create-table]
@@ -10,7 +10,7 @@
 //
 // The region, the credentials and an endpoint of another place (AWS_ENDPOINT_URL_DYNAMODB, for DynamoDB Local) come from the AWS SDK's
 // own configuration chain: the environment, the shared files, the role of the host. The socket is guarded
-// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so that no other process may
+// (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default, so that no other process may
 // read or write an item; --allow-uid names the callers, and a caller outside the set is refused with the reason caller. The exit status
 // is 0 on success, 1 on a failure, 2 on a usage error.
 //
@@ -33,8 +33,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	awsdynamodb "github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/dynamodb"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/store/dynamodb"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // qaTranscript runs a seeded sequence of raw Port calls on a new device whose clock starts at start, and returns everything that came

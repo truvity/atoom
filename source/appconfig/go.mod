@@ -1,4 +1,4 @@
-module github.com/truvity/atoom/source/appconfig
+module atoom.id/source/appconfig
 
 go 1.27.0
 
@@ -10,9 +10,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/appconfigdata v1.32.11
 	github.com/aws/smithy-go v1.28.9
-	github.com/truvity/atoom/common v0.23.0
-	github.com/truvity/atoom/socket v0.23.0
-	github.com/truvity/atoom/source v0.23.0
+	atoom.id/common v0.23.0
+	atoom.id/socket v0.23.0
+	atoom.id/source v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 

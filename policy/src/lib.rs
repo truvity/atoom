@@ -14,7 +14,7 @@
 //!   valid one replaces the set.
 //!
 //! Cedar is used as a library (record 0011): the request, the context and the entities are `cedar-policy`'s own types. The Go twin is
-//! the module `github.com/truvity/atoom/policy`; both run the decision test set in `testdata/`.
+//! the module `atoom.id/policy`; both run the decision test set in `testdata/`.
 
 mod bundle;
 mod loader;

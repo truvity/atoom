@@ -11,7 +11,7 @@
 //	token check --purposes FILE
 //	token version  (also --version)
 //
-// --purposes names the JSON file in which the host declares the block's purposes (github.com/truvity/atoom/blocks/token,
+// --purposes names the JSON file in which the host declares the block's purposes (atoom.id/blocks/token,
 // ParseDeclaration): each a name, its algorithm, the typ values it signs and its kid rule.
 //
 // With --seal-socket the block calls a seal block that another process serves (sluis key@). With --key-socket and --store-socket it
@@ -32,14 +32,14 @@
 // the encryption context, and the seal block's own.
 //
 // A process that hosts its seal block here (--key-socket, any declaration: the block may open keys in this process) and a minter
-// (--role minter), which holds the only credential that can mint, each first harden the process (github.com/truvity/atoom/common/harden,
+// (--role minter), which holds the only credential that can mint, each first harden the process (atoom.id/common/harden,
 // records 0049 and 0056): non-dumpable, no core file, no heap profile or debug endpoint, and the memory out of swap (all locked, or a
 // host with no swap that a watcher keeps checking), and it exits with status 1 when a step fails (a host that has swap needs
 // RLIMIT_MEMLOCK unlimited or CAP_IPC_LOCK). When the watcher finds swap, the main stops serving, which closes a hosted seal block and
 // zeroes its opened keys, and exits with status 70. A process over --seal-socket that is no minter opens nothing in this process, and
 // the seal host hardens itself: it does not.
 //
-// The socket is guarded (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
+// The socket is guarded (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default;
 // --allow-uid names the callers. The guard is the access rule of this main: every caller it admits may sign by every purpose, so a host
 // checks its claims before it calls (record 0020). The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 package main
@@ -57,21 +57,21 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/harden"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/gen/atoom/seal/v1alpha1/sealv1alpha1connect"
+	"atoom.id/blocks/token"
+	"atoom.id/common/call"
+	"atoom.id/common/harden"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.
 var version = ""
 
-// hardenProcess is the process hardening of record 0049 (github.com/truvity/atoom/common/harden). The tests of this main run the
+// hardenProcess is the process hardening of record 0049 (atoom.id/common/harden). The tests of this main run the
 // command in their own process, which must not be closed to dumps or locked in memory, so they replace it; the binary never does.
 var hardenProcess = harden.Process
 

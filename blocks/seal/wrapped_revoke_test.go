@@ -12,11 +12,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/seal/conformance"
-	sealv1alpha1 "github.com/truvity/atoom/blocks/seal/gen/atoom/seal/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/seal/conformance"
+	sealv1alpha1 "atoom.id/blocks/seal/gen/atoom/seal/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/key/purpose"
 )
 
 func (p pair) revokeRequest() *sealv1alpha1.RevokeWrappedRequest {

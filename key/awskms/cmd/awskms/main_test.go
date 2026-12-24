@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/awskms/internal/kmsfake"
-	"github.com/truvity/atoom/key/conformance"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/awskms"
+	"atoom.id/key/awskms/internal/kmsfake"
+	"atoom.id/key/conformance"
+	"atoom.id/key/purpose"
 )
 
 // purposesFile writes the declaration of the kit as the JSON file that --purposes takes, and returns its path.

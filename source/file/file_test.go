@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/source/file"
+	"atoom.id/source/file"
 )
 
 // put writes a document below dir, making the directories on the way.

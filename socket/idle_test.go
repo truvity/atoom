@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket"
+	"atoom.id/socket"
 )
 
 // tlsTo opens a TLS 1.3 connection to the network listener that offers only the protocol alpn.

@@ -1,6 +1,6 @@
 // Command nats is the thin main of the NATS JetStream driver of the transport port: it serves the transport over one JetStream stream and
 // durable consumer, both sides (Emit, Receive and Ack) on one UNIX socket, and does nothing else. The library
-// (github.com/truvity/atoom/transport/nats) is the driver; a program that needs the driver inside its own process links the library instead
+// (atoom.id/transport/nats) is the driver; a program that needs the driver inside its own process links the library instead
 // and needs no socket.
 //
 //	nats serve --socket PATH --url URL --stream NAME --subject SUBJECT --consumer NAME [--create] [--ack-wait D]
@@ -15,7 +15,7 @@
 // made. Every message emitted through the socket carries the --emitter name (default local). --role receive serves Receive and Ack only,
 // for a host that only consumes: it takes no --emitter, needs --subject only for --create to make the stream, and refuses Emit with
 // unimplemented and the reason unsupported. The socket is guarded
-// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
+// (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default; --allow-uid names the callers,
 // and a caller outside the set is refused with the reason caller. The exit status is 0 on success, 1 on a failure, 2 on a usage error.
 //
 // Started by Lambda as the extension atoom-transport-nats (no argument, AWS_LAMBDA_RUNTIME_API set), it serves with the flags of
@@ -39,8 +39,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/transport/nats"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/transport/nats"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

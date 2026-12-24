@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/source/appconfig"
-	"github.com/truvity/atoom/source/appconfig/internal/appconfigfake"
+	"atoom.id/source/appconfig"
+	"atoom.id/source/appconfig/internal/appconfigfake"
 )
 
 const (

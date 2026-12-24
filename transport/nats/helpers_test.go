@@ -11,12 +11,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	atoomsocket "github.com/truvity/atoom/socket"
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
-	"github.com/truvity/atoom/transport/nats"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	atoomsocket "atoom.id/socket"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
+	"atoom.id/transport/nats"
 )
 
 // mount serves the driver in process and returns a client of it.

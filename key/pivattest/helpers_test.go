@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // classOf names the class of an error of the library in the words of the corpus.

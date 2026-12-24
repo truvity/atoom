@@ -1,6 +1,6 @@
 // Package yubikeypiv is the YubiKey PIV key driver of atoom: the key port, atoom.key.v1alpha1, served over the keys of a board's card
 // (sluis ADR 0006 "The slot plan", "Touch and PIN", "Exclusive card access"; ADR 0012, the R4 exception; ADR 0013, packaging). The Go
-// module is github.com/truvity/atoom/key/yubikeypiv.
+// module is atoom.id/key/yubikeypiv.
 //
 // It is a library and a thin main. The library is the Connect handler and the logic behind it; the main (cmd/yubikeypiv) serves it on
 // sockets and nothing more. What a larger system adds around it (the peer check of the key socket, the registry owner, the command line,
@@ -34,15 +34,15 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/pinrelease"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/slotplan"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/keyid"
+	"atoom.id/key/pinrelease"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/purpose"
+	"atoom.id/key/slotplan"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // StoreName is what Capabilities says the store is.
@@ -843,7 +843,7 @@ func (s *Service) Handler(opts ...connect.HandlerOption) (string, http.Handler) 
 // ends. The card is closed and the PIN wiped on the way out. A card or a key that is refused is a *Problems error.
 //
 // Run does not harden the process: that is a call the host makes, first thing in its main and before any key is opened
-// (github.com/truvity/atoom/common/harden, record 0049). The thin main of this driver does.
+// (atoom.id/common/harden, record 0049). The thin main of this driver does.
 func Run(ctx context.Context, opts Options, host Host, admin AdminConfig) error {
 	if host.Serve == nil {
 		return errors.New("yubikeypiv: the host has no Serve")

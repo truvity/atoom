@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 // A. The session-lost rule. One table of faults, run against every call of the reader that sends a message (SlotStatus, both messages

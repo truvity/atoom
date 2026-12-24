@@ -143,8 +143,8 @@ const file_atoom_common_v1alpha1_common_proto_rawDesc = "" +
 	"\aRefusal\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x1d\n" +
 	"\n" +
-	"field_path\x18\x02 \x01(\tR\tfieldPathB\xe8\x01\n" +
-	"\x19com.atoom.common.v1alpha1B\vCommonProtoP\x01ZHgithub.com/truvity/atoom/common/gen/atoom/common/v1alpha1;commonv1alpha1\xa2\x02\x03ACX\xaa\x02\x15Atoom.Common.V1alpha1\xca\x02\x15Atoom\\Common\\V1alpha1\xe2\x02!Atoom\\Common\\V1alpha1\\GPBMetadata\xea\x02\x17Atoom::Common::V1alpha1b\x06proto3"
+	"field_path\x18\x02 \x01(\tR\tfieldPathB\xd8\x01\n" +
+	"\x19com.atoom.common.v1alpha1B\vCommonProtoP\x01Z8atoom.id/common/gen/atoom/common/v1alpha1;commonv1alpha1\xa2\x02\x03ACX\xaa\x02\x15Atoom.Common.V1alpha1\xca\x02\x15Atoom\\Common\\V1alpha1\xe2\x02!Atoom\\Common\\V1alpha1\\GPBMetadata\xea\x02\x17Atoom::Common::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_common_v1alpha1_common_proto_rawDescOnce sync.Once

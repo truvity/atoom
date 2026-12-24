@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/socket"
+	"atoom.id/socket"
 )
 
 func TestLambdaArgsEnv(t *testing.T) {

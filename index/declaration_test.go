@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/truvity/atoom/index"
+	"atoom.id/index"
 )
 
 func vectors(t *testing.T, dir string) map[string][]byte {

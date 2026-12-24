@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
+	"atoom.id/common/call"
 )
 
 // shutdownGrace bounds the graceful shutdown of a server.

@@ -22,11 +22,11 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/truvity/atoom/common/refusal"
-	atoomsocket "github.com/truvity/atoom/socket"
-	storev1alpha1 "github.com/truvity/atoom/store/gen/atoom/store/v1alpha1"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
-	"github.com/truvity/atoom/store/postgres"
+	"atoom.id/common/refusal"
+	atoomsocket "atoom.id/socket"
+	storev1alpha1 "atoom.id/store/gen/atoom/store/v1alpha1"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/store/postgres"
 )
 
 // The type OIDs of the columns the fake answers.

@@ -17,9 +17,9 @@ import (
 	"github.com/cedar-policy/cedar-go/types"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/truvity/atoom/socket"
-	sourcev1alpha1 "github.com/truvity/atoom/source/gen/atoom/source/v1alpha1"
-	"github.com/truvity/atoom/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
+	"atoom.id/socket"
+	sourcev1alpha1 "atoom.id/source/gen/atoom/source/v1alpha1"
+	"atoom.id/source/gen/atoom/source/v1alpha1/sourcev1alpha1connect"
 )
 
 // fakeSource is a source with one name, served in-process: a document that the test replaces, a version label per document, and a

@@ -15,7 +15,7 @@ import (
 const root = "../.."
 
 // hardenImport is the import path of the hardening package: a Go main that imports it hardens its process.
-const hardenImport = `"github.com/truvity/atoom/common/harden"`
+const hardenImport = `"atoom.id/common/harden"`
 
 // unitPatterns find the example units, at the depths where a driver, a block or a port keeps its docs.
 var unitPatterns = []string{"*/docs/examples/*.service", "*/*/docs/examples/*.service", "*/*/*/docs/examples/*.service"}

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/pivattest"
+	"atoom.id/key/pivattest"
 )
 
 // Difference 7 of the package comment: Default needs all three PIV attestation intermediates of the pin table admitted at the clock of the

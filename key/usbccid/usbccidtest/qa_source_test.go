@@ -63,7 +63,7 @@ func TestQaSourceCheckRefusesTheseForms(t *testing.T) {
 	}
 	for _, std := range []string{"os", "os/exec", "os/signal", "os/user", "io/ioutil", "io/fs", "net", "net/http", "unsafe", "reflect", "runtime", "runtime/debug",
 		"testing", "context", "log", "crypto/rand", "math/rand", "math/rand/v2", "bufio", "bytes", "strings", "path/filepath", "internal/abi", "plugin",
-		"golang.org/x/sys/unix", "github.com/truvity/atoom/key/usbccid/ccid", "github.com/truvity/atoom/key/usbccid/usbccidtest", "embed", "go/build",
+		"golang.org/x/sys/unix", "atoom.id/key/usbccid/ccid", "atoom.id/key/usbccid/usbccidtest", "embed", "go/build",
 		"sync/atomic", "iter", "slices", "maps", "strconv", "unicode/utf8", "encoding/hex", "encoding/json", "time/tzdata"} {
 		tests = append(tests, struct{ name, file, src, want string }{"the import of " + std, "a.go", qaHead + fmt.Sprintf("import _ %q\n", std), ""})
 		tests = append(tests, struct{ name, file, src, want string }{"the import of " + std + " by name", "a.go", qaHead + fmt.Sprintf("import x %q\nvar _ = x.A\n", std), ""})
@@ -110,7 +110,7 @@ func TestQaAllowListIsMinimalAndEveryEntryIsHarmless(t *testing.T) {
 		"time.Time":                    "type",
 		"time.UTC":                     "var",
 	}
-	for _, n := range allowList.imports["github.com/truvity/atoom/key/usbccid"] {
+	for _, n := range allowList.imports["atoom.id/key/usbccid"] {
 		kinds["usbccid."+n] = map[bool]string{true: "type", false: "var"}[n == "Port"]
 	}
 	got := map[string]bool{}

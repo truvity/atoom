@@ -6,11 +6,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/driver"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	atoomsocket "github.com/truvity/atoom/socket"
+	"atoom.id/common/call"
+	"atoom.id/driver"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	atoomsocket "atoom.id/socket"
 )
 
 // EntryName is the name of the driver's entry in a registry: the driver's id (docs/packages.md).
@@ -33,7 +33,7 @@ type EntrySettings struct {
 // calls nothing, so the start does not know whether the keys are there: the first call that needs a key looks it up. A host that binds
 // it with a ROOT purpose that allows decrypt or encrypt, or a purpose that allows agree (the ECDH shared secret), sees key material in the
 // clear in its own process, and hardens its own main first
-// (github.com/truvity/atoom/common/harden, records 0049 and 0055); the entry does not.
+// (atoom.id/common/harden, records 0049 and 0055); the entry does not.
 func Entry() driver.Entry[keyv1alpha1connect.KeyStoreServiceClient] {
 	return driver.Entry[keyv1alpha1connect.KeyStoreServiceClient]{
 		Name: EntryName,

@@ -16,8 +16,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
 )
 
 // maxHeaderBytes bounds the header of a request on the network listener: a token of at most 16 KiB, with room.

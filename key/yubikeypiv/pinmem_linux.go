@@ -9,7 +9,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/truvity/atoom/common/harden"
+	"atoom.id/common/harden"
 )
 
 // pinMemory holds the PIN in one page of anonymous memory that is locked into RAM (mlock: it is never swapped) and

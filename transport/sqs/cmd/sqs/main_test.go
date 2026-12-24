@@ -13,13 +13,13 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	atoomsocket "github.com/truvity/atoom/socket"
-	transportv1alpha1 "github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1"
-	"github.com/truvity/atoom/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
-	"github.com/truvity/atoom/transport/sqs"
-	"github.com/truvity/atoom/transport/sqs/internal/sqsfake"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	atoomsocket "atoom.id/socket"
+	transportv1alpha1 "atoom.id/transport/gen/atoom/transport/v1alpha1"
+	"atoom.id/transport/gen/atoom/transport/v1alpha1/transportv1alpha1connect"
+	"atoom.id/transport/sqs"
+	"atoom.id/transport/sqs/internal/sqsfake"
 )
 
 // useFake points the main at an in-process fake queue for the duration of the test.

@@ -7,8 +7,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // The card driver makes no key for a root (REQ-PKI-027): a request for a root purpose, under any algorithm, is refused

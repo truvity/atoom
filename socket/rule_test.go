@@ -12,9 +12,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/socket"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/socket"
 )
 
 // The host's rule (AllowFunc), the observer of refusals (Config.OnRefused) and the default deadline (Config.DefaultDeadline).

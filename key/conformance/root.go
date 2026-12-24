@@ -10,7 +10,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // The refusals of the root layer (a closed list, with the reasons above).

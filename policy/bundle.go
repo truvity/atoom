@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/truvity/atoom/strictjson"
+	"atoom.id/strictjson"
 )
 
 // The classes of a Fault: what part of a bundle failed. The decision test set compares the class and the id, never the text of the

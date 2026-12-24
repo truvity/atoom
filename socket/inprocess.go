@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/truvity/atoom/common/call"
+	"atoom.id/common/call"
 )
 
 // InProcess serves h at path on an in-memory transport and returns the http.Client that reaches it, and the function that stops it: the

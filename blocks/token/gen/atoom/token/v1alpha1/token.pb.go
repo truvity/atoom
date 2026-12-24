@@ -2139,9 +2139,9 @@ const file_atoom_token_v1alpha1_token_proto_rawDesc = "" +
 	"\x04Ring\x12!.atoom.token.v1alpha1.RingRequest\x1a\".atoom.token.v1alpha1.RingResponse\x12\\\n" +
 	"\tReconcile\x12&.atoom.token.v1alpha1.ReconcileRequest\x1a'.atoom.token.v1alpha1.ReconcileResponse\x12S\n" +
 	"\x06Revoke\x12#.atoom.token.v1alpha1.RevokeRequest\x1a$.atoom.token.v1alpha1.RevokeResponse\x12q\n" +
-	"\x10ConfirmPublished\x12-.atoom.token.v1alpha1.ConfirmPublishedRequest\x1a..atoom.token.v1alpha1.ConfirmPublishedResponseB\xe6\x01\n" +
+	"\x10ConfirmPublished\x12-.atoom.token.v1alpha1.ConfirmPublishedRequest\x1a..atoom.token.v1alpha1.ConfirmPublishedResponseB\xd6\x01\n" +
 	"\x18com.atoom.token.v1alpha1B\n" +
-	"TokenProtoP\x01ZLgithub.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1;tokenv1alpha1\xa2\x02\x03ATX\xaa\x02\x14Atoom.Token.V1alpha1\xca\x02\x14Atoom\\Token\\V1alpha1\xe2\x02 Atoom\\Token\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Token::V1alpha1b\x06proto3"
+	"TokenProtoP\x01Z<atoom.id/blocks/token/gen/atoom/token/v1alpha1;tokenv1alpha1\xa2\x02\x03ATX\xaa\x02\x14Atoom.Token.V1alpha1\xca\x02\x14Atoom\\Token\\V1alpha1\xe2\x02 Atoom\\Token\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Token::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_token_v1alpha1_token_proto_rawDescOnce sync.Once

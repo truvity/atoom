@@ -9,8 +9,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // Hostile input: bytes that are not what the call asks for. Every call returns (no panic, no hang), an error comes with a zero evidence and

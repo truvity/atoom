@@ -11,8 +11,8 @@ import (
 	"math/big"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // otherKey makes another key of the same kind as pub (the RSA ones by moving the modulus by 2, which keeps the size and the exponent: a key is

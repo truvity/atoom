@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // K. Fuzzing. The raw target of fuzz_test.go (FuzzAnswers) feeds arbitrary bytes. These two add what it cannot say:

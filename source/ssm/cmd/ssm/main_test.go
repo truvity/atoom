@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/source/ssm"
-	"github.com/truvity/atoom/source/ssm/internal/ssmfake"
+	"atoom.id/source/ssm"
+	"atoom.id/source/ssm/internal/ssmfake"
 )
 
 const path = "/example/devel"

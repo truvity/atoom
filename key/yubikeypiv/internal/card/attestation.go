@@ -4,7 +4,7 @@ import (
 	"crypto/x509"
 	"errors"
 
-	"github.com/truvity/atoom/key/pivattest"
+	"atoom.id/key/pivattest"
 )
 
 // The reading of an attestation is the library key/pivattest: the vendor's certificates it pins (Yubico's attestation root and the PIV

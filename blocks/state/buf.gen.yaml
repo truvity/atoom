@@ -4,11 +4,11 @@ managed:
   enabled: true
   override:
     - file_option: go_package_prefix
-      value: github.com/truvity/atoom/blocks/state/gen
+      value: atoom.id/blocks/state/gen
     # The imported common types keep the Go package of the common library, not this block's.
     - file_option: go_package_prefix
       path: atoom/common
-      value: github.com/truvity/atoom/common/gen
+      value: atoom.id/common/gen
 plugins:
   # protoc-gen-go comes from devbox.
   - local: protoc-gen-go

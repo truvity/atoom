@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signer"
-	"github.com/truvity/atoom/key/software"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signer"
+	"atoom.id/key/software"
 )
 
 // A certificate signed through key/signer over the software driver verifies: the driver's own signature, DER for an EC key and plain

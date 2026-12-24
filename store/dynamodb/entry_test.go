@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/driver"
-	"github.com/truvity/atoom/store/dynamodb"
-	"github.com/truvity/atoom/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
+	"atoom.id/driver"
+	"atoom.id/store/dynamodb"
+	"atoom.id/store/gen/atoom/store/v1alpha1/storev1alpha1connect"
 )
 
 func TestTheEntryBindsTheDriverByNameAndHoldsItToItsCapabilities(t *testing.T) {

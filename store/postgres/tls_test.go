@@ -27,7 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/truvity/atoom/store/postgres"
+	"atoom.id/store/postgres"
 )
 
 // pki is a TEST ONLY certificate authority with a server certificate for 127.0.0.1, written to files.

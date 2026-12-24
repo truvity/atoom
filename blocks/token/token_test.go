@@ -10,18 +10,18 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/blocks/seal"
-	"github.com/truvity/atoom/blocks/token"
-	"github.com/truvity/atoom/blocks/token/conformance"
-	tokenv1alpha1 "github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1"
-	"github.com/truvity/atoom/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
-	"github.com/truvity/atoom/blocks/token/internal/tokentest"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/route"
-	"github.com/truvity/atoom/socket"
+	"atoom.id/blocks/seal"
+	"atoom.id/blocks/token"
+	"atoom.id/blocks/token/conformance"
+	tokenv1alpha1 "atoom.id/blocks/token/gen/atoom/token/v1alpha1"
+	"atoom.id/blocks/token/gen/atoom/token/v1alpha1/tokenv1alpha1connect"
+	"atoom.id/blocks/token/internal/tokentest"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
+	"atoom.id/key/route"
+	"atoom.id/socket"
 )
 
 func kitStack(t *testing.T) *stack {

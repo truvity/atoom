@@ -18,7 +18,7 @@ import (
 	awssqs "github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 
-	"github.com/truvity/atoom/transport/sqs"
+	"atoom.id/transport/sqs"
 )
 
 var queueSeq atomic.Int64

@@ -1,5 +1,5 @@
 // Package s3 is the Amazon S3 driver of the blob port of atoom, atoom.blob.v1alpha1.BlobService, in Go: the blob contract over one S3
-// bucket, under a key prefix the host names. The Go module is github.com/truvity/atoom/blob/s3. A Go program links it and mounts its handler
+// bucket, under a key prefix the host names. The Go module is atoom.id/blob/s3. A Go program links it and mounts its handler
 // in its own process, so that a function or a service keeps its objects in S3 with no sidecar; the thin main (cmd/s3) serves it on a UNIX
 // socket.
 //
@@ -43,9 +43,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 
-	blobv1alpha1 "github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1"
-	"github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
-	"github.com/truvity/atoom/common/refusal"
+	blobv1alpha1 "atoom.id/blob/gen/atoom/blob/v1alpha1"
+	"atoom.id/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
+	"atoom.id/common/refusal"
 )
 
 const (

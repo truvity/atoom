@@ -10,7 +10,7 @@
 package storev1alpha1
 
 import (
-	v1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	v1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -1245,8 +1245,8 @@ const file_atoom_store_v1alpha1_item_proto_rawDesc = "" +
 	"\x05Query\x12\".atoom.store.v1alpha1.QueryRequest\x1a#.atoom.store.v1alpha1.QueryResponse\x12Y\n" +
 	"\bTransact\x12%.atoom.store.v1alpha1.TransactRequest\x1a&.atoom.store.v1alpha1.TransactResponse\x12X\n" +
 	"\aTailLog\x12$.atoom.store.v1alpha1.TailLogRequest\x1a%.atoom.store.v1alpha1.TailLogResponse0\x01\x12J\n" +
-	"\x03Add\x12 .atoom.store.v1alpha1.AddRequest\x1a!.atoom.store.v1alpha1.AddResponseB\xde\x01\n" +
-	"\x18com.atoom.store.v1alpha1B\tItemProtoP\x01ZEgithub.com/truvity/atoom/store/gen/atoom/store/v1alpha1;storev1alpha1\xa2\x02\x03ASX\xaa\x02\x14Atoom.Store.V1alpha1\xca\x02\x14Atoom\\Store\\V1alpha1\xe2\x02 Atoom\\Store\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Store::V1alpha1b\x06proto3"
+	"\x03Add\x12 .atoom.store.v1alpha1.AddRequest\x1a!.atoom.store.v1alpha1.AddResponseB\xce\x01\n" +
+	"\x18com.atoom.store.v1alpha1B\tItemProtoP\x01Z5atoom.id/store/gen/atoom/store/v1alpha1;storev1alpha1\xa2\x02\x03ASX\xaa\x02\x14Atoom.Store.V1alpha1\xca\x02\x14Atoom\\Store\\V1alpha1\xe2\x02 Atoom\\Store\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::Store::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_store_v1alpha1_item_proto_rawDescOnce sync.Once

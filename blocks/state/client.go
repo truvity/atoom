@@ -10,10 +10,10 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	statev1alpha1 "github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1"
-	"github.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1/statev1alpha1connect"
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
+	statev1alpha1 "atoom.id/blocks/state/gen/atoom/state/v1alpha1"
+	"atoom.id/blocks/state/gen/atoom/state/v1alpha1/statev1alpha1connect"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
 )
 
 // The errors of a call, set by the Connect code of the block's refusal. The error a call returns also wraps the Connect error, so

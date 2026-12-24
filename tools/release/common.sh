@@ -20,7 +20,7 @@ previous_tag() {
 
 # The module path of a Go library directory.
 module_path() {
-    echo "github.com/truvity/atoom/$1"
+    echo "atoom.id/$1"
 }
 
 die() {
@@ -48,9 +48,9 @@ tree_problems() {
     [ "$got" = "$version" ] || echo "Cargo.toml workspace.package.version is '$got', not $version (run release-prepare)"
     for dir in $(go_libraries); do
         json=$(go mod edit -json "$dir/go.mod")
-        bad=$(jq -r --arg v "v$version" '.Require[]? | select(.Path | startswith("github.com/truvity/atoom/")) | select(.Version != $v) | .Path + " " + .Version' <<<"$json")
+        bad=$(jq -r --arg v "v$version" '.Require[]? | select(.Path | startswith("atoom.id/")) | select(.Version != $v) | .Path + " " + .Version' <<<"$json")
         [ -z "$bad" ] || echo "$dir/go.mod requires a sibling at another version than v$version: $(tr '\n' ';' <<<"$bad")"
-        rep=$(jq -r '.Replace[]? | select(.Old.Path | startswith("github.com/truvity/atoom/")) | .Old.Path' <<<"$json")
+        rep=$(jq -r '.Replace[]? | select(.Old.Path | startswith("atoom.id/")) | .Old.Path' <<<"$json")
         [ -z "$rep" ] || echo "$dir/go.mod replaces an atoom module: $(tr '\n' ' ' <<<"$rep")"
     done
     changelog_has_section "$version" || echo "CHANGELOG.md has no section for $version"

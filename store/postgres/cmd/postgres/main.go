@@ -1,5 +1,5 @@
 // Command postgres is the thin main of the PostgreSQL item driver: it serves the item port over the tables of one PostgreSQL schema, on a
-// UNIX socket, and does nothing else. The library (github.com/truvity/atoom/store/postgres) is the driver; a Go program that needs the
+// UNIX socket, and does nothing else. The library (atoom.id/store/postgres) is the driver; a Go program that needs the
 // driver inside its own process links the library instead and needs no socket.
 //
 //	postgres serve --socket PATH [connection] [--schema NAME] [--sweep-interval 30s] [--changelog-retention 1h]
@@ -15,7 +15,7 @@
 // up to a minute for the server, makes the tables if they are absent, serves the contract on the socket and sweeps until SIGINT or
 // SIGTERM. create-schema makes the tables and checks them; check checks them (exit 3 when the server or the tables are not right); schema
 // prints the SQL that makes them, for a host whose driver role may not create tables. The socket is guarded
-// (github.com/truvity/atoom/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default. The exit status is 0 on
+// (atoom.id/socket, docs/socket-guard.md): mode 0600 and the uid of the process by default. The exit status is 0 on
 // success, 1 on a failure, 2 on a usage error, 3 when check finds the store not right.
 package main
 
@@ -34,8 +34,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	atoomsocket "github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/store/postgres"
+	atoomsocket "atoom.id/socket"
+	"atoom.id/store/postgres"
 )
 
 // version is stamped at build time (-ldflags "-X main.version=..."); a build without it reports the module version.

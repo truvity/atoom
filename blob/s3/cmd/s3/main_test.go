@@ -14,13 +14,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	blobv1alpha1 "github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1"
-	"github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
-	"github.com/truvity/atoom/blob/s3"
-	"github.com/truvity/atoom/blob/s3/internal/s3fake"
-	"github.com/truvity/atoom/common/call"
-	"github.com/truvity/atoom/common/refusal"
-	atoomsocket "github.com/truvity/atoom/socket"
+	blobv1alpha1 "atoom.id/blob/gen/atoom/blob/v1alpha1"
+	"atoom.id/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
+	"atoom.id/blob/s3"
+	"atoom.id/blob/s3/internal/s3fake"
+	"atoom.id/common/call"
+	"atoom.id/common/refusal"
+	atoomsocket "atoom.id/socket"
 )
 
 // useFake points the main at an in-process fake S3 for the duration of the test.

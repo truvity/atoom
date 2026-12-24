@@ -18,11 +18,11 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/call"
-	commonv1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/socket"
-	"github.com/truvity/atoom/socket/sockettest"
+	"atoom.id/common/call"
+	commonv1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
+	"atoom.id/common/refusal"
+	"atoom.id/socket"
+	"atoom.id/socket/sockettest"
 )
 
 // The network listener (record 0027) with a fake authenticator: the token is "<namespace>/<name>", "keys" is an authenticator with no

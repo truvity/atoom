@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // What the review round decided, held from the reader's side and at the edges of each decision. The tests of fixes_test.go hold the
@@ -263,11 +263,11 @@ func TestQaFileNamesAreLowerCaseLettersOnly(t *testing.T) {
 // F2 and F3: the write rule and the selector rule, on the forms of the qa pass, and what they must leave alone.
 func TestQaScannerRefusesWritesAndTheZoneSelectors(t *testing.T) {
 	refused := map[string]string{
-		"a sentinel of the module":   qaHead + "import \"github.com/truvity/atoom/key/usbccid\"\nfunc f() { usbccid.ErrBusy = nil }\n",
+		"a sentinel of the module":   qaHead + "import \"atoom.id/key/usbccid\"\nfunc f() { usbccid.ErrBusy = nil }\n",
 		"the location UTC":           qaHead + "import \"time\"\nfunc f() { time.UTC = nil }\n",
 		"what the location holds":    qaHead + "import \"time\"\nfunc f() { *time.UTC = *time.UTC }\n",
-		"the address of a sentinel":  qaHead + "import \"github.com/truvity/atoom/key/usbccid\"\nvar p = &usbccid.ErrTimeout\n",
-		"a swap":                     qaHead + "import \"github.com/truvity/atoom/key/usbccid\"\nfunc f() { usbccid.ErrBusy, usbccid.ErrGone = usbccid.ErrGone, usbccid.ErrBusy }\n",
+		"the address of a sentinel":  qaHead + "import \"atoom.id/key/usbccid\"\nvar p = &usbccid.ErrTimeout\n",
+		"a swap":                     qaHead + "import \"atoom.id/key/usbccid\"\nfunc f() { usbccid.ErrBusy, usbccid.ErrGone = usbccid.ErrGone, usbccid.ErrBusy }\n",
 		"a declaration with a write": qaHead + "import \"time\"\nfunc f() { var x int; x, time.UTC = 1, nil; _ = x }\n",
 		"Local, a call":              qaHead + "import \"time\"\nfunc f() int { return time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).Local().Hour() }\n",
 		"Local, a method value":      qaHead + "import \"time\"\nvar t time.Time\nvar _ = t.Local\n",
@@ -285,8 +285,8 @@ func TestQaScannerRefusesWritesAndTheZoneSelectors(t *testing.T) {
 	}
 	// A read, a comparison, a map key and a local of the type are not refused.
 	for name, src := range map[string]string{
-		"a read":              qaHead + "import \"github.com/truvity/atoom/key/usbccid\"\nvar e = usbccid.ErrBusy\n",
-		"a comparison":        qaHead + "import \"github.com/truvity/atoom/key/usbccid\"\nfunc f(err error) bool { return err == usbccid.ErrBusy }\n",
+		"a read":              qaHead + "import \"atoom.id/key/usbccid\"\nvar e = usbccid.ErrBusy\n",
+		"a comparison":        qaHead + "import \"atoom.id/key/usbccid\"\nfunc f(err error) bool { return err == usbccid.ErrBusy }\n",
 		"a map key":           qaHead + "import \"time\"\nvar m = map[time.Duration]int{time.Millisecond: 1}\nfunc f() { m[time.Millisecond]++ }\n",
 		"a local of the type": qaHead + "import \"time\"\nfunc f() time.Time { var t time.Time; t = t.Add(time.Millisecond); return t }\n",
 	} {

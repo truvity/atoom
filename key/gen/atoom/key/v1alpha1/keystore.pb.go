@@ -1887,8 +1887,8 @@ const file_atoom_key_v1alpha1_keystore_proto_rawDesc = "" +
 	"\x11VerifyAttestation\x12,.atoom.key.v1alpha1.VerifyAttestationRequest\x1a-.atoom.key.v1alpha1.VerifyAttestationResponse\x12j\n" +
 	"\x0fBeginPinRelease\x12*.atoom.key.v1alpha1.BeginPinReleaseRequest\x1a+.atoom.key.v1alpha1.BeginPinReleaseResponse\x12R\n" +
 	"\aSealPin\x12\".atoom.key.v1alpha1.SealPinRequest\x1a#.atoom.key.v1alpha1.SealPinResponse\x12m\n" +
-	"\x10FinishPinRelease\x12+.atoom.key.v1alpha1.FinishPinReleaseRequest\x1a,.atoom.key.v1alpha1.FinishPinReleaseResponseB\xd2\x01\n" +
-	"\x16com.atoom.key.v1alpha1B\rKeystoreProtoP\x01Z?github.com/truvity/atoom/key/gen/atoom/key/v1alpha1;keyv1alpha1\xa2\x02\x03AKX\xaa\x02\x12Atoom.Key.V1alpha1\xca\x02\x12Atoom\\Key\\V1alpha1\xe2\x02\x1eAtoom\\Key\\V1alpha1\\GPBMetadata\xea\x02\x14Atoom::Key::V1alpha1b\x06proto3"
+	"\x10FinishPinRelease\x12+.atoom.key.v1alpha1.FinishPinReleaseRequest\x1a,.atoom.key.v1alpha1.FinishPinReleaseResponseB\xc2\x01\n" +
+	"\x16com.atoom.key.v1alpha1B\rKeystoreProtoP\x01Z/atoom.id/key/gen/atoom/key/v1alpha1;keyv1alpha1\xa2\x02\x03AKX\xaa\x02\x12Atoom.Key.V1alpha1\xca\x02\x12Atoom\\Key\\V1alpha1\xe2\x02\x1eAtoom\\Key\\V1alpha1\\GPBMetadata\xea\x02\x14Atoom::Key::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_key_v1alpha1_keystore_proto_rawDescOnce sync.Once

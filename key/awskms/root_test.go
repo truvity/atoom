@@ -16,13 +16,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 
-	"github.com/truvity/atoom/common/refusal"
-	"github.com/truvity/atoom/key/awskms"
-	"github.com/truvity/atoom/key/awskms/internal/kmsfake"
-	"github.com/truvity/atoom/key/conformance"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/common/refusal"
+	"atoom.id/key/awskms"
+	"atoom.id/key/awskms/internal/kmsfake"
+	"atoom.id/key/conformance"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/purpose"
 )
 
 // rootPurposes is a host's declaration with a root, a minter that may only encrypt and a server that may only decrypt (one purpose of a

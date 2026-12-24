@@ -19,11 +19,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	blobv1alpha1 "github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1"
-	"github.com/truvity/atoom/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
-	"github.com/truvity/atoom/blob/s3"
-	"github.com/truvity/atoom/blob/s3/internal/s3fake"
-	"github.com/truvity/atoom/common/refusal"
+	blobv1alpha1 "atoom.id/blob/gen/atoom/blob/v1alpha1"
+	"atoom.id/blob/gen/atoom/blob/v1alpha1/blobv1alpha1connect"
+	"atoom.id/blob/s3"
+	"atoom.id/blob/s3/internal/s3fake"
+	"atoom.id/common/refusal"
 )
 
 const bucket = "test-bucket"

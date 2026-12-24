@@ -6,7 +6,7 @@
 // The package knows no token kind. A caller passes a [Profile] and the [Issuer]s it trusts, and the package enforces them; it says that a
 // token is genuine and acceptable under the profile, and not what the caller is. Reading the claims that name a workload (the
 // kubernetes.io claims of a ServiceAccount token, the claims of a cloud's workload token) stays in the caller's own code: see
-// [github.com/truvity/atoom/socket/satoken], the profile of Kubernetes ServiceAccount tokens, which is built on this package.
+// [atoom.id/socket/satoken], the profile of Kubernetes ServiceAccount tokens, which is built on this package.
 //
 // # Picking the profile
 //

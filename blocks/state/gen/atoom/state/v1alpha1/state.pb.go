@@ -13,7 +13,7 @@
 package statev1alpha1
 
 import (
-	v1alpha1 "github.com/truvity/atoom/common/gen/atoom/common/v1alpha1"
+	v1alpha1 "atoom.id/common/gen/atoom/common/v1alpha1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -1989,9 +1989,9 @@ const file_atoom_state_v1alpha1_state_proto_rawDesc = "" +
 	"\x05Write\x12\".atoom.state.v1alpha1.WriteRequest\x1a#.atoom.state.v1alpha1.WriteResponse\x12R\n" +
 	"\x05Watch\x12\".atoom.state.v1alpha1.WatchRequest\x1a#.atoom.state.v1alpha1.WatchResponse0\x01\x12Y\n" +
 	"\bDescribe\x12%.atoom.state.v1alpha1.DescribeRequest\x1a&.atoom.state.v1alpha1.DescribeResponse\x12P\n" +
-	"\x05Count\x12\".atoom.state.v1alpha1.CountRequest\x1a#.atoom.state.v1alpha1.CountResponseB\xe6\x01\n" +
+	"\x05Count\x12\".atoom.state.v1alpha1.CountRequest\x1a#.atoom.state.v1alpha1.CountResponseB\xd6\x01\n" +
 	"\x18com.atoom.state.v1alpha1B\n" +
-	"StateProtoP\x01ZLgithub.com/truvity/atoom/blocks/state/gen/atoom/state/v1alpha1;statev1alpha1\xa2\x02\x03ASX\xaa\x02\x14Atoom.State.V1alpha1\xca\x02\x14Atoom\\State\\V1alpha1\xe2\x02 Atoom\\State\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::State::V1alpha1b\x06proto3"
+	"StateProtoP\x01Z<atoom.id/blocks/state/gen/atoom/state/v1alpha1;statev1alpha1\xa2\x02\x03ASX\xaa\x02\x14Atoom.State.V1alpha1\xca\x02\x14Atoom\\State\\V1alpha1\xe2\x02 Atoom\\State\\V1alpha1\\GPBMetadata\xea\x02\x16Atoom::State::V1alpha1b\x06proto3"
 
 var (
 	file_atoom_state_v1alpha1_state_proto_rawDescOnce sync.Once

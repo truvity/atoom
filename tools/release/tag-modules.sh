@@ -4,7 +4,7 @@
 #   tools/release/tag-modules.sh [--dry-run] vX.Y.Z
 #
 # The release bot cuts the root tag vX.Y.Z and nothing else (the shared auto-release workflow knows no modules). A Go library in a
-# subdirectory is released by a tag that carries its directory (`store/dynamodb/vX.Y.Z` is how `go get github.com/truvity/atoom/store/dynamodb@vX.Y.Z`
+# subdirectory is released by a tag that carries its directory (`store/dynamodb/vX.Y.Z` is how `go get atoom.id/store/dynamodb@vX.Y.Z`
 # finds it), so the release workflow makes them: one annotated, unsigned tag for every Go library, on the commit that the root tag names, and
 # pushes them together (`git push --atomic`: all or none). The libraries are the ones of tools/release/common.sh `go_libraries`, the list that
 # `just release-tag` and verify-tags.sh use, so there is one list.

@@ -1,6 +1,6 @@
 // Package yubikey is the YubiKey driver of the key port of atoom (records 0026 and 0033): the keys of the PIV application of one
 // YubiKey, reached over direct USB (the CCID interface, key/usbccid) with no smart-card service, no PC/SC library and no cgo. The Go
-// module is github.com/truvity/atoom/key/yubikey.
+// module is atoom.id/key/yubikey.
 //
 // It serves the key port unchanged, KeyStoreService and UnlockService of atoom.key.v1alpha1, for the purposes its host declares, each in
 // the slot and with the PIN policy and the touch policy the host declares (key/purpose). It makes a key with exactly those policies and
@@ -31,15 +31,15 @@ import (
 
 	"connectrpc.com/connect"
 
-	"github.com/truvity/atoom/common/refusal"
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/slotplan"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/yubikey/internal/piv"
+	"atoom.id/common/refusal"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/keyid"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/purpose"
+	"atoom.id/key/slotplan"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/yubikey/internal/piv"
 )
 
 // StoreName is what Capabilities says the store is: the same store as key/yubikeypiv, the PIV application of a YubiKey.

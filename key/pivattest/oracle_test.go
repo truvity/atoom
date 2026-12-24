@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/pivattest"
-	"github.com/truvity/atoom/key/pivattest/attesttest"
+	"atoom.id/key/pivattest"
+	"atoom.id/key/pivattest/attesttest"
 )
 
 // The oracle of this file is the test itself: it builds a chain with the test-support builder from values it chooses, and holds the

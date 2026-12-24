@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/yubikeypiv/internal/card"
+	"atoom.id/key/yubikeypiv/internal/card"
 )
 
 // A. The new refusals, each on both paths and each with a passing neighbour. A certificate that is not an attestation of a key a card made is

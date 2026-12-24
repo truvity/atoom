@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/truvity/atoom/key/usbccid"
+	"atoom.id/key/usbccid"
 )
 
 // F. The class descriptor and Open: a table of descriptor sets, each valid with exactly one thing wrong and refused by name; the shapes

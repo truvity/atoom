@@ -20,11 +20,11 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/proto"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
-	"github.com/truvity/atoom/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
-	"github.com/truvity/atoom/key/keyid"
-	"github.com/truvity/atoom/key/purpose"
-	"github.com/truvity/atoom/key/signer"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
+	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
+	"atoom.id/key/keyid"
+	"atoom.id/key/purpose"
+	"atoom.id/key/signer"
 )
 
 // purposeName is the purpose that the fake store serves for the key under test.

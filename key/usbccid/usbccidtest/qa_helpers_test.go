@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/truvity/atoom/key/usbccid"
-	"github.com/truvity/atoom/key/usbccid/ccid"
-	"github.com/truvity/atoom/key/usbccid/usbccidtest"
+	"atoom.id/key/usbccid"
+	"atoom.id/key/usbccid/ccid"
+	"atoom.id/key/usbccid/usbccidtest"
 )
 
 // This file holds what the qa_*_test.go files of the package share. Nothing here reads the machine's clock (the virtual Clock is the

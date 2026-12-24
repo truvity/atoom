@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/truvity/atoom/key/conformance"
-	"github.com/truvity/atoom/key/purpose"
+	"atoom.id/key/conformance"
+	"atoom.id/key/purpose"
 )
 
 // purposesFile writes the declaration of the kit as the JSON file that --purposes takes, and returns its path.

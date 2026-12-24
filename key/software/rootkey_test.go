@@ -8,7 +8,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	keyv1alpha1 "github.com/truvity/atoom/key/gen/atoom/key/v1alpha1"
+	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 )
 
 // sluis holds intermediates and never a root (REQ-PKI-027): the software key driver makes no key for a root purpose, whatever
