@@ -5,6 +5,11 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+- `source/file` (Rust and Go): `Watch` no longer reads and hashes each watched document every 200 ms. It reads one only when its identity,
+  size or times changed, or were too fresh to tell (issue #157). Nothing to change in a host's code.
+
 ## v0.22.2 - 2026-12-23
 
 One version for the whole repository: every library is tagged 0.22.2, changed or not.
