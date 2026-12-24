@@ -35,6 +35,9 @@ type restartable struct {
 	// hang makes Capabilities answer only when the caller gives up.
 	hang  bool
 	asked int // the Capabilities calls
+	// hangRevoke makes RevokeWrapped answer only when the caller gives up.
+	hangRevoke bool
+	sent       int // the RevokeWrapped calls
 }
 
 var errLost = connect.NewError(connect.CodeUnavailable, errors.New("lost"))
@@ -76,6 +79,17 @@ func (r *restartable) SignWrapped(ctx context.Context, req *connect.Request[seal
 }
 
 func (r *restartable) RevokeWrapped(ctx context.Context, req *connect.Request[sealv1alpha1.RevokeWrappedRequest]) (*connect.Response[sealv1alpha1.RevokeWrappedResponse], error) {
+	r.mu.Lock()
+	r.sent++
+	r.mu.Unlock()
+	if r.hangRevoke {
+		select {
+		case <-ctx.Done():
+			return nil, errLost
+		case <-time.After(30 * time.Second):
+			return nil, errors.New("the caller never gave up")
+		}
+	}
 	if r.lose == "request" {
 		return nil, errLost
 	}
@@ -303,6 +317,46 @@ func TestAHungQuestionForTheStartDoesNotHoldTheRead(t *testing.T) {
 	e.restart()
 	e.later()
 	e.refused()
+}
+
+// A seal block that answers Capabilities and hangs on RevokeWrapped holds one read for the call's own bound, and the reads after it not at
+// all until the wait of the failed call has passed.
+func TestAHungRevokeWrappedDoesNotHoldEveryRead(t *testing.T) {
+	e := newRestartEnv(t, nil)
+	e.restart()
+	e.seal.hangRevoke = true
+	before := e.seal.sent
+	began := time.Now()
+	e.later() // the context of the read has no deadline
+	if took := time.Since(began); took > 10*time.Second {
+		t.Fatalf("the read took %s", took)
+	}
+	e.reconcile(e.srv) // no time has passed: the wait holds the call back
+	e.reconcile(e.srv)
+	if n := e.seal.sent - before; n != 1 {
+		t.Fatalf("%d RevokeWrapped calls, want 1", n)
+	}
+	e.seal.hangRevoke = false
+	e.clock.add(time.Minute) // past the longest wait
+	e.reconcile(e.srv)
+	e.refused()
+}
+
+// A caller that gives up before the call's own bound does not spare a hung seal block the wait: the next read is not held again.
+func TestACallerThatGivesUpStillLeavesAWaitForAHungRevokeWrapped(t *testing.T) {
+	e := newRestartEnv(t, nil)
+	e.restart()
+	e.seal.hangRevoke = true
+	before := e.seal.sent
+	e.clock.add(token.SealStartEvery)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _ = e.srv.Reconcile(ctx, connect.NewRequest(&tokenv1alpha1.ReconcileRequest{}))
+	time.Sleep(2 * time.Second) // the server's call ends at its own bound
+	e.reconcile(e.srv)
+	if n := e.seal.sent - before; n != 1 {
+		t.Fatalf("%d RevokeWrapped calls, want 1", n)
+	}
 }
 
 // The seal block is started again while many signatures and reads are under way: no revoked pair is ever named, and every start ends up

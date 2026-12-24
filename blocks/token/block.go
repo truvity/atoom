@@ -97,7 +97,8 @@ const (
 // inside its window that the seal block was told to refuse. A signature says so too, at once (SignWrappedResponse.start_id).
 const SealStartEvery = time.Second
 
-// sealAskTimeout is the longest that one question for the start_id takes, by the wall clock.
+// sealAskTimeout is the longest that one question for the start_id, or one RevokeWrapped made by a read of the ring, takes, by the wall
+// clock.
 const sealAskTimeout = time.Second
 
 // currentKey is the current key of a purpose as the block last read it.

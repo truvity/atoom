@@ -9,7 +9,8 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 - `blocks/seal`, `blocks/token`: a seal block that runs as its own process and restarts is told its revoked and retired pairs again
   (issue #208). `CapabilitiesResponse`, `SignWrappedResponse` and `RevokeWrappedResponse` carry a new field, `start_id`; the token block
-  tells each new start once, and asks `Capabilities` at most once a second, for at most a second, while it holds such a pair. Nothing to
+  tells each new start once, and asks `Capabilities` at most once a second, for at most a second, while it holds such a pair. A
+  `RevokeWrapped` made by a read of the ring now takes at most a second, and a failed one waits before the next. Nothing to
   change in a host's code; the seal block and the token server should both run this release.
 
 ## v0.22.2 - 2026-12-23

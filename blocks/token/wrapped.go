@@ -649,10 +649,11 @@ func (b *Block) tellSeal(ctx context.Context, p Purpose, due []*tokenv1alpha1.Ri
 		if done || waiting {
 			continue
 		}
-		start, err := b.callRevoke(ctx, p, k.GetGeneration(), k.GetKid())
-		if err != nil && ctx.Err() != nil {
-			return restarted // the caller gave up: the pair has not failed, and no wait is set for it
-		}
+		// The call has a bound of its own, so that a seal block that hangs does not hold the read that made it, and it is not cut short
+		// by the caller's cancellation or deadline: a failure is then the seal block's, and sets a wait also for a caller that gave up.
+		callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sealAskTimeout)
+		start, err := b.callRevoke(callCtx, p, k.GetGeneration(), k.GetKid())
+		cancel()
 		if err == nil {
 			restarted = b.noteSealStart(start) || restarted
 			b.refusedMu.Lock()
