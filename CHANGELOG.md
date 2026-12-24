@@ -5,7 +5,21 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.25.0 - 2026-12-24
+
+One version for the whole repository: every library is tagged 0.25.0, changed or not.
+
+Libraries that changed since v0.24.0:
+- `blocks/seal`
+- `blocks/token`
+- `key`
+- `key/awskms`
+- `key/conformance`
+- `key/software`
+- `source/appconfig`
+- `source/file`
+- `source/ssm`
+- `store/dynamodb`
 
 Additive on the wire and in Go: new fields, a new message and a new package, an option that is off by default. One change of behaviour
 in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no longer `internal`/`store` (see Changed).
@@ -30,6 +44,15 @@ in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no 
 - `source/file` (Rust and Go): `Watch` no longer reads and hashes each watched document every 200 ms. It reads one only when its identity,
   size or times changed, or were too fresh to tell, and every 30 seconds whatever they say (issue #157). Nothing to change in a host's
   code.
+
+- The release workflow: the job that reads the new modules through the public Go proxy waits three minutes before the first question
+  and keeps asking for up to 40 minutes, so that the proxy does not remember a new version as missing.
+
+### Tests and documentation
+
+- `store/dynamodb`: a load test against DynamoDB Local that measures the capacity units of each operation
+  ([the measurements](store/dynamodb/docs/research/dynamodb-load-2026-12-22.md)). No change to the driver's code.
+- The pages a consumer reads are brought up to date with the releases (the documentation of `blocks`, `key` and `source`, and the plan).
 
 ## v0.24.0 - 2026-12-24
 
