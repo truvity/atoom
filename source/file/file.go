@@ -10,7 +10,8 @@
 //     of them and its update is the swap of one of them; one that leaves it, an absolute one included, is refused.
 //   - A file is opened without blocking, so that a FIFO in the directory cannot hang the open, and anything that is not a regular file is
 //     refused.
-//   - Watch looks at the file again every [WatchEvery] and says when the label changes.
+//   - Watch looks at the file again every [WatchEvery] and says when the label changes. A look reads the file only when its identity, size
+//     or times changed, or were too fresh to tell (on Linux and macOS; elsewhere every look reads it).
 //
 // It is a library and a thin main. The library is the Connect handler and the logic behind it: [New] takes an open [Dir] and returns a
 // [Service] that a program mounts in-process (docs/in-process.md: the handler on an in-memory transport, no socket), on a server of its own
@@ -89,22 +90,37 @@ func (d *Dir) Close() error { return d.root.Close() }
 // It returns [ErrName] for a name that is not kebab-case, [ErrAbsent] when there is no such file, [ErrBound] for a file that is too large,
 // is not a regular file or is reached through a link that leaves the directory, and the error of the filesystem otherwise.
 func (d *Dir) Read(name string) (Document, error) {
+	f, _, err := d.open(name)
+	if err != nil {
+		return Document{}, err
+	}
+	defer func() { _ = f.Close() }()
+	return read(f)
+}
+
+// open opens the document of the kind with this name and says what it is, with the refusals of [Dir.Read]. The caller closes the file.
+func (d *Dir) open(name string) (*os.File, fs.FileInfo, error) {
 	if !ValidName(name) {
-		return Document{}, ErrName
+		return nil, nil, ErrName
 	}
 	// O_NONBLOCK: the open of a FIFO returns at once, and the regular-file check below refuses it.
 	f, err := d.root.OpenFile(name+Extension, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return Document{}, classify(err)
+		return nil, nil, classify(err)
 	}
-	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
+	if err == nil && (!fi.Mode().IsRegular() || fi.Size() > DocumentMax) {
+		err = ErrBound
+	}
 	if err != nil {
-		return Document{}, err
+		_ = f.Close()
+		return nil, nil, err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() > DocumentMax {
-		return Document{}, ErrBound
-	}
+	return f, fi, nil
+}
+
+// read reads an open document.
+func read(f *os.File) (Document, error) {
 	// One byte over the limit, so a file that grew since Stat is caught too.
 	data, err := io.ReadAll(io.LimitReader(f, DocumentMax+1))
 	if err != nil {
@@ -129,6 +145,45 @@ func (d *Dir) Version(name string) (string, bool, error) {
 	default:
 		return "", false, err
 	}
+}
+
+// settledAfter is how old the last change of a file has to be, when it is read, for the same file identity, size and times to mean the
+// same bytes later. A filesystem stamps a file with a coarse clock, so two writes close together can leave the same times.
+const settledAfter = 2 * time.Second
+
+// sighting is what a watcher saw at its last look.
+type sighting struct {
+	label string // the version label; empty when there is no document
+	there bool
+	// stamp is the file's identity, size and times. It is set only when settled: the next look may then take the label without a read.
+	stamp   stamp
+	settled bool
+}
+
+// look is [Dir.Version] for a watcher: it reads and hashes the file only when its identity, size, modification or change time differ from
+// the last look, or when the file had changed too recently then to be told apart by them. read reports that the file was read.
+func (d *Dir) look(name string, last sighting, now time.Time) (s sighting, wasRead bool, err error) {
+	f, fi, err := d.open(name)
+	if errors.Is(err, ErrAbsent) {
+		return sighting{}, false, nil
+	}
+	if err != nil {
+		return sighting{}, false, err
+	}
+	defer func() { _ = f.Close() }()
+	st, changed, ok := stampOf(fi)
+	if ok && last.settled && st == last.stamp {
+		return last, false, nil
+	}
+	doc, err := read(f)
+	if err != nil {
+		return sighting{}, false, err
+	}
+	s = sighting{label: doc.Version, there: true}
+	if ok && now.Sub(changed) >= settledAfter {
+		s.stamp, s.settled = st, true
+	}
+	return s, true, nil
 }
 
 // classify turns the error of an open into the driver's own.
@@ -292,7 +347,7 @@ func (s *Service) Watch(ctx context.Context, req *connect.Request[sourcev1alpha1
 	if !ValidName(name) {
 		return s.refuse(ErrName)
 	}
-	seen, held, err := s.dir.Version(name)
+	seen, _, err := s.dir.look(name, sighting{}, time.Now())
 	if err != nil {
 		return s.refuse(err)
 	}
@@ -305,15 +360,16 @@ func (s *Service) Watch(ctx context.Context, req *connect.Request[sourcev1alpha1
 			return ctx.Err()
 		case <-tick.C:
 		}
-		now, there, err := s.dir.Version(name)
+		now, _, err := s.dir.look(name, seen, time.Now())
 		if err != nil {
 			return s.refuse(err)
 		}
-		if now == seen && there == held {
+		changed := now.label != seen.label || now.there != seen.there
+		seen = now
+		if !changed {
 			continue
 		}
-		seen, held = now, there
-		if err := stream.Send(&sourcev1alpha1.SourceWatchResponse{Name: name, Version: now}); err != nil {
+		if err := stream.Send(&sourcev1alpha1.SourceWatchResponse{Name: name, Version: now.label}); err != nil {
 			return err
 		}
 	}

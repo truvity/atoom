@@ -3,6 +3,8 @@
 
 #![allow(refining_impl_trait)] // the generated trait returns `impl Encodable`; a concrete type is fine
 
+use std::time::SystemTime;
+
 use atoom_common::refusal;
 use atoom_source::atoom::source::v1alpha1::{
     CapabilitiesRequest, CapabilitiesResponse, ReadRequest, ReadResponse, SourceService,
@@ -13,7 +15,7 @@ use connectrpc::{
     ConnectError, RequestContext, Response, Router, ServiceRequest, ServiceResult, ServiceStream,
 };
 
-use crate::{Dir, Error, WATCH_EVERY};
+use crate::{Dir, Error, Sighting, WATCH_EVERY};
 
 /// The config source of one directory.
 #[derive(Clone)]
@@ -98,27 +100,29 @@ impl SourceService for Service {
         // for the version it holds with `Read`, and `Watch` says what changed after it began.
         let first = {
             let (d, n) = (dir.clone(), name.clone());
-            blocking(move || d.version(&n)).await?
+            blocking(move || d.look(&n, &Sighting::default(), SystemTime::now())).await?
         };
         Response::stream_ok(futures::stream::unfold(
-            (dir, name, first),
-            |(dir, name, seen)| async move {
+            (dir, name, first.0),
+            |(dir, name, mut seen)| async move {
                 loop {
                     tokio::time::sleep(WATCH_EVERY).await;
-                    let (d, n) = (dir.clone(), name.clone());
-                    let now = match blocking(move || d.version(&n)).await {
-                        Ok(v) => v,
+                    let (d, n, last) = (dir.clone(), name.clone(), seen.clone());
+                    let now = match blocking(move || d.look(&n, &last, SystemTime::now())).await {
+                        Ok((now, _)) => now,
                         // A failing look ends the stream with its error; the watcher dials again.
                         Err(e) => return Some((Err(e), (dir, name, seen))),
                     };
-                    if now != seen {
+                    let changed = now.version != seen.version;
+                    seen = now;
+                    if changed {
                         // An absent document is told as the empty label.
                         let item = SourceWatchResponse {
                             name: name.clone(),
-                            version: now.clone().unwrap_or_default(),
+                            version: seen.version.clone().unwrap_or_default(),
                             ..SourceWatchResponse::default()
                         };
-                        return Some((Ok(item), (dir, name, now)));
+                        return Some((Ok(item), (dir, name, seen)));
                     }
                 }
             },

@@ -27,6 +27,10 @@ in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no 
   `RevokeWrapped` made by a read of the ring now takes at most a second, and a failed one waits before the next. Nothing to
   change in a host's code; the seal block and the token server should both run this release.
 
+- `source/file` (Rust and Go): `Watch` no longer reads and hashes each watched document every 200 ms. It reads one only when its identity,
+  size or times changed, or were too fresh to tell, and every 30 seconds whatever they say (issue #157). Nothing to change in a host's
+  code.
+
 ## v0.24.0 - 2026-12-24
 
 One version for the whole repository: every library is tagged 0.24.0, changed or not.

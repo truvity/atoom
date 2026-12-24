@@ -18,15 +18,17 @@
 //!   the thread with it), and anything that is not a regular file is refused. (`O_NOFOLLOW` is not
 //!   set: a link inside the directory is followed on purpose, see above.)
 //! - `Watch` looks at the file again every [`WATCH_EVERY`] and says when the label changes, so a
-//!   replaced file and the swap of a mounted ConfigMap are both seen.
+//!   replaced file and the swap of a mounted ConfigMap are both seen. A look reads the file only
+//!   when its identity, size or times changed, or were too fresh to tell.
 
 pub mod service;
 pub mod suite;
 
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
@@ -97,13 +99,9 @@ impl Dir {
         })
     }
 
-    /// Reads the document of the kind with this kebab-case name.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Name`] for a name that is not kebab-case, [`Error::Absent`] when there is no such
-    /// file, [`Error::Bound`] for a file that is too large or is not a regular file.
-    pub fn read(&self, name: &str) -> Result<Document, Error> {
+    /// Opens the document of the kind with this name and says what it is, with the refusals of
+    /// [`Dir::read`].
+    fn open_document(&self, name: &str) -> Result<(std::fs::File, std::fs::Metadata), Error> {
         if !valid_name(name) {
             return Err(Error::Name);
         }
@@ -124,6 +122,21 @@ impl Dir {
         if !meta.is_file() || meta.len() > DOCUMENT_MAX {
             return Err(Error::Bound);
         }
+        Ok((file, meta))
+    }
+
+    /// Reads the document of the kind with this kebab-case name.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Name`] for a name that is not kebab-case, [`Error::Absent`] when there is no such
+    /// file, [`Error::Bound`] for a file that is too large or is not a regular file.
+    pub fn read(&self, name: &str) -> Result<Document, Error> {
+        let (file, _) = self.open_document(name)?;
+        Self::read_open(file)
+    }
+
+    fn read_open(file: std::fs::File) -> Result<Document, Error> {
         let mut data = Vec::new();
         // One byte over the limit, so a file that grew since `metadata` is caught too.
         file.take(DOCUMENT_MAX + 1).read_to_end(&mut data)?;
@@ -146,6 +159,78 @@ impl Dir {
             Err(e) => Err(e),
         }
     }
+
+    /// [`Dir::version`] for a watcher: the file is read and hashed only when its identity, size,
+    /// modification or change time differ from the last look, or when it had changed too recently
+    /// then to be told apart by them. The flag says that the file was read.
+    pub(crate) fn look(
+        &self,
+        name: &str,
+        last: &Sighting,
+        now: SystemTime,
+    ) -> Result<(Sighting, bool), Error> {
+        let (file, meta) = match self.open_document(name) {
+            Ok(open) => open,
+            Err(Error::Absent) => return Ok((Sighting::default(), false)),
+            Err(e) => return Err(e),
+        };
+        let stamp = Stamp::of(&meta);
+        if last.stamp.as_ref() == Some(&stamp) {
+            return Ok((last.clone(), false));
+        }
+        let version = Self::read_open(file)?.version;
+        Ok((
+            Sighting {
+                version: Some(version),
+                stamp: stamp.settled(now).then_some(stamp),
+            },
+            true,
+        ))
+    }
+}
+
+/// How old the last change of a file has to be, when it is read, for the same [`Stamp`] to mean the
+/// same bytes later. A filesystem stamps a file with a coarse clock, so two writes close together
+/// can leave the same times.
+const SETTLED_AFTER: Duration = Duration::from_secs(2);
+
+/// What tells a file apart from its earlier self without reading it. The change time is the
+/// kernel's: a write that restores the modification time still moves it.
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    identity: (u64, u64),
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        Self {
+            identity: (meta.dev(), meta.ino()),
+            size: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+
+    fn settled(&self, now: SystemTime) -> bool {
+        let (Ok(secs), Ok(nanos)) = (u64::try_from(self.ctime.0), u32::try_from(self.ctime.1))
+        else {
+            return false;
+        };
+        now.duration_since(UNIX_EPOCH + Duration::new(secs, nanos))
+            .is_ok_and(|age| age >= SETTLED_AFTER)
+    }
+}
+
+/// What a watcher saw at its last look.
+#[derive(Clone, Default)]
+pub(crate) struct Sighting {
+    /// The version label; None when there is no document.
+    pub(crate) version: Option<String>,
+    /// Set only when the next look may take the label without a read.
+    stamp: Option<Stamp>,
 }
 
 impl From<std::io::Error> for Error {
@@ -335,6 +420,55 @@ mod tests {
             Ok(_) => "ok".to_owned(),
             Err(e) => e.to_string(),
         }
+    }
+
+    #[test]
+    fn a_watchers_look_reads_only_a_file_that_may_have_changed() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("boundary.jws");
+        let dir = Dir::open(t.path()).unwrap();
+        // A clock at which every file of the test is settled.
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        // Lets the filesystem's coarse clock move, so that the next write has other times.
+        let tick = || std::thread::sleep(Duration::from_millis(50));
+        let mut last = Sighting::default();
+        let mut look = |now: SystemTime, read: bool, data: Option<&str>| {
+            let (seen, was_read) = dir.look("boundary", &last, now).unwrap();
+            assert_eq!(was_read, read, "{data:?}");
+            assert_eq!(seen.version, data.map(|d| label(d.as_bytes())));
+            last = seen;
+        };
+
+        std::fs::write(&path, "one").unwrap();
+        look(SystemTime::now(), true, Some("one"));
+        // Written just now: its times cannot be trusted yet.
+        look(SystemTime::now(), true, Some("one"));
+        look(later, true, Some("one"));
+        look(later, false, Some("one"));
+
+        // Rewritten in place: the same inode and size, the modification time put back.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        tick();
+        std::fs::write(&path, "two").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        look(later, true, Some("two"));
+        look(later, false, Some("two"));
+
+        // Replaced by a rename.
+        tick();
+        std::fs::write(t.path().join("next"), "six").unwrap();
+        std::fs::rename(t.path().join("next"), &path).unwrap();
+        look(later, true, Some("six"));
+
+        std::fs::remove_file(&path).unwrap();
+        look(later, false, None);
+        std::fs::write(&path, "six").unwrap();
+        look(later, true, Some("six"));
     }
 
     #[test]
