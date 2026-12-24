@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"atoom.id/directory"
-	"atoom.id/directory/internal/rejected"
 	"atoom.id/directory/internal/restapi"
 )
 
@@ -153,7 +152,7 @@ func cached(o TokenOptions, form func() (url.Values, error)) directory.TokenSour
 			return "", ctx.Err()
 		}
 		defer func() { <-lock }()
-		if token != "" && time.Now().Before(until) && !rejected.Is(ctx, token) {
+		if token != "" && time.Now().Before(until) && !directory.TokenRejected(ctx, token) {
 			return token, nil
 		}
 		values, err := form()
@@ -174,7 +173,7 @@ func exchange(ctx context.Context, hc *http.Client, tokenURL string, form url.Va
 	const op = "get an access token"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", 0, &directory.Error{Op: op, Message: "cannot build the request"}
+		return "", 0, restapi.Fail(op, "cannot build the request", nil)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := hc.Do(req)
@@ -182,7 +181,9 @@ func exchange(ctx context.Context, hc *http.Client, tokenURL string, form url.Va
 		if ctx.Err() != nil {
 			return "", 0, ctx.Err()
 		}
-		return "", 0, &directory.Error{Op: op, Message: "no answer", Kind: directory.ErrUnavailable, Err: err}
+		silent := restapi.Fail(op, "no answer", directory.ErrUnavailable)
+		silent.Err = err
+		return "", 0, silent
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var v struct {
@@ -206,7 +207,7 @@ func exchange(ctx context.Context, hc *http.Client, tokenURL string, form url.Va
 		return "", 0, e
 	}
 	if decodeErr != nil || v.AccessToken == "" {
-		return "", 0, &directory.Error{Op: op, Message: "the answer holds no token", Kind: directory.ErrUnavailable}
+		return "", 0, restapi.Fail(op, "the answer holds no token", directory.ErrUnavailable)
 	}
 	return v.AccessToken, time.Duration(v.ExpiresIn) * time.Second, nil
 }

@@ -15,7 +15,7 @@ The scopes are the three of `Scopes()`, all read-only: `admin.directory.user.rea
 
 ## The tenant
 
-The tenant id is the customer id, read from a person's own record (not `customers.get`, which needs one more scope): the record of `Options.Account`, normally the administrator the token acts as, or without it of the first person of a one-person listing. With `Options.Domains`, `domains.list` follows. With `Options.CustomerID` set, a record of another customer is an error: the tenant named is the one the lists ask for.
+The tenant id is the customer id, read from a person's own record (not `customers.get`, which needs one more scope): the record of `Options.Account`, normally the administrator the token acts as, or without it of the first person of a one-person listing. With `Options.Domains`, `domains.list` follows. With `Options.CustomerID` set, a record of another customer is an error: the tenant named is the one the lists ask for. The two ids are compared exactly, case included: Google [documents `customerId`](https://developers.google.com/admin-sdk/directory/reference/rest/v1/users) as a string and says nothing of its case, so the driver does not guess that two spellings are one customer. Write the id as the directory returns it.
 
 Under both credentials lies `directory.TokenSource`, a function that returns an access token. A service account acting as itself with an admin role of its own could be fed through it; that is unproven and this library does not test it.
 
@@ -36,7 +36,7 @@ An account's id is the directory's user id, returned beside its address; `Capabi
 
 - `Suspended` is true for a suspended and for an archived account.
 - `Aliases` are `aliases`, `nonEditableAliases` and the addresses of the `emails` block. The last can hold addresses of other domains.
-- A member's `type` `USER`, `GROUP`, `CUSTOMER`, `EXTERNAL` becomes `person`, `group`, `everyone`, `other`.
+- A member's `type` `USER`, `GROUP`, `CUSTOMER`, `EXTERNAL` becomes `person`, `group`, `everyone`, `other`. A member of no type or of any other type fails the call: it may be a person, and the list would be short.
 - `users.get` answering 400 "Type not supported: userKey" (a group or a resource) is `ErrNoSuchPerson`.
 - A 403 whose reason is `rateLimitExceeded`, `userRateLimitExceeded` or `quotaExceeded` is throttling. `dailyLimitExceeded` is `ErrRateLimited` too and is not retried.
 - A 404 is an absence only with the reason `notFound`; any other 404 is `ErrUnavailable`. An answer of the token endpoint is never an absence.

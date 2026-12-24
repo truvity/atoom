@@ -27,6 +27,7 @@ Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMember
 | `GroupsOf` | the person, then `/users/{id}/memberOf`, groups only |
 | `Tenant` | `/organization` with `$select=id,verifiedDomains` |
 
+- A listing of people with nobody in it is an error: a tenant has its administrator at least.
 - An account's id is the object id (claim `oid`). Its address is the sign-in name (userPrincipalName); for a guest, whose sign-in name is of the `#EXT#` form, it is `mail`. `mail` and the `smtp:` proxy addresses are aliases.
 - A group among an account's memberships that comes with its type and id alone cannot be read: `GroupsOf` is then `ErrNotAllowed`.
 - A 404 is an absence only with the code `Request_ResourceNotFound`.

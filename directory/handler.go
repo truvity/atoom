@@ -41,44 +41,63 @@ type HandlerOptions struct {
 	Connect []connect.HandlerOption
 	// OnError, when set, is told of every failure of the driver behind a refusal, which the port itself does not carry: for the
 	// host's log. procedure is the call's (directoryv1alpha1connect.DirectoryServiceGetGroupProcedure). err matches the error kinds
-	// of this package, and an [*Error] in it has the operation, the status and the provider's code and message; the cause below it
-	// is dropped, and so is an error of no kind, whose text is the host's or another library's. It holds no credential and no token.
-	// It can hold what the provider said about an account. It runs on the goroutine of the call and must not block.
+	// of this package, and an [*Error] in it has the operation, the HTTP status, the provider's code (also a sign-in service's
+	// code found in a token source's error) and a short class: the driver's own words and what went wrong with the connection
+	// (DNS, TLS, connection refused, timeout). No provider's message and no cause's text is passed on, so it holds no credential,
+	// no token, no request and no person's address. A panic of the driver is told too. It runs on the goroutine of the call and
+	// must not block.
 	OnError func(ctx context.Context, procedure string, err error)
 }
 
-// report tells the host of a driver's failure, without the causes below it.
+// report tells the host of a driver's failure, with the safe parts only.
 func (s *service) report(ctx context.Context, procedure string, err error) {
-	if s.o.OnError != nil {
-		s.o.OnError(ctx, procedure, scrub(err))
+	if s.o.OnError == nil {
+		return
 	}
+	// The host's hook must not turn a refusal into a dropped connection.
+	defer func() { _ = recover() }()
+	s.o.OnError(ctx, procedure, scrub(err))
 }
-
-var errDriver = errors.New("directory: the driver failed")
-
-func scrub(err error) error {
-	var e *Error
-	if errors.As(err, &e) {
-		c := *e
-		c.Err = nil
-		return &c
-	}
-	for _, known := range []error{
-		ErrNoSuchPerson, ErrNoSuchGroup, ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid, context.Canceled, context.DeadlineExceeded, errPanic,
-	} {
-		if errors.Is(err, known) {
-			return known
-		}
-	}
-	return errDriver
-}
-
-var errPanic = errors.New("directory: the driver panicked")
 
 // NewHandler serves a driver as the port DirectoryService and returns the path and the handler. Join it to a client in one process
 // with socket.InProcess, or serve it on a UNIX socket with socket.Serve.
 func NewHandler(d Directory, o HandlerOptions) (string, http.Handler) {
-	return directoryv1alpha1connect.NewDirectoryServiceHandler(&service{d: d, o: o}, o.Connect...)
+	s := &service{d: d, o: o}
+	// The last interceptor is the innermost: the host's own see the refusal that a panic becomes.
+	options := append(slices.Clone(o.Connect), connect.WithInterceptors(recovery{s}))
+	return directoryv1alpha1connect.NewDirectoryServiceHandler(s, options...)
+}
+
+// recovery turns a panic of the driver into the refusal that says the directory could not be asked, and tells the host.
+type recovery struct{ s *service }
+
+func (r recovery) recovered(ctx context.Context, procedure string, err *error) {
+	switch p := recover(); p {
+	case nil:
+	case http.ErrAbortHandler:
+		panic(p)
+	default:
+		r.s.report(ctx, procedure, errPanic)
+		*err = refusal.New(connect.CodeUnavailable, ReasonEngine, "")
+	}
+}
+
+func (r recovery) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, request connect.AnyRequest) (response connect.AnyResponse, err error) {
+		defer r.recovered(ctx, request.Spec().Procedure, &err)
+		return next(ctx, request)
+	}
+}
+
+func (r recovery) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (r recovery) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) (err error) {
+		defer r.recovered(ctx, conn.Spec().Procedure, &err)
+		return next(ctx, conn)
+	}
 }
 
 type service struct {
@@ -183,6 +202,10 @@ func (s *service) GetGroup(ctx context.Context, r *connect.Request[v1.GetGroupRe
 	}
 	members, err := s.d.Members(ctx, g.ID)
 	if err != nil {
+		// The id is the directory's own: a driver that calls it wrong says nothing about the caller's request.
+		if errors.Is(err, ErrInvalid) {
+			return nil, s.refuseList(ctx, procedure, err)
+		}
 		return nil, s.refuseRead(ctx, procedure, err, "group")
 	}
 	if s.o.MaxGroupMembers > 0 && len(members) > s.o.MaxGroupMembers {

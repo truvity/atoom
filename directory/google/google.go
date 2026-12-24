@@ -140,7 +140,7 @@ func (d *Directory) list(ctx context.Context, op, kind string, query url.Values,
 		if err := d.api.Get(ctx, op, d.api.URL(query, path...), &p); err != nil {
 			// Only the first page can say that what is listed is not there; a later 404 is a broken listing.
 			if token != "" && restapi.NotFound(err) {
-				return "", restapi.Broken(op, "a later page was not found")
+				return "", restapi.Refused(op, "a later page was not found", err)
 			}
 			return "", err
 		}
@@ -247,7 +247,12 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 			if m.ID == "" && m.Email == "" {
 				return restapi.Broken(op, "a member has neither an id nor an address")
 			}
-			out = append(out, directory.Member{Kind: kind(m.Type), ID: m.ID, Email: strings.ToLower(m.Email)})
+			k, known := kind(m.Type)
+			// A member of no type or of a type this driver does not know may be a person: the list would be short.
+			if !known {
+				return restapi.Broken(op, "a member without a type or of an unknown one")
+			}
+			out = append(out, directory.Member{Kind: k, ID: m.ID, Email: strings.ToLower(m.Email)})
 		}
 		return nil
 	}, "groups", key, "members")
@@ -264,7 +269,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 func normalize(op, key string) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || key == "." || key == ".." {
-		return "", &directory.Error{Op: op, Kind: directory.ErrInvalid, Message: "not a key"}
+		return "", restapi.Fail(op, "not a key", directory.ErrInvalid)
 	}
 	if strings.Contains(key, "@") {
 		key = strings.ToLower(key)
@@ -272,16 +277,19 @@ func normalize(op, key string) (string, error) {
 	return key, nil
 }
 
-func kind(t string) directory.MemberKind {
+// kind reads the four member types of the API. EXTERNAL is an address from outside the Workspace; anything else is not known.
+func kind(t string) (directory.MemberKind, bool) {
 	switch strings.ToUpper(t) {
 	case "USER":
-		return directory.KindPerson
+		return directory.KindPerson, true
 	case "GROUP":
-		return directory.KindGroup
+		return directory.KindGroup, true
 	case "CUSTOMER":
-		return directory.KindEveryone
+		return directory.KindEveryone, true
+	case "EXTERNAL":
+		return directory.KindOther, true
 	}
-	return directory.KindOther
+	return "", false
 }
 
 func asGroup(op string, g group) (directory.Group, error) {
@@ -319,7 +327,9 @@ func person(op string, u user) (directory.Person, error) {
 // isNotAUser recognises the 400 users.get answers for an address that exists and is not a user (a group, a resource).
 func isNotAUser(err error) bool {
 	var e *directory.Error
-	return errors.As(err, &e) && e.Status == http.StatusBadRequest && strings.Contains(e.Message, "Type not supported: userKey")
+	// The API's own answer: a token source may fail with the same words, and that says nothing about the key.
+	return restapi.Answered(err) && errors.As(err, &e) && e.Status == http.StatusBadRequest &&
+		strings.Contains(e.Message, "Type not supported: userKey")
 }
 
 // providerError reads the Admin SDK's error body: the reason of the first error, and the message.

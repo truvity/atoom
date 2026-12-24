@@ -45,7 +45,11 @@ A deadline of the caller ends a call with `deadline_exceeded`.
 
 `GetTenant`, `ListAccounts` and `ListGroups` ask about nothing the caller named: whatever the provider calls wrong or missing in them is `engine`, never `absent` or `schema`. A 400 that is not in the provider's error format (from a proxy, say) and a later page that is refused (an expired page token) are `engine` in every call.
 
-**The host's log.** A refusal carries none of the driver's error. `HandlerOptions.OnError(ctx, procedure, err)` is told of it: the error kind, and of a `directory.Error` the operation, status and the provider's code and message. It gets no cause, credential or token, and of an error of no kind nothing but that the driver failed.
+A request the driver built from the directory's own id (the members of a found group, the groups of a found account) that the provider calls wrong is `engine`: the caller's request was not.
+
+**The host's log.** A refusal carries none of the driver's error. `HandlerOptions.OnError(ctx, procedure, err)` is told of it, and of a panic of the driver, which the port answers with `engine`: the error kind, and of a `directory.Error` the operation, the HTTP status, the provider's code (also a `AADSTS…` code found in a token source's error) and a short class, `Class`: the driver's own words and what went wrong with the connection (DNS, TLS, connection refused, timeout). No provider's message and no cause's text is passed on, so there is no credential, token, request or person's address in it.
+
+**A host's own token source.** A source that keeps its token asks `directory.TokenRejected(ctx, token)` and fetches a new one when the API has just refused the one it holds.
 
 ## Serving it
 

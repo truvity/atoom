@@ -2,6 +2,7 @@ package entra
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -52,11 +53,13 @@ func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group
 	if _, err := normalize(op, key); err != nil {
 		return nil, err
 	}
+	// A call that is already over is that, and not a question of grants.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("directory: %s: %w", op, err)
+	}
 	if !d.hidden {
-		return nil, &directory.Error{
-			Op: op, Kind: directory.ErrNotAllowed,
-			Message: "the driver is not said to read hidden members, so the groups of a person may be short",
-		}
+		return nil, restapi.Fail(op, "the driver is not said to read hidden members, so the groups of a person may be short",
+			directory.ErrNotAllowed)
 	}
 	p, err := d.Person(ctx, key)
 	if err != nil {
@@ -79,7 +82,7 @@ func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group
 		}
 		// Without the permission to read groups Graph gives the type and the id alone.
 		if m.DisplayName == "" {
-			return &directory.Error{Op: op, Kind: directory.ErrNotAllowed, Message: "a group cannot be read: is GroupMember.Read.All granted?"}
+			return restapi.Fail(op, "a group cannot be read: is GroupMember.Read.All granted?", directory.ErrNotAllowed)
 		}
 		g, err := asGroup(op, m.group)
 		out = append(out, g)
@@ -89,7 +92,7 @@ func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group
 	case restapi.NotFound(err):
 		return nil, directory.ErrNoSuchPerson
 	case err != nil:
-		return nil, err
+		return nil, restapi.Derived(op, err)
 	}
 	return out, nil
 }

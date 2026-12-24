@@ -112,7 +112,7 @@ func list[T any](ctx context.Context, d *Directory, op string, first *url.URL, a
 		if err := d.api.Get(ctx, op, u, &p); err != nil {
 			// Only the first page can say that what is listed is not there; a later 404 is a broken listing.
 			if link != "" && restapi.NotFound(err) {
-				return "", restapi.Broken(op, "a later page was not found")
+				return "", restapi.Refused(op, "a later page was not found", err)
 			}
 			return "", err
 		}
@@ -140,6 +140,10 @@ func (d *Directory) People(ctx context.Context) ([]directory.Person, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// A tenant has its administrator at least: no person at all is a broken answer, and would take everybody's access away.
+	if len(out) == 0 {
+		return nil, restapi.Broken(op, "the listing holds nobody")
 	}
 	return out, nil
 }
@@ -174,7 +178,7 @@ func (d *Directory) Person(ctx context.Context, key string) (directory.Person, e
 	case 1:
 		return person(op, found[0])
 	}
-	return directory.Person{}, &directory.Error{Op: op, Message: "several people hold the address"}
+	return directory.Person{}, restapi.Fail(op, "several people hold the address", nil)
 }
 
 // Groups implements directory.Directory.
@@ -227,7 +231,7 @@ func (d *Directory) group(ctx context.Context, op, key string) (group, error) {
 	case 1:
 		return found[0], nil
 	}
-	return group{}, &directory.Error{Op: op, Message: "several groups hold the address"}
+	return group{}, restapi.Fail(op, "several groups hold the address", nil)
 }
 
 // Members implements directory.Directory. Direct members only; a nested group is a member of kind group and is not followed.
@@ -243,10 +247,8 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 		return nil, restapi.Broken(op, "a group without an id")
 	}
 	if g.Visibility == hiddenMembership && !d.hidden {
-		return nil, &directory.Error{
-			Op: op, Kind: directory.ErrNotAllowed,
-			Message: "the group's membership is hidden and the driver is not said to read hidden members",
-		}
+		return nil, restapi.Fail(op, "the group's membership is hidden and the driver is not said to read hidden members",
+			directory.ErrNotAllowed)
 	}
 	out := []directory.Member{}
 	// No query option: Graph supports them on this collection only as advanced queries, over an index that may be behind.
@@ -257,7 +259,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 			m.Kind = directory.KindPerson
 			// Without the permission to read users Graph gives the id alone.
 			if o.UserPrincipalName == "" {
-				return &directory.Error{Op: op, Kind: directory.ErrNotAllowed, Message: "a member person cannot be read: is User.Read.All granted?"}
+				return restapi.Fail(op, "a member person cannot be read: is User.Read.All granted?", directory.ErrNotAllowed)
 			}
 			m.Email = address(o.UserPrincipalName, o.Mail)
 		case "#microsoft.graph.group":
@@ -277,7 +279,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 	case restapi.NotFound(err):
 		return nil, directory.ErrNoSuchGroup
 	case err != nil:
-		return nil, err
+		return nil, restapi.Derived(op, err)
 	}
 	return out, nil
 }
@@ -286,7 +288,7 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 func normalize(op, key string) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" || key == "." || key == ".." {
-		return "", &directory.Error{Op: op, Kind: directory.ErrInvalid, Message: "not a key"}
+		return "", restapi.Fail(op, "not a key", directory.ErrInvalid)
 	}
 	if strings.Contains(key, "@") {
 		key = strings.ToLower(key)
@@ -310,7 +312,7 @@ func person(op string, u user) (directory.Person, error) {
 	}
 	// A missing accountEnabled is not "enabled".
 	if u.AccountEnabled == nil {
-		return directory.Person{}, &directory.Error{Op: op, Kind: directory.ErrNotAllowed, Message: "accountEnabled was not returned: is User.Read.All granted?"}
+		return directory.Person{}, restapi.Fail(op, "accountEnabled was not returned: is User.Read.All granted?", directory.ErrNotAllowed)
 	}
 	upn := strings.ToLower(u.UserPrincipalName)
 	out := directory.Person{

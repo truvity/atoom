@@ -1,10 +1,13 @@
 package directory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"atoom.id/directory/internal/rejected"
 )
 
 // The kinds of failure a caller can tell apart with errors.Is. An error matches at most one of them. A failure that is none of them
@@ -34,6 +37,9 @@ type Error struct {
 	// Code and Message are the provider's own, when it gave them, or the driver's message.
 	Code    string
 	Message string
+	// Class is the driver's own fixed words for what failed: never a provider's text, a cause's text or anything from a
+	// request. With Op, Status, Code and Kind it is what [HandlerOptions.OnError] passes on.
+	Class string
 	// Kind is ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid or nil; errors.Is matches it.
 	Kind error
 	// Err is the cause, when there is one. Its text is not part of Error().
@@ -62,6 +68,11 @@ func (e *Error) Is(target error) bool { return e.Kind != nil && target == e.Kind
 
 // Unwrap returns the cause.
 func (e *Error) Unwrap() error { return e.Err }
+
+// TokenRejected reports whether the API refused this token in the call that ctx belongs to. A [TokenSource] that caches its
+// tokens asks it, and fetches a new one when it says yes: the driver asks for a token once more after the API's 401, and a
+// source that answers with the same one keeps that answer. A token revoked before its expiry is replaced this way.
+func TokenRejected(ctx context.Context, token string) bool { return rejected.Is(ctx, token) }
 
 // Limits bounds what a driver over HTTP does. The zero value takes the defaults.
 type Limits struct {

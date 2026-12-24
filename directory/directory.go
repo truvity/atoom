@@ -126,5 +126,5 @@ type Member struct {
 
 // TokenSource returns a bearer token for the provider's API. A driver calls it before every request, also from several goroutines at
 // once, so it should cache. Its error is wrapped, so errors.Is finds what it wraps, and its text is not repeated in the driver's
-// error.
+// error. A source that caches asks [TokenRejected] whether the API has just refused the token it holds, and fetches a new one.
 type TokenSource func(ctx context.Context) (string, error)

@@ -52,9 +52,13 @@ type Config struct {
 	Absent func(code string) bool
 }
 
-// errAbsent marks a refusal that is the API itself saying "there is no such thing". Only refusal sets it: a 404 from anywhere
-// else, such as the token endpoint, must never read as an absence.
-var errAbsent = errors.New("the API answered not found")
+// errAnswered marks a refusal that the API itself gave to a request of this package, and errAbsent the one of them that says
+// "there is no such thing". Only refusal sets them: an answer from anywhere else, such as the token endpoint, must never read as
+// what the API said about a person, a group or the request.
+var (
+	errAnswered = errors.New("the API refused")
+	errAbsent   = fmt.Errorf("%w: not found", errAnswered)
+)
 
 // Client sends the requests of one driver.
 type Client struct {
@@ -134,7 +138,7 @@ func Pages(op string, read func(next string) (string, error)) error {
 		n, err := read(next)
 		// Only the first request holds what the caller asked: a later page that the provider calls wrong is a broken listing.
 		if err != nil && next != "" && errors.Is(err, directory.ErrInvalid) {
-			return Broken(op, "a later page was refused")
+			return Refused(op, "a later page was refused", err)
 		}
 		if err != nil {
 			return err
@@ -150,9 +154,39 @@ func Pages(op string, read func(next string) (string, error)) error {
 	return Broken(op, "the listing does not end")
 }
 
+// Fail is an error in the driver's own words. The words are fixed text: they are what a host is told.
+func Fail(op, message string, kind error) *directory.Error {
+	return &directory.Error{Op: op, Message: message, Class: message, Kind: kind}
+}
+
 // Broken is the error of an answer that is not whole.
 func Broken(op, message string) error {
-	return &directory.Error{Op: op, Message: message, Kind: directory.ErrUnavailable}
+	return Fail(op, message, directory.ErrUnavailable)
+}
+
+// Refused is the error of a listing that the API broke off or called wrong: it keeps the status and the code of the refusal,
+// and says nothing of the caller's request or of a person or a group.
+func Refused(op, message string, refusal error) error {
+	out := Fail(op, message, directory.ErrUnavailable)
+	var e *directory.Error
+	if errors.As(refusal, &e) {
+		out.Status, out.Code = e.Status, e.Code
+	}
+	return out
+}
+
+// Derived turns the refusal of a request that the driver built itself, from an id it was given by the API: a "your request is
+// wrong" about one is the directory not answering, not the caller's mistake. Any other error is returned as it is.
+func Derived(op string, err error) error {
+	if errors.Is(err, directory.ErrInvalid) {
+		return Refused(op, "a request the driver built was refused", err)
+	}
+	return err
+}
+
+// Answered reports whether err is a refusal that the API gave, not one of a token source or of the way there.
+func Answered(err error) bool {
+	return errors.Is(err, errAnswered)
 }
 
 // NotFound reports whether err is the API's own answer that there is no such thing.
@@ -170,8 +204,11 @@ func (c *Client) Get(ctx context.Context, op string, u *url.URL, out any) error 
 		case <-ctx.Done():
 			return canceled(ctx, op)
 		}
-		token, wait, err := c.once(ctx, op, u, out)
-		<-c.slots
+		token, wait, err := func() (string, time.Duration, error) {
+			// Deferred: a panic in the host's token source or transport must not keep the slot.
+			defer func() { <-c.slots }()
+			return c.once(ctx, op, u, out)
+		}()
 		var e *directory.Error
 		switch {
 		case ctx.Err() != nil:
@@ -221,7 +258,7 @@ func (c *Client) once(ctx context.Context, op string, u *url.URL, out any) (stri
 		return "", wait, err
 	}
 	if token == "" {
-		return "", -1, &directory.Error{Op: op, Message: "the token source gave an empty token"}
+		return "", -1, Fail(op, "the token source gave an empty token", nil)
 	}
 	wait, err := c.send(ctx, op, token, u, out)
 	return token, wait, err
@@ -231,26 +268,28 @@ func (c *Client) once(ctx context.Context, op string, u *url.URL, out any) (stri
 func tokenFailure(op string, err error) (time.Duration, error) {
 	// A source that itself reads a directory could hand on what says something about a person or a group, or about the request.
 	// None of that is so here, so the cause is dropped.
-	for _, not := range []error{errAbsent, directory.ErrNoSuchPerson, directory.ErrNoSuchGroup, directory.ErrInvalid} {
+	out := Fail(op, "the token source failed", nil)
+	for _, not := range []error{errAnswered, directory.ErrNoSuchPerson, directory.ErrNoSuchGroup, directory.ErrInvalid} {
 		if errors.Is(err, not) {
-			return -1, &directory.Error{Op: op, Message: "the token source failed"}
+			return -1, out
 		}
 	}
 	wait := time.Duration(-1)
 	if errors.Is(err, directory.ErrRateLimited) || errors.Is(err, directory.ErrUnavailable) {
 		wait = 0
 	}
+	out.Err = err
 	var de *directory.Error
 	if errors.As(err, &de) {
-		return wait, fmt.Errorf("directory: %s: %w", op, err)
+		out.Status, out.Code, out.Kind = de.Status, de.Code, de.Kind
 	}
-	return wait, &directory.Error{Op: op, Message: "the token source failed", Err: err}
+	return wait, out
 }
 
 func (c *Client) send(ctx context.Context, op, token string, u *url.URL, out any) (time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return -1, &directory.Error{Op: op, Message: "cannot build the request"}
+		return -1, Fail(op, "cannot build the request", nil)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -262,7 +301,9 @@ func (c *Client) send(ctx context.Context, op, token string, u *url.URL, out any
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return 0, &directory.Error{Op: op, Message: "the answer was cut off", Kind: directory.ErrUnavailable, Err: err}
+		cut := Fail(op, "the answer was cut off", directory.ErrUnavailable)
+		cut.Err = err
+		return 0, cut
 	}
 	if len(body) > maxBody {
 		return -1, Broken(op, "the answer is too large")
@@ -271,7 +312,9 @@ func (c *Client) send(ctx context.Context, op, token string, u *url.URL, out any
 		return c.refusal(op, token, resp, body)
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return -1, &directory.Error{Op: op, Status: resp.StatusCode, Message: "the answer is not the expected JSON", Kind: directory.ErrUnavailable}
+		odd := Fail(op, "the answer is not the expected JSON", directory.ErrUnavailable)
+		odd.Status = resp.StatusCode
+		return -1, odd
 	}
 	return 0, nil
 }
@@ -282,11 +325,13 @@ func noAnswer(op string, err error) error {
 	if errors.As(err, &ue) && ue.Timeout() {
 		message = "no answer in time"
 	}
-	return &directory.Error{Op: op, Message: message, Kind: directory.ErrUnavailable, Err: err}
+	out := Fail(op, message, directory.ErrUnavailable)
+	out.Err = err
+	return out
 }
 
 func (c *Client) refusal(op, token string, resp *http.Response, body []byte) (time.Duration, error) {
-	e := &directory.Error{Op: op, Status: resp.StatusCode}
+	e := &directory.Error{Op: op, Status: resp.StatusCode, Err: errAnswered}
 	if c.cfg.ProviderError != nil {
 		code, message := c.cfg.ProviderError(body)
 		e.Code, e.Message = clean(code, token), clean(message, token)

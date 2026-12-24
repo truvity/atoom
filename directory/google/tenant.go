@@ -65,7 +65,7 @@ func (d *Directory) customerID(ctx context.Context, op string) (string, error) {
 		}
 		err = d.api.Get(ctx, op, d.api.URL(nil, "users", key), &found)
 		if restapi.NotFound(err) {
-			return "", restapi.Broken(op, "the configured account was not found")
+			return "", restapi.Refused(op, "the configured account was not found", err)
 		}
 		if err != nil {
 			return "", err
@@ -87,9 +87,11 @@ func (d *Directory) customerID(ctx context.Context, op string) (string, error) {
 	if found.CustomerID == "" {
 		return "", restapi.Broken(op, "a person without a customer id")
 	}
-	// The lists ask for the configured customer: the tenant named must be that one.
+	// The lists ask for the configured customer: the tenant named must be that one. The id is compared exactly. Google documents
+	// customerId as an opaque string and says nothing of its case, so two ids that differ in case are not taken to be one: a
+	// wrong guess would name one tenant and list another, while this one fails with a message that says what to correct.
 	if d.customer != myCustomer && found.CustomerID != d.customer {
-		return "", restapi.Broken(op, "the account is not of the configured customer")
+		return "", restapi.Broken(op, "the account is not of the configured customer (the id is compared exactly, case included)")
 	}
 	return found.CustomerID, nil
 }
@@ -119,7 +121,7 @@ func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group
 	case restapi.NotFound(err):
 		return nil, directory.ErrNoSuchPerson
 	case err != nil:
-		return nil, err
+		return nil, restapi.Derived(op, err)
 	}
 	return out, nil
 }
