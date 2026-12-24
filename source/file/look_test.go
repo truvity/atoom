@@ -81,4 +81,10 @@ func TestAWatchersLookReadsOnlyAFileThatMayHaveChanged(t *testing.T) {
 	look(later, false, "")
 	write(path, "six")
 	look(later, true, "six")
+
+	// A file that looks unchanged is read again all the same: a write through a memory mapping need not move its times.
+	look(later.Add(rereadAfter-time.Millisecond), false, "six")
+	look(later.Add(rereadAfter), true, "six")
+	look(later.Add(rereadAfter), false, "six")
+	look(later, true, "six") // a clock that stepped back does not stop the reading
 }

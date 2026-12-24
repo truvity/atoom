@@ -8,7 +8,8 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 ## Unreleased
 
 - `source/file` (Rust and Go): `Watch` no longer reads and hashes each watched document every 200 ms. It reads one only when its identity,
-  size or times changed, or were too fresh to tell (issue #157). Nothing to change in a host's code.
+  size or times changed, or were too fresh to tell, and every 30 seconds whatever they say (issue #157). Nothing to change in a host's
+  code.
 
 ## v0.22.2 - 2026-12-23
 

@@ -162,7 +162,8 @@ impl Dir {
 
     /// [`Dir::version`] for a watcher: the file is read and hashed only when its identity, size,
     /// modification or change time differ from the last look, or when it had changed too recently
-    /// then to be told apart by them. The flag says that the file was read.
+    /// then to be told apart by them, and in any case every [`REREAD_AFTER`]. The flag says that
+    /// the file was read.
     pub(crate) fn look(
         &self,
         name: &str,
@@ -175,13 +176,17 @@ impl Dir {
             Err(e) => return Err(e),
         };
         let stamp = Stamp::of(&meta);
-        if last.stamp.as_ref() == Some(&stamp) {
+        let fresh = last
+            .at
+            .is_some_and(|at| now.duration_since(at).is_ok_and(|age| age < REREAD_AFTER));
+        if fresh && last.stamp.as_ref() == Some(&stamp) {
             return Ok((last.clone(), false));
         }
         let version = Self::read_open(file)?.version;
         Ok((
             Sighting {
                 version: Some(version),
+                at: Some(now),
                 stamp: stamp.settled(now).then_some(stamp),
             },
             true,
@@ -193,6 +198,10 @@ impl Dir {
 /// same bytes later. A filesystem stamps a file with a coarse clock, so two writes close together
 /// can leave the same times.
 const SETTLED_AFTER: Duration = Duration::from_secs(2);
+
+/// The longest a watcher goes without reading a file whose [`Stamp`] stays the same: a write through
+/// a memory mapping need not move either time.
+const REREAD_AFTER: Duration = Duration::from_secs(30);
 
 /// What tells a file apart from its earlier self without reading it. The change time is the
 /// kernel's: a write that restores the modification time still moves it.
@@ -229,6 +238,8 @@ impl Stamp {
 pub(crate) struct Sighting {
     /// The version label; None when there is no document.
     pub(crate) version: Option<String>,
+    /// When the file was last read.
+    at: Option<SystemTime>,
     /// Set only when the next look may take the label without a read.
     stamp: Option<Stamp>,
 }
@@ -468,6 +479,18 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         look(later, false, None);
         std::fs::write(&path, "six").unwrap();
+        look(later, true, Some("six"));
+
+        // A file that looks unchanged is read again all the same: a write through a memory
+        // mapping need not move its times.
+        look(
+            later + REREAD_AFTER - Duration::from_millis(1),
+            false,
+            Some("six"),
+        );
+        look(later + REREAD_AFTER, true, Some("six"));
+        look(later + REREAD_AFTER, false, Some("six"));
+        // A clock that stepped back does not stop the reading.
         look(later, true, Some("six"));
     }
 
