@@ -5,14 +5,14 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
+	atoom.id/blob v0.24.0
+	atoom.id/common v0.24.0
+	atoom.id/socket v0.24.0
 	connectrpc.com/connect v1.21.1
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
 	github.com/aws/smithy-go v1.28.9
-	atoom.id/blob v0.23.0
-	atoom.id/common v0.23.0
-	atoom.id/socket v0.23.0
 )
 
 require (

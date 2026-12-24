@@ -5,21 +5,22 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
+	atoom.id/common v0.24.0
+	atoom.id/driver v0.24.0
+	atoom.id/key v0.24.0
+	atoom.id/key/conformance v0.24.0
+	atoom.id/socket v0.24.0
 	connectrpc.com/connect v1.21.1
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.20
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.0
 	github.com/aws/smithy-go v1.28.9
-	atoom.id/common v0.23.0
-	atoom.id/driver v0.23.0
-	atoom.id/key v0.23.0
-	atoom.id/key/conformance v0.23.0
-	atoom.id/socket v0.23.0
 	golang.org/x/sys v0.43.0 // indirect
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
+	atoom.id/strictjson v0.24.0 // indirect
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.2 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.9 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.12 // indirect
@@ -31,5 +32,4 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.52.0 // indirect
-	atoom.id/strictjson v0.23.0 // indirect
 )

@@ -5,7 +5,43 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
-## Unreleased
+## v0.24.0 - 2026-12-24
+
+One version for the whole repository: every library is tagged 0.24.0, changed or not.
+
+Libraries that changed since v0.23.0:
+- `blob`
+- `blob/s3`
+- `blocks/seal`
+- `blocks/state`
+- `blocks/token`
+- `common`
+- `destination`
+- `driver`
+- `index`
+- `key`
+- `key/awskms`
+- `key/conformance`
+- `key/pinrelease`
+- `key/pivattest`
+- `key/slotplan`
+- `key/software`
+- `key/usbccid`
+- `key/yubikey`
+- `key/yubikeypiv`
+- `policy`
+- `socket`
+- `source`
+- `source/appconfig`
+- `source/file`
+- `source/ssm`
+- `store`
+- `store/dynamodb`
+- `store/postgres`
+- `strictjson`
+- `transport`
+- `transport/nats`
+- `transport/sqs`
 
 **Breaking, every library: the module paths and the Rust git address change** ([record 0061](docs/decisions/0061-modules-are-named-under-atoom-id.md)).
 See Upgrade (breaking) below.

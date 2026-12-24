@@ -5,12 +5,12 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
+	atoom.id/common v0.24.0
+	atoom.id/socket v0.24.0
+	atoom.id/transport v0.24.0
 	connectrpc.com/connect v1.21.1
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.55.0
-	atoom.id/common v0.23.0
-	atoom.id/socket v0.23.0
-	atoom.id/transport v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 

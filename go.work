@@ -40,66 +40,66 @@ use (
 	./transport/sqs
 )
 
-replace atoom.id/blob v0.23.0 => ./blob
+replace atoom.id/blob v0.24.0 => ./blob
 
-replace atoom.id/blob/s3 v0.23.0 => ./blob/s3
+replace atoom.id/blob/s3 v0.24.0 => ./blob/s3
 
-replace atoom.id/blocks/seal v0.23.0 => ./blocks/seal
+replace atoom.id/blocks/seal v0.24.0 => ./blocks/seal
 
-replace atoom.id/blocks/state v0.23.0 => ./blocks/state
+replace atoom.id/blocks/state v0.24.0 => ./blocks/state
 
-replace atoom.id/blocks/token v0.23.0 => ./blocks/token
+replace atoom.id/blocks/token v0.24.0 => ./blocks/token
 
-replace atoom.id/common v0.23.0 => ./common
+replace atoom.id/common v0.24.0 => ./common
 
-replace atoom.id/destination v0.23.0 => ./destination
+replace atoom.id/destination v0.24.0 => ./destination
 
-replace atoom.id/driver v0.23.0 => ./driver
+replace atoom.id/driver v0.24.0 => ./driver
 
-replace atoom.id/index v0.23.0 => ./index
+replace atoom.id/index v0.24.0 => ./index
 
-replace atoom.id/key v0.23.0 => ./key
+replace atoom.id/key v0.24.0 => ./key
 
-replace atoom.id/key/awskms v0.23.0 => ./key/awskms
+replace atoom.id/key/awskms v0.24.0 => ./key/awskms
 
-replace atoom.id/key/conformance v0.23.0 => ./key/conformance
+replace atoom.id/key/conformance v0.24.0 => ./key/conformance
 
-replace atoom.id/key/pinrelease v0.23.0 => ./key/pinrelease
+replace atoom.id/key/pinrelease v0.24.0 => ./key/pinrelease
 
-replace atoom.id/key/pivattest v0.23.0 => ./key/pivattest
+replace atoom.id/key/pivattest v0.24.0 => ./key/pivattest
 
-replace atoom.id/key/slotplan v0.23.0 => ./key/slotplan
+replace atoom.id/key/slotplan v0.24.0 => ./key/slotplan
 
-replace atoom.id/key/software v0.23.0 => ./key/software
+replace atoom.id/key/software v0.24.0 => ./key/software
 
-replace atoom.id/key/usbccid v0.23.0 => ./key/usbccid
+replace atoom.id/key/usbccid v0.24.0 => ./key/usbccid
 
-replace atoom.id/key/yubikey v0.23.0 => ./key/yubikey
+replace atoom.id/key/yubikey v0.24.0 => ./key/yubikey
 
-replace atoom.id/key/yubikeypiv v0.23.0 => ./key/yubikeypiv
+replace atoom.id/key/yubikeypiv v0.24.0 => ./key/yubikeypiv
 
-replace atoom.id/policy v0.23.0 => ./policy
+replace atoom.id/policy v0.24.0 => ./policy
 
-replace atoom.id/socket v0.23.0 => ./socket
+replace atoom.id/socket v0.24.0 => ./socket
 
-replace atoom.id/source v0.23.0 => ./source
+replace atoom.id/source v0.24.0 => ./source
 
-replace atoom.id/source/appconfig v0.23.0 => ./source/appconfig
+replace atoom.id/source/appconfig v0.24.0 => ./source/appconfig
 
-replace atoom.id/source/file v0.23.0 => ./source/file
+replace atoom.id/source/file v0.24.0 => ./source/file
 
-replace atoom.id/source/ssm v0.23.0 => ./source/ssm
+replace atoom.id/source/ssm v0.24.0 => ./source/ssm
 
-replace atoom.id/store v0.23.0 => ./store
+replace atoom.id/store v0.24.0 => ./store
 
-replace atoom.id/store/dynamodb v0.23.0 => ./store/dynamodb
+replace atoom.id/store/dynamodb v0.24.0 => ./store/dynamodb
 
-replace atoom.id/store/postgres v0.23.0 => ./store/postgres
+replace atoom.id/store/postgres v0.24.0 => ./store/postgres
 
-replace atoom.id/strictjson v0.23.0 => ./strictjson
+replace atoom.id/strictjson v0.24.0 => ./strictjson
 
-replace atoom.id/transport v0.23.0 => ./transport
+replace atoom.id/transport v0.24.0 => ./transport
 
-replace atoom.id/transport/nats v0.23.0 => ./transport/nats
+replace atoom.id/transport/nats v0.24.0 => ./transport/nats
 
-replace atoom.id/transport/sqs v0.23.0 => ./transport/sqs
+replace atoom.id/transport/sqs v0.24.0 => ./transport/sqs

@@ -5,12 +5,12 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
+	atoom.id/common v0.24.0
+	atoom.id/driver v0.24.0
+	atoom.id/socket v0.24.0
+	atoom.id/store v0.24.0
 	connectrpc.com/connect v1.21.1
 	github.com/jackc/pgx/v5 v5.12.0 // below 5.13.0, which drops a file-backed client certificate when TLSConfig is replaced (config.go)
-	atoom.id/common v0.23.0
-	atoom.id/driver v0.23.0
-	atoom.id/socket v0.23.0
-	atoom.id/store v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 
