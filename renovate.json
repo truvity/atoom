@@ -239,6 +239,17 @@
       ]
     },
     {
+      "description": [
+        "zig stays below 0.16: since 0.16.0 the malloc of its musl never reuses a block that another thread freed, so the",
+        "released Rust executables grow until the system kills them. `just musl-alloc-check` fails with such a zig. Remove",
+        "this rule when that check passes with a newer one."
+      ],
+      "matchPackageNames": [
+        "zig"
+      ],
+      "allowedVersions": "<0.16.0"
+    },
+    {
       "description": "policy pins the Cedar engine exactly, as sluis pins it (record 0019): its own PR, never the automerged batch, so the two move together.",
       "matchPackageNames": [
         "cedar-policy"
