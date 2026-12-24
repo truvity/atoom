@@ -11,9 +11,9 @@ The driver takes a `directory.TokenSource` of the host's for Graph (scope `entra
 | [`User.Read.All`](https://learn.microsoft.com/en-us/graph/api/user-list) | people, `accountEnabled`, and member persons |
 | [`GroupMember.Read.All`](https://learn.microsoft.com/en-us/graph/api/group-list-members) | groups and their members |
 | `Organization.Read.All` | the tenant and its verified domains |
-| `Member.Read.Hidden` | only for groups of hidden membership; then set `Options.ReadsHiddenMembers` |
+| `Member.Read.Hidden` | groups of hidden membership, and `GroupsOf`; then set `Options.ReadsHiddenMembers` |
 
-Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMembership` is `ErrNotAllowed`: the driver could not know that an answer is all of it.
+Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMembership` is `ErrNotAllowed`, and so is `GroupsOf` for everybody: Graph leaves such groups out of `memberOf` and says nothing, so the driver could not know that an answer is all of it. Set it only when `Member.Read.Hidden` is granted: the driver cannot check that.
 
 ## What the driver reads
 
@@ -28,7 +28,7 @@ Without `ReadsHiddenMembers`, `Members` of a group with visibility `HiddenMember
 | `Tenant` | `/organization` with `$select=id,verifiedDomains` |
 
 - An account's id is the object id (claim `oid`). Its address is the sign-in name (userPrincipalName); for a guest, whose sign-in name is of the `#EXT#` form, it is `mail`. `mail` and the `smtp:` proxy addresses are aliases.
-- Without `Member.Read.Hidden`, `GroupsOf` may silently leave out groups of hidden membership; `GetGroup` and `ListGroups` refuse such a group.
+- A group among an account's memberships that comes with its type and id alone cannot be read: `GroupsOf` is then `ErrNotAllowed`.
 - A 404 is an absence only with the code `Request_ResourceNotFound`.
 - `Suspended` is `accountEnabled: false`. An answer without `accountEnabled` is an error, not "enabled".
 - `Guest` is `userType` `Guest`. Guests are part of `People`.

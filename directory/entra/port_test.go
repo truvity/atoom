@@ -16,10 +16,13 @@ import (
 func TestPortConformance(t *testing.T) {
 	faults := map[conformance.Failure]directorytest.Fault{
 		conformance.Down: directorytest.Down, conformance.Refused: directorytest.Refuse, conformance.BrokenList: directorytest.FailLaterPage,
+		conformance.Throttled: directorytest.ThrottleAlways,
 	}
 	for _, r := range conformance.Run(context.Background(), func() (conformance.Harness, error) {
 		s := entratest.New(t, fixture.WithGuest())
-		d, err := entra.New(s.Options())
+		o := s.Options()
+		o.ReadsHiddenMembers = true
+		d, err := entra.New(o)
 		if err != nil {
 			return conformance.Harness{}, err
 		}

@@ -56,8 +56,8 @@ func TestGroupsOfIsDirectOnly(t *testing.T) {
 	for key, want := range map[string][]string{
 		// Cy is in ops, and ops is in eng: eng does not reach Cy.
 		"cy@example.com":         {"ops@example.com"},
-		directorytest.Active:     {"eng@example.com"},
-		"a.lovelace@example.com": {"eng@example.com"},
+		directorytest.Active:     {"eng@example.com", "ops@example.com"},
+		"a.lovelace@example.com": {"eng@example.com", "ops@example.com"},
 	} {
 		groups, err := d.GroupsOf(context.Background(), key)
 		var got []string

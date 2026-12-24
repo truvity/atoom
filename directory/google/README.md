@@ -15,7 +15,7 @@ The scopes are the three of `Scopes()`, all read-only: `admin.directory.user.rea
 
 ## The tenant
 
-The tenant id is the customer id, read from a person's own record (not `customers.get`, which needs one more scope): the record of `Options.Account`, normally the administrator the token acts as, or without it of the first person of a one-person listing. With `Options.Domains`, `domains.list` follows.
+The tenant id is the customer id, read from a person's own record (not `customers.get`, which needs one more scope): the record of `Options.Account`, normally the administrator the token acts as, or without it of the first person of a one-person listing. With `Options.Domains`, `domains.list` follows. With `Options.CustomerID` set, a record of another customer is an error: the tenant named is the one the lists ask for.
 
 Under both credentials lies `directory.TokenSource`, a function that returns an access token. A service account acting as itself with an admin role of its own could be fed through it; that is unproven and this library does not test it.
 
@@ -32,7 +32,7 @@ An account's id is the directory's user id, returned beside its address; `Capabi
 | `Groups` | `groups.list`, 200 a page |
 | `Group` | `groups.get` |
 | `Members` | `members.list`, `includeDerivedMembership=false`, 200 a page |
-| `GroupsOf` | `groups.list` with `userKey`; unknown key is `absent` |
+| `GroupsOf` | the person, then `groups.list` with `userKey`; a key that is no person's, a group's address included, is `absent` |
 
 - `Suspended` is true for a suspended and for an archived account.
 - `Aliases` are `aliases`, `nonEditableAliases` and the addresses of the `emails` block. The last can hold addresses of other domains.
@@ -40,4 +40,4 @@ An account's id is the directory's user id, returned beside its address; `Capabi
 - `users.get` answering 400 "Type not supported: userKey" (a group or a resource) is `ErrNoSuchPerson`.
 - A 403 whose reason is `rateLimitExceeded`, `userRateLimitExceeded` or `quotaExceeded` is throttling. `dailyLimitExceeded` is `ErrRateLimited` too and is not retried.
 - A 404 is an absence only with the reason `notFound`; any other 404 is `ErrUnavailable`. An answer of the token endpoint is never an absence.
-- A listing whose `kind` is not the expected one is an error.
+- A listing whose `kind` is not the expected one is an error, and so is a listing of people with nobody in it: the account that reads is one.

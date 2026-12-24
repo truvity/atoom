@@ -45,10 +45,19 @@ func (d *Directory) Tenant(ctx context.Context) (directory.Tenant, error) {
 	return out, nil
 }
 
-// GroupsOf implements directory.Directory: the groups one person is a direct member of. Without Member.Read.Hidden, Graph may leave
-// out groups of hidden membership here; Members and so the port's ListGroups refuse such a group.
+// GroupsOf implements directory.Directory: the groups one person is a direct member of. Without Member.Read.Hidden, Graph leaves
+// out groups of hidden membership and says nothing of it, so without [Options.ReadsHiddenMembers] the call is not allowed.
 func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group, error) {
 	const op = "list the groups of a person"
+	if _, err := normalize(op, key); err != nil {
+		return nil, err
+	}
+	if !d.hidden {
+		return nil, &directory.Error{
+			Op: op, Kind: directory.ErrNotAllowed,
+			Message: "the driver is not said to read hidden members, so the groups of a person may be short",
+		}
+	}
 	p, err := d.Person(ctx, key)
 	if err != nil {
 		return nil, err
@@ -67,6 +76,10 @@ func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group
 		default:
 			// A directory role or an administrative unit is no group.
 			return nil
+		}
+		// Without the permission to read groups Graph gives the type and the id alone.
+		if m.DisplayName == "" {
+			return &directory.Error{Op: op, Kind: directory.ErrNotAllowed, Message: "a group cannot be read: is GroupMember.Read.All granted?"}
 		}
 		g, err := asGroup(op, m.group)
 		out = append(out, g)

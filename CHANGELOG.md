@@ -9,7 +9,7 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 ### Added
 
-- **`directory`: a new port, a company directory, read only** (record 0062, proposed; `atoom.directory.v1alpha1.DirectoryService`): the tenant, accounts, groups, their direct members and whether an account is suspended. The drivers `directory/google` (Google Workspace), `directory/entra` (Microsoft Entra, not run against a real tenant) and `directory/memory`, the conformance kit `directory/conformance`, Go stubs and the Rust crate `atoom-directory`. Nested groups are reported and not followed. No driver is in the release table. See [the directory port](directory/docs/directory-port.md).
+- **`directory`: a new port, a company directory, read only** (record 0062, proposed; `atoom.directory.v1alpha1.DirectoryService`): the tenant, accounts, groups, their direct members and whether an account is suspended. The drivers `directory/google` (Google Workspace), `directory/entra` (Microsoft Entra, not run against a real tenant) and `directory/memory`, the conformance kit `directory/conformance`, Go stubs and the Rust crate `atoom-directory`. Nested groups are reported and not followed. The Entra driver lists the groups of an account only for a host that reads hidden members. No driver is in the release table. See [the directory port](directory/docs/directory-port.md).
 
 ## v0.25.0 - 2026-12-24
 

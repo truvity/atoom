@@ -39,7 +39,41 @@ type HandlerOptions struct {
 	MaxGroupMembers int
 	// Connect options of the handler: interceptors, for one.
 	Connect []connect.HandlerOption
+	// OnError, when set, is told of every failure of the driver behind a refusal, which the port itself does not carry: for the
+	// host's log. procedure is the call's (directoryv1alpha1connect.DirectoryServiceGetGroupProcedure). err matches the error kinds
+	// of this package, and an [*Error] in it has the operation, the status and the provider's code and message; the cause below it
+	// is dropped, and so is an error of no kind, whose text is the host's or another library's. It holds no credential and no token.
+	// It can hold what the provider said about an account. It runs on the goroutine of the call and must not block.
+	OnError func(ctx context.Context, procedure string, err error)
 }
+
+// report tells the host of a driver's failure, without the causes below it.
+func (s *service) report(ctx context.Context, procedure string, err error) {
+	if s.o.OnError != nil {
+		s.o.OnError(ctx, procedure, scrub(err))
+	}
+}
+
+var errDriver = errors.New("directory: the driver failed")
+
+func scrub(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		c := *e
+		c.Err = nil
+		return &c
+	}
+	for _, known := range []error{
+		ErrNoSuchPerson, ErrNoSuchGroup, ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid, context.Canceled, context.DeadlineExceeded, errPanic,
+	} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	return errDriver
+}
+
+var errPanic = errors.New("directory: the driver panicked")
 
 // NewHandler serves a driver as the port DirectoryService and returns the path and the handler. Join it to a client in one process
 // with socket.InProcess, or serve it on a UNIX socket with socket.Serve.
@@ -68,11 +102,23 @@ func refuse(err error, field string) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		return connect.NewError(connect.CodeDeadlineExceeded, errors.New("deadline exceeded"))
 	}
-	var e *Error
-	if errors.As(err, &e) && e.Status == http.StatusBadRequest {
-		return refusal.New(connect.CodeInvalidArgument, ReasonSchema, field)
-	}
 	return refusal.New(connect.CodeUnavailable, ReasonEngine, "")
+}
+
+// refuseRead is the refusal of a read of one thing.
+func (s *service) refuseRead(ctx context.Context, procedure string, err error, field string) error {
+	s.report(ctx, procedure, err)
+	return refuse(err, field)
+}
+
+// refuseList is the refusal of a list and of the tenant. They ask about nothing the caller named, so nothing that goes wrong in
+// them is an absence or a fault of the request.
+func (s *service) refuseList(ctx context.Context, procedure string, err error) error {
+	s.report(ctx, procedure, err)
+	if errors.Is(err, ErrNoSuchPerson) || errors.Is(err, ErrNoSuchGroup) || errors.Is(err, ErrInvalid) {
+		return refusal.New(connect.CodeUnavailable, ReasonEngine, "")
+	}
+	return refuse(err, "")
 }
 
 // key is the driver's key of a reference: an id has no "@" and an address has one.
@@ -108,11 +154,7 @@ func (s *service) Capabilities(context.Context, *connect.Request[v1.Capabilities
 func (s *service) GetTenant(ctx context.Context, _ *connect.Request[v1.GetTenantRequest]) (*connect.Response[v1.GetTenantResponse], error) {
 	t, err := s.d.Tenant(ctx)
 	if err != nil {
-		// Whatever was not found on the way, it is not a person the caller asked about.
-		if errors.Is(err, ErrNoSuchPerson) {
-			return nil, refusal.New(connect.CodeUnavailable, ReasonEngine, "")
-		}
-		return nil, refuse(err, "")
+		return nil, s.refuseList(ctx, directoryv1alpha1connect.DirectoryServiceGetTenantProcedure, err)
 	}
 	return connect.NewResponse(&v1.GetTenantResponse{Id: t.ID, Domains: t.Domains}), nil
 }
@@ -124,7 +166,7 @@ func (s *service) GetAccount(ctx context.Context, r *connect.Request[v1.GetAccou
 	}
 	p, err := s.d.Person(ctx, k)
 	if err != nil {
-		return nil, refuse(err, "account")
+		return nil, s.refuseRead(ctx, directoryv1alpha1connect.DirectoryServiceGetAccountProcedure, err, "account")
 	}
 	return connect.NewResponse(&v1.GetAccountResponse{Account: account(p)}), nil
 }
@@ -134,13 +176,14 @@ func (s *service) GetGroup(ctx context.Context, r *connect.Request[v1.GetGroupRe
 	if err != nil {
 		return nil, err
 	}
+	const procedure = directoryv1alpha1connect.DirectoryServiceGetGroupProcedure
 	g, err := s.d.Group(ctx, k)
 	if err != nil {
-		return nil, refuse(err, "group")
+		return nil, s.refuseRead(ctx, procedure, err, "group")
 	}
 	members, err := s.d.Members(ctx, g.ID)
 	if err != nil {
-		return nil, refuse(err, "group")
+		return nil, s.refuseRead(ctx, procedure, err, "group")
 	}
 	if s.o.MaxGroupMembers > 0 && len(members) > s.o.MaxGroupMembers {
 		return nil, refusal.New(connect.CodeFailedPrecondition, ReasonBound, "group")
@@ -154,7 +197,7 @@ func (s *service) ListAccounts(ctx context.Context, _ *connect.Request[v1.ListAc
 	}
 	people, err := s.d.People(ctx)
 	if err != nil {
-		return listRefuse(err)
+		return s.refuseList(ctx, directoryv1alpha1connect.DirectoryServiceListAccountsProcedure, err)
 	}
 	for chunk := range slices.Chunk(people, accountsPerMessage) {
 		m := &v1.ListAccountsResponse{}
@@ -168,27 +211,20 @@ func (s *service) ListAccounts(ctx context.Context, _ *connect.Request[v1.ListAc
 	return nil
 }
 
-// listRefuse: a list has no subject, so nothing that goes wrong in it is an absence.
-func listRefuse(err error) error {
-	if errors.Is(err, ErrNoSuchPerson) || errors.Is(err, ErrNoSuchGroup) {
-		return refusal.New(connect.CodeUnavailable, ReasonEngine, "")
-	}
-	return refuse(err, "")
-}
-
 func (s *service) ListGroups(ctx context.Context, _ *connect.Request[v1.ListGroupsRequest], out *connect.ServerStream[v1.ListGroupsResponse]) error {
 	if err := s.lists(); err != nil {
 		return err
 	}
+	const procedure = directoryv1alpha1connect.DirectoryServiceListGroupsProcedure
 	groups, err := s.d.Groups(ctx)
 	if err != nil {
-		return listRefuse(err)
+		return s.refuseList(ctx, procedure, err)
 	}
 	// A batch of groups is read at once and sent in the directory's order; the first failure ends the stream.
 	for batch := range slices.Chunk(groups, groupReaders) {
 		members, err := s.membersOf(ctx, batch)
 		if err != nil {
-			return listRefuse(err)
+			return s.refuseList(ctx, procedure, err)
 		}
 		for i, g := range batch {
 			rest := members[i]
@@ -215,6 +251,12 @@ func (s *service) membersOf(ctx context.Context, groups []Group) ([][]Member, er
 	for i, g := range groups {
 		go func() {
 			defer func() { done <- struct{}{} }()
+			// net/http recovers a panic of the call's own goroutine only: one here would end the host's process.
+			defer func() {
+				if recover() != nil {
+					cancel(errPanic)
+				}
+			}()
 			members, err := s.d.Members(ctx, g.ID)
 			if err != nil {
 				cancel(err)
@@ -242,7 +284,7 @@ func (s *service) ListGroupsOf(ctx context.Context, r *connect.Request[v1.ListGr
 	}
 	groups, err := s.d.GroupsOf(ctx, k)
 	if err != nil {
-		return nil, refuse(err, "account")
+		return nil, s.refuseRead(ctx, directoryv1alpha1connect.DirectoryServiceListGroupsOfProcedure, err, "account")
 	}
 	m := &v1.ListGroupsOfResponse{}
 	for _, g := range groups {

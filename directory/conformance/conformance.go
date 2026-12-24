@@ -1,7 +1,8 @@
 // Package conformance is the conformance kit of the directory port: the cases a driver of
 // atoom.directory.v1alpha1.DirectoryService is held to, through a client of the port. The driver under test holds the content of
-// atoom.id/directory/fixture: [atoom.id/directory/fixture.New], or WithGuest when its directory has guests. Cases that need a
-// failure to be ordered, or a lower limit, are skipped when the [Harness] cannot do that, as over a socket alone.
+// atoom.id/directory/fixture: [atoom.id/directory/fixture.New], with WithGuest when its directory has guests and WithEveryone
+// when it has a member that stands for everyone. Cases that need a failure to be ordered, or a lower limit, are skipped when the
+// [Harness] cannot do that, as over a socket alone: a run with skipped cases does not show what they are about.
 package conformance
 
 import (
@@ -45,8 +46,11 @@ const (
 	Down Failure = iota
 	// Refused orders that the directory refuses the driver.
 	Refused
-	// BrokenList orders that a list fails after it has begun.
+	// BrokenList orders that a list fails after it has begun: of accounts, of the members of a group, and of the groups of an
+	// account.
 	BrokenList
+	// Throttled orders that the directory answers "too many requests" for as long as the driver asks.
+	Throttled
 )
 
 // Harness is one driver under test.
@@ -54,6 +58,8 @@ type Harness struct {
 	Client Client
 	// Guests says that the driver's content is fixture.WithGuest.
 	Guests bool
+	// Everyone says that the driver's content is fixture.WithEveryone.
+	Everyone bool
 	// Break orders a failure; nil when the host cannot.
 	Break func(Failure)
 	// Limited is the same driver served with HandlerOptions.MaxGroupMembers; nil when the host cannot.
@@ -92,6 +98,9 @@ func Run(ctx context.Context, open func() (Harness, error)) []Result {
 		if h.Guests {
 			want = fixture.WithGuest()
 		}
+		if h.Everyone {
+			want = fixture.WithEveryone(want)
+		}
 		err = c.run(ctx, h, want)
 		if errors.Is(err, errSkip) {
 			r.Skipped = true
@@ -122,6 +131,9 @@ var suite = []testCase{
 	}},
 	{"a directory that refuses the driver: denied", func(ctx context.Context, h Harness, _ fixture.Fixture) error {
 		return caseFailing(ctx, h, Refused, connect.CodePermissionDenied, directory.ReasonDenied)
+	}},
+	{"a throttled directory: engine, never absent", func(ctx context.Context, h Harness, _ fixture.Fixture) error {
+		return caseFailing(ctx, h, Throttled, connect.CodeUnavailable, directory.ReasonEngine)
 	}},
 	{"a group over the host's limit is refused, never cut: bound", caseBound},
 	{"an optional call that is not served: rule", caseRule},
@@ -282,8 +294,10 @@ func members(g *v1.Group) []string {
 
 func sameGroup(got *v1.Group, want directory.Group, of []directory.Member) error {
 	kinds := map[directory.MemberKind]v1.MemberKind{
-		directory.KindPerson: v1.MemberKind_MEMBER_KIND_ACCOUNT,
-		directory.KindGroup:  v1.MemberKind_MEMBER_KIND_GROUP,
+		directory.KindPerson:   v1.MemberKind_MEMBER_KIND_ACCOUNT,
+		directory.KindGroup:    v1.MemberKind_MEMBER_KIND_GROUP,
+		directory.KindEveryone: v1.MemberKind_MEMBER_KIND_EVERYONE,
+		directory.KindOther:    v1.MemberKind_MEMBER_KIND_OTHER,
 	}
 	var expected []string
 	for _, m := range of {
@@ -313,12 +327,13 @@ func caseGroups(ctx context.Context, h Harness, want fixture.Fixture) error {
 }
 
 func caseGroup(ctx context.Context, h Harness, want fixture.Fixture) error {
-	for _, key := range []string{fixture.Eng, "eng@example.com"} {
+	for key, id := range map[string]string{fixture.Eng: fixture.Eng, "eng@example.com": fixture.Eng, fixture.Mixed: fixture.Mixed} {
 		g, err := getGroup(ctx, h.Client, ref(key))
 		if err != nil {
 			return fmt.Errorf("%s: %w", key, err)
 		}
-		if err := sameGroup(g, want.Groups[1], want.Members[fixture.Eng]); err != nil {
+		i := slices.IndexFunc(want.Groups, func(w directory.Group) bool { return w.ID == id })
+		if err := sameGroup(g, want.Groups[i], want.Members[id]); err != nil {
 			return err
 		}
 	}
@@ -333,8 +348,8 @@ func caseGroupsOf(ctx context.Context, h Harness, _ fixture.Fixture) error {
 	// Cy is in ops, and ops is in eng: eng does not reach Cy.
 	for key, want := range map[string][]string{
 		"cy@example.com":         {"ops@example.com"},
-		fixture.Active:           {"eng@example.com"},
-		"a.lovelace@example.com": {"eng@example.com"},
+		fixture.Active:           {"eng@example.com", "ops@example.com"},
+		"a.lovelace@example.com": {"eng@example.com", "ops@example.com"},
 	} {
 		groups, err := groupsOf(ctx, h.Client, ref(key))
 		if err != nil {
@@ -380,7 +395,13 @@ func caseBroken(ctx context.Context, h Harness, _ fixture.Fixture) error {
 	if len(groups) != 0 {
 		return errors.New("a part of the groups was returned")
 	}
-	return errors.Join(first, refused("ListGroups", err, connect.CodeUnavailable, directory.ReasonEngine))
+	// A group whose members stop part way, and an account whose groups do.
+	_, one := getGroup(ctx, h.Client, byID(fixture.Eng))
+	_, of := groupsOf(ctx, h.Client, byID(fixture.Active))
+	return errors.Join(first,
+		refused("ListGroups", err, connect.CodeUnavailable, directory.ReasonEngine),
+		refused("GetGroup", one, connect.CodeUnavailable, directory.ReasonEngine),
+		refused("ListGroupsOf", of, connect.CodeUnavailable, directory.ReasonEngine))
 }
 
 // caseFailing: under a failure every call refuses with the one code and reason, and none says absent.

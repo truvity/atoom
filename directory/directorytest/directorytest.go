@@ -25,6 +25,7 @@ const (
 	Another   = fixture.Another
 	Eng       = fixture.Eng
 	Ops       = fixture.Ops
+	Mixed     = fixture.Mixed
 	Empty     = fixture.Empty
 )
 
@@ -131,14 +132,14 @@ func Run(t *testing.T, factory Factory) {
 
 	t.Run("direct members only, a nested group is visible and not followed", func(t *testing.T) {
 		d := open(t).Directory
-		for _, key := range []string{Eng, "eng@example.com"} {
+		for key, id := range map[string]string{Eng: Eng, "eng@example.com": Eng, Ops: Ops, Mixed: Mixed} {
 			got, err := d.Members(ctx, key)
 			if err != nil {
 				t.Fatalf("%s: %v", key, err)
 			}
 			slices.SortFunc(got, func(a, b directory.Member) int { return strings.Compare(a.ID, b.ID) })
-			if !slices.Equal(got, fx.Members[Eng]) {
-				t.Fatalf("%s: members = %+v, want %+v", key, got, fx.Members[Eng])
+			if !slices.Equal(got, fx.Members[id]) {
+				t.Fatalf("%s: members = %+v, want %+v", key, got, fx.Members[id])
 			}
 		}
 	})
@@ -168,6 +169,9 @@ func Run(t *testing.T, factory Factory) {
 			if _, err := d.Members(ctx, key); err == nil || errors.Is(err, directory.ErrNoSuchGroup) {
 				t.Errorf("Members(%q): %v", key, err)
 			}
+			if _, err := d.GroupsOf(ctx, key); err == nil || errors.Is(err, directory.ErrNoSuchPerson) {
+				t.Errorf("GroupsOf(%q): %v", key, err)
+			}
 		}
 	})
 
@@ -187,14 +191,17 @@ func Run(t *testing.T, factory Factory) {
 		if h.WithTokens == nil {
 			t.Skip("the driver has no token")
 		}
+		failures := []error{directory.ErrNoSuchPerson, directory.ErrNoSuchGroup, directory.ErrInvalid}
 		for _, status := range []int{400, 404, 429, 503} {
-			source := func(context.Context) (string, error) {
-				return "", &directory.Error{Op: "get an access token", Status: status}
-			}
+			failures = append(failures, &directory.Error{Op: "get an access token", Status: status})
+		}
+		for _, failure := range failures {
+			source := func(context.Context) (string, error) { return "", failure }
 			for name, call := range calls(h.WithTokens(source)) {
 				err := call(ctx)
-				if err == nil || errors.Is(err, directory.ErrNoSuchPerson) || errors.Is(err, directory.ErrNoSuchGroup) {
-					t.Errorf("%d, %s: %v, want an error that is not an absence", status, name, err)
+				if err == nil || errors.Is(err, directory.ErrNoSuchPerson) || errors.Is(err, directory.ErrNoSuchGroup) ||
+					errors.Is(err, directory.ErrInvalid) {
+					t.Errorf("%v, %s: %v, want an error that is not an absence", failure, name, err)
 				}
 			}
 		}
@@ -203,14 +210,19 @@ func Run(t *testing.T, factory Factory) {
 	faults(t, open)
 }
 
-// calls are the five calls of the contract, each giving its error, and failing the test of a non-empty answer beside an error.
+// calls are the seven calls of the contract, each giving its error, and failing the test of a non-empty answer beside an error.
 func calls(d directory.Directory) map[string]func(context.Context) error {
 	return map[string]func(context.Context) error{
-		"People":  func(ctx context.Context) error { v, err := d.People(ctx); return nothingBeside(len(v), err) },
-		"Groups":  func(ctx context.Context) error { v, err := d.Groups(ctx); return nothingBeside(len(v), err) },
-		"Members": func(ctx context.Context) error { v, err := d.Members(ctx, Eng); return nothingBeside(len(v), err) },
-		"Person":  func(ctx context.Context) error { _, err := d.Person(ctx, Active); return err },
-		"Group":   func(ctx context.Context) error { _, err := d.Group(ctx, Eng); return err },
+		"Tenant": func(ctx context.Context) error {
+			v, err := d.Tenant(ctx)
+			return nothingBeside(len(v.ID)+len(v.Domains), err)
+		},
+		"GroupsOf": func(ctx context.Context) error { v, err := d.GroupsOf(ctx, Active); return nothingBeside(len(v), err) },
+		"People":   func(ctx context.Context) error { v, err := d.People(ctx); return nothingBeside(len(v), err) },
+		"Groups":   func(ctx context.Context) error { v, err := d.Groups(ctx); return nothingBeside(len(v), err) },
+		"Members":  func(ctx context.Context) error { v, err := d.Members(ctx, Eng); return nothingBeside(len(v), err) },
+		"Person":   func(ctx context.Context) error { _, err := d.Person(ctx, Active); return err },
+		"Group":    func(ctx context.Context) error { _, err := d.Group(ctx, Eng); return err },
 	}
 }
 
@@ -254,7 +266,7 @@ func faults(t *testing.T, open func(*testing.T) Harness) {
 		t.Run(name+", so the list is an error", func(t *testing.T) {
 			d := armed(t, f)
 			for name, call := range calls(d) {
-				if name == "Person" || name == "Group" {
+				if name == "Person" || name == "Group" || name == "Tenant" { // one thing, one answer
 					continue
 				}
 				if err := call(ctx); errors.Is(err, errPartial) || !only(err, directory.ErrUnavailable) {

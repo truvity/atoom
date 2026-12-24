@@ -36,12 +36,18 @@ func answer(body string) http.HandlerFunc {
 func TestConformance(t *testing.T) {
 	directorytest.Run(t, func(t *testing.T, f directorytest.Fixture) directorytest.Harness {
 		s := entratest.New(t, f)
-		with := func(tokens directory.TokenSource) directory.Directory {
+		// The groups of a person are answered only by a host that reads hidden memberships.
+		options := func() entra.Options {
 			o := s.Options()
+			o.ReadsHiddenMembers = true
+			return o
+		}
+		with := func(tokens directory.TokenSource) directory.Directory {
+			o := options()
 			o.Tokens = tokens
 			return open(t, o)
 		}
-		return directorytest.Harness{Directory: open(t, s.Options()), Inject: s.Inject, WithTokens: with}
+		return directorytest.Harness{Directory: open(t, options()), Inject: s.Inject, WithTokens: with}
 	})
 }
 
@@ -115,7 +121,7 @@ func TestHiddenMembership(t *testing.T) {
 		o := s.Options()
 		o.ReadsHiddenMembers = reads
 		got, err := open(t, o).Members(context.Background(), directorytest.Ops)
-		if reads && (err != nil || len(got) != 1) {
+		if reads && (err != nil || len(got) != 2) {
 			t.Errorf("reads hidden: %v, %v", got, err)
 		}
 		if !reads && (!errors.Is(err, directory.ErrNotAllowed) || got != nil) {

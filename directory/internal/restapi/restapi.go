@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"atoom.id/directory"
+	"atoom.id/directory/internal/rejected"
 )
 
 const (
@@ -85,14 +86,21 @@ func New(cfg Config) (*Client, error) {
 	if l.MaxDelay <= 0 {
 		l.MaxDelay = defaultMaxDelay
 	}
-	hc := &http.Client{Timeout: defaultTimeout}
-	if cfg.HTTPClient != nil {
-		c := *cfg.HTTPClient
-		hc = &c
+	return &Client{cfg: cfg, base: base, http: Bounded(cfg.HTTPClient), slots: make(chan struct{}, l.Concurrency)}, nil
+}
+
+// Bounded is a copy of the host's client, or a new one for nil, as this package uses it. No request waits without end, whatever
+// the host's client says, and a redirect is never followed: a token goes to the configured host and nowhere else.
+func Bounded(host *http.Client) *http.Client {
+	c := &http.Client{}
+	if host != nil {
+		*c = *host
 	}
-	// A redirect is never followed: the token goes to the configured host and nowhere else.
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{cfg: cfg, base: base, http: hc, slots: make(chan struct{}, l.Concurrency)}, nil
+	if c.Timeout <= 0 {
+		c.Timeout = defaultTimeout
+	}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
 }
 
 // URL is the base URL with the path segments added, each escaped, and the query.
@@ -124,6 +132,10 @@ func Pages(op string, read func(next string) (string, error)) error {
 	next := ""
 	for range maxPages {
 		n, err := read(next)
+		// Only the first request holds what the caller asked: a later page that the provider calls wrong is a broken listing.
+		if err != nil && next != "" && errors.Is(err, directory.ErrInvalid) {
+			return Broken(op, "a later page was refused")
+		}
 		if err != nil {
 			return err
 		}
@@ -150,21 +162,27 @@ func NotFound(err error) bool {
 
 // Get reads one JSON document into out. It retries throttling, server errors and lost connections.
 func (c *Client) Get(ctx context.Context, op string, u *url.URL, out any) error {
-	select {
-	case c.slots <- struct{}{}:
-	case <-ctx.Done():
-		return canceled(ctx, op)
-	}
-	// The slot is held over the backoff too: a throttled driver must not start other requests in the gap.
-	defer func() { <-c.slots }()
-
+	refreshed := false
 	for attempt := 1; ; attempt++ {
-		wait, err := c.once(ctx, op, u, out)
+		// A slot is held for one request and not over a wait: a list that is throttled must not hold up a read of one thing.
+		select {
+		case c.slots <- struct{}{}:
+		case <-ctx.Done():
+			return canceled(ctx, op)
+		}
+		token, wait, err := c.once(ctx, op, u, out)
+		<-c.slots
+		var e *directory.Error
 		switch {
 		case ctx.Err() != nil:
 			return canceled(ctx, op)
 		case err == nil:
 			return nil
+		case !refreshed && token != "" && errors.As(err, &e) && e.Status == http.StatusUnauthorized:
+			// The token may have been revoked before its time: tell the source, and try once with what it gives then.
+			refreshed, ctx = true, rejected.With(ctx, token)
+			attempt--
+			continue
 		case wait < 0 || attempt >= c.cfg.Limits.Attempts:
 			return err
 		}
@@ -194,24 +212,42 @@ func (c *Client) backoff(attempt int) time.Duration {
 	return min(d, c.cfg.Limits.MaxDelay)
 }
 
-// once sends the request one time. The returned wait is negative for a failure that is not retried, 0 for one retried after the
-// backoff, and the provider's Retry-After otherwise.
-func (c *Client) once(ctx context.Context, op string, u *url.URL, out any) (time.Duration, error) {
+// once sends the request one time and gives the token it used. The returned wait is negative for a failure that is not retried, 0
+// for one retried after the backoff, and the provider's Retry-After otherwise.
+func (c *Client) once(ctx context.Context, op string, u *url.URL, out any) (string, time.Duration, error) {
 	token, err := c.cfg.Tokens(ctx)
 	if err != nil {
-		// A source that itself reads a directory could hand on an absence; it is not one here.
-		if errors.Is(err, errAbsent) {
-			return -1, &directory.Error{Op: op, Message: "the token source failed"}
-		}
-		var de *directory.Error
-		if errors.As(err, &de) {
-			return -1, fmt.Errorf("directory: %s: %w", op, err)
-		}
-		return -1, &directory.Error{Op: op, Message: "the token source failed", Err: err}
+		wait, err := tokenFailure(op, err)
+		return "", wait, err
 	}
 	if token == "" {
-		return -1, &directory.Error{Op: op, Message: "the token source gave an empty token"}
+		return "", -1, &directory.Error{Op: op, Message: "the token source gave an empty token"}
 	}
+	wait, err := c.send(ctx, op, token, u, out)
+	return token, wait, err
+}
+
+// tokenFailure is the error of a token source. Throttling and an endpoint that is not reachable are tried again.
+func tokenFailure(op string, err error) (time.Duration, error) {
+	// A source that itself reads a directory could hand on what says something about a person or a group, or about the request.
+	// None of that is so here, so the cause is dropped.
+	for _, not := range []error{errAbsent, directory.ErrNoSuchPerson, directory.ErrNoSuchGroup, directory.ErrInvalid} {
+		if errors.Is(err, not) {
+			return -1, &directory.Error{Op: op, Message: "the token source failed"}
+		}
+	}
+	wait := time.Duration(-1)
+	if errors.Is(err, directory.ErrRateLimited) || errors.Is(err, directory.ErrUnavailable) {
+		wait = 0
+	}
+	var de *directory.Error
+	if errors.As(err, &de) {
+		return wait, fmt.Errorf("directory: %s: %w", op, err)
+	}
+	return wait, &directory.Error{Op: op, Message: "the token source failed", Err: err}
+}
+
+func (c *Client) send(ctx context.Context, op, token string, u *url.URL, out any) (time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return -1, &directory.Error{Op: op, Message: "cannot build the request"}
@@ -271,6 +307,9 @@ func (c *Client) refusal(op, token string, resp *http.Response, body []byte) (ti
 		} else {
 			e.Kind = directory.ErrUnavailable
 		}
+	case status == http.StatusBadRequest && e.Code != "":
+		// The provider's own error format: it read the request and calls it wrong. A 400 from anything else on the way says nothing.
+		e.Kind = directory.ErrInvalid
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Kind = directory.ErrNotAllowed
 	case status >= http.StatusInternalServerError:

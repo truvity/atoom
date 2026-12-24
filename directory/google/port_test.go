@@ -16,9 +16,10 @@ import (
 func TestPortConformance(t *testing.T) {
 	faults := map[conformance.Failure]directorytest.Fault{
 		conformance.Down: directorytest.Down, conformance.Refused: directorytest.Refuse, conformance.BrokenList: directorytest.FailLaterPage,
+		conformance.Throttled: directorytest.ThrottleAlways,
 	}
 	for _, r := range conformance.Run(context.Background(), func() (conformance.Harness, error) {
-		s := googletest.New(t, fixture.New())
+		s := googletest.New(t, fixture.WithEveryone(fixture.New()))
 		d, err := google.New(s.Options())
 		if err != nil {
 			return conformance.Harness{}, err
@@ -26,8 +27,8 @@ func TestPortConformance(t *testing.T) {
 		client, stop := conformance.InProcess(d, directory.HandlerOptions{})
 		t.Cleanup(stop)
 		return conformance.Harness{
-			Client: client,
-			Break:  func(f conformance.Failure) { s.Inject(faults[f]) },
+			Client: client, Everyone: true,
+			Break: func(f conformance.Failure) { s.Inject(faults[f]) },
 			Limited: func(n int) conformance.Client {
 				c, stop := conformance.InProcess(d, directory.HandlerOptions{MaxGroupMembers: n})
 				t.Cleanup(stop)

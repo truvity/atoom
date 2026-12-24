@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"atoom.id/directory"
+	"atoom.id/directory/internal/rejected"
+	"atoom.id/directory/internal/restapi"
 )
 
 const (
@@ -140,12 +142,7 @@ func sign(k *rsa.PrivateKey, kid string, claims map[string]any) (string, error) 
 // cached keeps one access token until shortly before it expires. One request for a new one is in flight at a time, and a caller
 // that waits for it leaves when its context ends.
 func cached(o TokenOptions, form func() (url.Values, error)) directory.TokenSource {
-	hc := &http.Client{Timeout: time.Minute}
-	if o.HTTPClient != nil {
-		c := *o.HTTPClient
-		hc = &c
-	}
-	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	hc := restapi.Bounded(o.HTTPClient)
 	lock := make(chan struct{}, 1)
 	var token string
 	var until time.Time
@@ -156,7 +153,7 @@ func cached(o TokenOptions, form func() (url.Values, error)) directory.TokenSour
 			return "", ctx.Err()
 		}
 		defer func() { <-lock }()
-		if token != "" && time.Now().Before(until) {
+		if token != "" && time.Now().Before(until) && !rejected.Is(ctx, token) {
 			return token, nil
 		}
 		values, err := form()

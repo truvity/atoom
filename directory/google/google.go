@@ -169,6 +169,10 @@ func (d *Directory) People(ctx context.Context) ([]directory.Person, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A Workspace has its administrator at least: no person at all is a broken answer, and would take everybody's access away.
+	if len(out) == 0 {
+		return nil, restapi.Broken(op, "the listing holds nobody")
+	}
 	return out, nil
 }
 

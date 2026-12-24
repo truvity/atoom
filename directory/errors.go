@@ -34,7 +34,7 @@ type Error struct {
 	// Code and Message are the provider's own, when it gave them, or the driver's message.
 	Code    string
 	Message string
-	// Kind is ErrNotAllowed, ErrRateLimited, ErrUnavailable or nil; errors.Is matches it.
+	// Kind is ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid or nil; errors.Is matches it.
 	Kind error
 	// Err is the cause, when there is one. Its text is not part of Error().
 	Err error

@@ -14,11 +14,13 @@ Services need the same answers from a company's directory: who the accounts are,
 
 - Read only: no call writes, and no driver asks for a write grant.
 - A full answer or a refusal; long lists are streams, and a stream that does not end cleanly is no answer.
-- Only the reason `absent` says that something is not there.
+- Only the reason `absent` says that something is not there. The reason `schema` is for a read of one thing; lists and the tenant answer `engine` to whatever the provider calls wrong.
+- Where a provider leaves something out without saying so, the driver refuses: Entra's groups of an account need the host's word that it reads hidden members.
+- The port carries nothing of a driver's error; the host of the handler can ask to be told of it, without its causes.
 - Permanent ids on every account, group and member; direct members only, a nested group reported as a member of kind group.
 - The host gives a driver its credential in code. A driver keeps none, asks for no consent and revokes nothing.
 - The drivers are `google`, `entra` and `memory`, each a module of its own. A driver implements one Go interface, and one handler in the port module serves it, so that the refusals are written once.
-- The conformance kit speaks to the port's client. Each driver's tests run it in process over a simulated directory; `just conformance` runs it over a UNIX socket against the served memory driver.
+- The conformance kit speaks to the port's client. Each driver's tests run it in process over a simulated directory; `just conformance` runs it over a UNIX socket against the served memory driver, where the cases that order a failure do not run.
 
 The contract starts at `v1alpha1`: a second consumer may change it.
 

@@ -87,6 +87,10 @@ func (d *Directory) customerID(ctx context.Context, op string) (string, error) {
 	if found.CustomerID == "" {
 		return "", restapi.Broken(op, "a person without a customer id")
 	}
+	// The lists ask for the configured customer: the tenant named must be that one.
+	if d.customer != myCustomer && found.CustomerID != d.customer {
+		return "", restapi.Broken(op, "the account is not of the configured customer")
+	}
 	return found.CustomerID, nil
 }
 
@@ -94,12 +98,13 @@ func (d *Directory) customerID(ctx context.Context, op string) (string, error) {
 // through another group is not among them.
 func (d *Directory) GroupsOf(ctx context.Context, key string) ([]directory.Group, error) {
 	const op = "list the groups of a person"
-	key, err := normalize(op, key)
+	// groups.list takes the address of a group too, and answers its parents: the key is first shown to be a person's.
+	p, err := d.Person(ctx, key)
 	if err != nil {
 		return nil, err
 	}
 	out := []directory.Group{}
-	query := url.Values{"userKey": {key}, "maxResults": {groupPage}}
+	query := url.Values{"userKey": {p.ID}, "maxResults": {groupPage}}
 	err = d.list(ctx, op, "admin#directory#groups", query, func(p page) error {
 		for _, g := range p.Groups {
 			group, err := asGroup(op, g)

@@ -3,6 +3,7 @@ package directory_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
@@ -58,7 +59,23 @@ func (d large) Tenant(context.Context) (directory.Tenant, error) {
 
 func serve(t *testing.T, d directory.Directory) directoryv1alpha1connect.DirectoryServiceClient {
 	t.Helper()
-	_, h := directory.NewHandler(d, directory.HandlerOptions{})
+	return serveWith(t, d, directory.HandlerOptions{})
+}
+
+func serveWith(t *testing.T, d directory.Directory, o directory.HandlerOptions) directoryv1alpha1connect.DirectoryServiceClient {
+	t.Helper()
+	_, h := directory.NewHandler(d, o)
+	return client(t, h)
+}
+
+func serveHandler(t *testing.T, s directoryv1alpha1connect.DirectoryServiceHandler) directoryv1alpha1connect.DirectoryServiceClient {
+	t.Helper()
+	_, h := directoryv1alpha1connect.NewDirectoryServiceHandler(s)
+	return client(t, h)
+}
+
+func client(t *testing.T, h http.Handler) directoryv1alpha1connect.DirectoryServiceClient {
+	t.Helper()
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	return directoryv1alpha1connect.NewDirectoryServiceClient(s.Client(), s.URL)
