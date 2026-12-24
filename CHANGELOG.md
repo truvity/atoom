@@ -5,6 +5,12 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+### Added
+
+- **`directory`, `directory/google`, `directory/entra`, `directory/memory`: a read-only company directory** (record 0062; new Go libraries, standard library only). People, groups, the direct members of a group and whether a person is suspended, from Google Workspace, Microsoft Entra or memory, with a conformance suite and simulated servers for tests. Nested groups are not followed. See [the directory contract](directory/docs/directory.md).
+
 ## v0.25.0 - 2026-12-24
 
 One version for the whole repository: every library is tagged 0.25.0, changed or not.

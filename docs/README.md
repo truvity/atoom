@@ -32,6 +32,10 @@ Each port page says what the port abstracts, its contract and what its kit prove
 - [index](../index/docs/index-port.md): a search index of an append-only log.
 - [destination](../destination/docs/destination-port.md): where a published document goes.
 
+## Libraries
+
+- [directory](../directory/docs/directory.md): a read-only company directory, with its drivers [google](../directory/google/README.md), [entra](../directory/entra/README.md) and [memory](../directory/memory/README.md).
+
 ## Blocks
 
 Each block page says what the block is built from and what its contract guarantees.

@@ -56,6 +56,7 @@ atoom/
     scoped/              a handler that keeps one tenant to one key prefix, over any driver, and scopedtest/, its test set (record 0043)
   source/  blob/  transport/  index/  destination/    the other ports, same shape
   policy/                the Cedar loader: Go module and Rust crate side by side, and the decision test set in testdata/ (record 0019)
+  directory/             a read-only company directory: a Go interface, its drivers google/, entra/ and memory/, and directorytest/ (record 0062)
   driver/                the registry: a host binds drivers by name, in process or over a socket, checked at start (record 0037)
   strictjson/            the strict JSON reader of a config document, with no engine: shared by policy, the state block and the key port's declaration of purposes (records 0052, 0058)
   blocks/                blocks, one directory each

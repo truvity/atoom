@@ -12,6 +12,10 @@ use (
 	./blocks/token
 	./common
 	./destination
+	./directory
+	./directory/entra
+	./directory/google
+	./directory/memory
 	./driver
 	./index
 	./key
@@ -103,3 +107,11 @@ replace atoom.id/transport v0.25.0 => ./transport
 replace atoom.id/transport/nats v0.25.0 => ./transport/nats
 
 replace atoom.id/transport/sqs v0.25.0 => ./transport/sqs
+
+replace atoom.id/directory v0.0.0 => ./directory
+
+replace atoom.id/directory/entra v0.0.0 => ./directory/entra
+
+replace atoom.id/directory/google v0.0.0 => ./directory/google
+
+replace atoom.id/directory/memory v0.0.0 => ./directory/memory
