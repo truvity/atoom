@@ -44,9 +44,16 @@ type Config struct {
 	Limits     directory.Limits
 	// ProviderError reads the provider's code and message from the body of a refusal.
 	ProviderError func(body []byte) (code, message string)
-	// Throttled says that a refusal whose status does not say so is throttling (may be nil).
-	Throttled func(status int, code string) bool
+	// Throttled says that a refusal whose status does not say so is throttling, and whether another try can help (may be nil).
+	Throttled func(status int, code string) (throttled, retry bool)
+	// Absent says whether a 404 with this provider code means "there is no such thing". Nil takes every 404 of the API; a 404 it
+	// does not take is ErrUnavailable.
+	Absent func(code string) bool
 }
+
+// errAbsent marks a refusal that is the API itself saying "there is no such thing". Only refusal sets it: a 404 from anywhere
+// else, such as the token endpoint, must never read as an absence.
+var errAbsent = errors.New("the API answered not found")
 
 // Client sends the requests of one driver.
 type Client struct {
@@ -136,10 +143,9 @@ func Broken(op, message string) error {
 	return &directory.Error{Op: op, Message: message, Kind: directory.ErrUnavailable}
 }
 
-// NotFound reports whether err is the provider's 404.
+// NotFound reports whether err is the API's own answer that there is no such thing.
 func NotFound(err error) bool {
-	var e *directory.Error
-	return errors.As(err, &e) && e.Status == http.StatusNotFound
+	return errors.Is(err, errAbsent)
 }
 
 // Get reads one JSON document into out. It retries throttling, server errors and lost connections.
@@ -193,6 +199,10 @@ func (c *Client) backoff(attempt int) time.Duration {
 func (c *Client) once(ctx context.Context, op string, u *url.URL, out any) (time.Duration, error) {
 	token, err := c.cfg.Tokens(ctx)
 	if err != nil {
+		// A source that itself reads a directory could hand on an absence; it is not one here.
+		if errors.Is(err, errAbsent) {
+			return -1, &directory.Error{Op: op, Message: "the token source failed"}
+		}
 		var de *directory.Error
 		if errors.As(err, &de) {
 			return -1, fmt.Errorf("directory: %s: %w", op, err)
@@ -246,9 +256,21 @@ func (c *Client) refusal(op, token string, resp *http.Response, body []byte) (ti
 		e.Code, e.Message = clean(code, token), clean(message, token)
 	}
 	retry := false
+	var throttled, again bool
+	if c.cfg.Throttled != nil {
+		throttled, again = c.cfg.Throttled(resp.StatusCode, e.Code)
+	}
 	switch status := resp.StatusCode; {
-	case status == http.StatusTooManyRequests || (c.cfg.Throttled != nil && c.cfg.Throttled(status, e.Code)):
+	case throttled:
+		retry, e.Kind = again, directory.ErrRateLimited
+	case status == http.StatusTooManyRequests:
 		retry, e.Kind = true, directory.ErrRateLimited
+	case status == http.StatusNotFound:
+		if c.cfg.Absent == nil || c.cfg.Absent(e.Code) {
+			e.Err = errAbsent
+		} else {
+			e.Kind = directory.ErrUnavailable
+		}
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		e.Kind = directory.ErrNotAllowed
 	case status >= http.StatusInternalServerError:

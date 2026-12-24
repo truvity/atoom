@@ -43,7 +43,16 @@ func TestConformance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return directorytest.Harness{Directory: d, Inject: s.Inject}
+		with := func(tokens directory.TokenSource) directory.Directory {
+			o := s.Options()
+			o.Tokens = tokens
+			d, err := google.New(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}
+		return directorytest.Harness{Directory: d, Inject: s.Inject, WithTokens: with}
 	})
 }
 

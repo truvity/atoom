@@ -26,7 +26,11 @@ const (
 	ScopeMembers = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
 )
 
-// Scopes returns the scopes of the driver.
+// ScopeDomains is needed by [Directory.Tenant] alone, to list the domains. It is not one of [Scopes]: with domain-wide delegation
+// one scope that was not granted refuses the whole token request.
+const ScopeDomains = "https://www.googleapis.com/auth/admin.directory.domain.readonly"
+
+// Scopes returns the scopes the calls of [directory.Directory] need.
 func Scopes() []string { return []string{ScopeUsers, ScopeGroups, ScopeMembers} }
 
 const (
@@ -72,7 +76,7 @@ func New(o Options) (*Directory, error) {
 	}
 	api, err := restapi.New(restapi.Config{
 		Tokens: o.Tokens, BaseURL: o.BaseURL, HTTPClient: o.HTTPClient, Limits: o.Limits,
-		ProviderError: providerError, Throttled: throttled,
+		ProviderError: providerError, Throttled: throttled, Absent: absent,
 	})
 	if err != nil {
 		return nil, err
@@ -326,14 +330,19 @@ func providerError(body []byte) (string, string) {
 	return code, v.Error.Message
 }
 
-// throttled: the Admin SDK says "rate limit" with a 403 too.
-func throttled(status int, reason string) bool {
-	if status != http.StatusForbidden {
-		return false
+// throttled: the Admin SDK says "rate limit" with a 403 too. A daily limit is not over before the next day, so it is not retried.
+func throttled(status int, reason string) (bool, bool) {
+	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
+		return false, false
 	}
 	switch reason {
 	case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded":
-		return true
+		return true, true
+	case "dailyLimitExceeded":
+		return true, false
 	}
-	return false
+	return false, false
 }
+
+// absent: only the API's own reason makes a 404 an absence. A 404 without it came from something else on the way.
+func absent(reason string) bool { return reason == "notFound" }

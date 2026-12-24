@@ -84,6 +84,9 @@ type Harness struct {
 	Directory directory.Directory
 	// Inject arms a fault. Nil for a driver that has no provider to fail; its cases are skipped.
 	Inject func(Fault)
+	// WithTokens is the driver over the same provider with another token source. Nil for a driver that has no token; its cases are
+	// skipped.
+	WithTokens func(directory.TokenSource) directory.Directory
 }
 
 // Factory returns a new harness over the fixture, with every listing longer than one page.
@@ -201,6 +204,24 @@ func Run(t *testing.T, factory Factory) {
 		for name, call := range calls(d) {
 			if err := call(cancelled); !errors.Is(err, context.Canceled) {
 				t.Errorf("%s: %v, want context.Canceled", name, err)
+			}
+		}
+	})
+
+	t.Run("a failing token source is never an absence", func(t *testing.T) {
+		h := open(t)
+		if h.WithTokens == nil {
+			t.Skip("the driver has no token")
+		}
+		for _, status := range []int{400, 404, 429, 503} {
+			source := func(context.Context) (string, error) {
+				return "", &directory.Error{Op: "get an access token", Status: status}
+			}
+			for name, call := range calls(h.WithTokens(source)) {
+				err := call(ctx)
+				if err == nil || errors.Is(err, directory.ErrNoSuchPerson) || errors.Is(err, directory.ErrNoSuchGroup) {
+					t.Errorf("%d, %s: %v, want an error that is not an absence", status, name, err)
+				}
 			}
 		}
 	})

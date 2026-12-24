@@ -36,7 +36,12 @@ func answer(body string) http.HandlerFunc {
 func TestConformance(t *testing.T) {
 	directorytest.Run(t, func(t *testing.T, f directorytest.Fixture) directorytest.Harness {
 		s := entratest.New(t, f)
-		return directorytest.Harness{Directory: open(t, s.Options()), Inject: s.Inject}
+		with := func(tokens directory.TokenSource) directory.Directory {
+			o := s.Options()
+			o.Tokens = tokens
+			return open(t, o)
+		}
+		return directorytest.Harness{Directory: open(t, s.Options()), Inject: s.Inject, WithTokens: with}
 	})
 }
 

@@ -33,6 +33,9 @@ type TokenOptions struct {
 	HTTPClient *http.Client
 	// TokenURL replaces the token endpoint (optional). Without it a service-account key uses the key's own token_uri.
 	TokenURL string
+	// Scopes are what a service-account key asks for; empty is [Scopes]. A host that calls [Directory.Tenant] adds
+	// [ScopeDomains], after granting it. A refresh token carries what was consented to, whatever is named here.
+	Scopes []string
 }
 
 // ServiceAccountKey returns a token source for a service-account key with domain-wide delegation: each token acts as subject, an
@@ -63,10 +66,14 @@ func ServiceAccountKey(keyJSON []byte, subject string, o TokenOptions) (director
 	if o.TokenURL == "" {
 		o.TokenURL = defaultTokenURL
 	}
+	if len(o.Scopes) == 0 {
+		o.Scopes = Scopes()
+	}
+	scopes := strings.Join(o.Scopes, " ")
 	return cached(o, func() (url.Values, error) {
 		now := time.Now()
 		assertion, err := sign(private, k.PrivateKeyID, map[string]any{
-			"iss": k.ClientEmail, "sub": subject, "scope": strings.Join(Scopes(), " "), "aud": o.TokenURL,
+			"iss": k.ClientEmail, "sub": subject, "scope": scopes, "aud": o.TokenURL,
 			"iat": now.Unix(), "exp": now.Add(time.Hour).Unix(),
 		})
 		if err != nil {

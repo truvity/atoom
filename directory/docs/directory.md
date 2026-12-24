@@ -33,6 +33,10 @@ A key is the provider's id or an email address: a key with `@` is an address. Th
 | `ErrRateLimited` | throttling outlasted the retries | later |
 | `ErrUnavailable` | no answer, a server error, or not a full answer | later |
 
+An absence is only the API's own answer: a failure of the token source or the token endpoint, whatever its status, is never one.
+
+A driver may have calls of its own beyond this contract: [`google`](../google/README.md) has `Tenant`, `GroupsOf` and `Probe`.
+
 An error is at most one of these. Anything else (a key that is no key, a request the provider calls wrong, an address that several people hold, an error of the host's own token source) says nothing about whether a person or group exists. `errors.As` with `*directory.Error` gives the operation, the HTTP status and the provider's code.
 
 The token request of the Google credentials is tried once: its failure is returned with its kind.

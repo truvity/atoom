@@ -36,12 +36,30 @@ type Server struct {
 	requests int
 	flying   int
 	most     int
+	customer string
+	domains  []Domain
+}
+
+// Domain is one domain of the simulated Workspace.
+type Domain struct {
+	Name     string
+	Verified bool
+}
+
+// CustomerID is the customer id of a new server, which has the verified domain example.com and the unverified unverified.example.
+const CustomerID = "C0example"
+
+// SetTenant replaces the customer id and the domains.
+func (s *Server) SetTenant(customerID string, domains ...Domain) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.customer, s.domains = customerID, domains
 }
 
 // New starts a server over the fixture and stops it when the test ends.
 func New(t testing.TB, fixture directorytest.Fixture) *Server {
 	t.Helper()
-	s := &Server{fixture: fixture}
+	s := &Server{fixture: fixture, customer: CustomerID, domains: []Domain{{"example.com", true}, {"unverified.example", false}}}
 	server := httptest.NewServer(s)
 	t.Cleanup(server.Close)
 	s.URL = server.URL
@@ -106,6 +124,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.flying++
 	s.most = max(s.most, s.flying)
 	fault, override, delay, fx := s.fault, s.override, s.delay, s.fixture
+	customer, domains := s.customer, s.domains
 	if fault == directorytest.ThrottleOnce {
 		s.fault = directorytest.NoFault
 	}
@@ -145,11 +164,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case override != nil:
 		override(w, r)
 	default:
-		serve(w, r, fx)
+		serve(w, r, fx, customer, domains)
 	}
 }
 
-func serve(w http.ResponseWriter, r *http.Request, fx directorytest.Fixture) {
+func serve(w http.ResponseWriter, r *http.Request, fx directorytest.Fixture, customer string, domains []Domain) {
 	group := func(key string) (directory.Group, bool) {
 		for _, g := range fx.Groups {
 			if g.ID == key || (g.Email != "" && g.Email == key) {
@@ -158,18 +177,51 @@ func serve(w http.ResponseWriter, r *http.Request, fx directorytest.Fixture) {
 		}
 		return directory.Group{}, false
 	}
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	// The path may carry the API's own root, as a client that only replaces the host sends it.
+	path := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"), "admin/directory/v1/")
+	parts := strings.Split(path, "/")
+	person := func(key string) (directory.Person, bool) {
+		for _, p := range fx.People {
+			if p.ID == key || p.Email == key || slices.Contains(p.Aliases, key) {
+				return p, true
+			}
+		}
+		return directory.Person{}, false
+	}
+	userKey := r.URL.Query().Get("userKey")
 	switch {
 	case len(parts) == 1 && parts[0] == "users":
 		page(w, r, "users", mapped(fx.People, userOf))
 	case len(parts) == 2 && parts[0] == "users":
-		for _, p := range fx.People {
-			if p.ID == parts[1] || p.Email == parts[1] || slices.Contains(p.Aliases, parts[1]) {
-				_ = json.NewEncoder(w).Encode(userOf(p))
-				return
-			}
+		if p, ok := person(parts[1]); ok {
+			out := userFields(p)
+			out["customerId"] = customer
+			_ = json.NewEncoder(w).Encode(out)
+			return
 		}
 		Error(w, http.StatusNotFound, "notFound", "Resource Not Found: userKey")
+	case len(parts) == 3 && parts[0] == "customer" && parts[2] == "domains":
+		list := []map[string]any{}
+		for _, d := range domains {
+			list = append(list, map[string]any{"domainName": d.Name, "verified": d.Verified})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "admin#directory#domains", "domains": list})
+	case len(parts) == 1 && parts[0] == "groups" && userKey != "":
+		p, known := person(userKey)
+		of := []directory.Group{}
+		for _, g := range fx.Groups {
+			for _, m := range fx.Members[g.ID] {
+				if m.ID == userKey || m.Email == userKey || (known && (m.ID == p.ID || m.Email == p.Email)) {
+					of, known = append(of, g), true
+					break
+				}
+			}
+		}
+		if !known {
+			Error(w, http.StatusNotFound, "notFound", "Resource Not Found: userKey")
+			return
+		}
+		page(w, r, "groups", mapped(of, groupOf))
 	case len(parts) == 1 && parts[0] == "groups":
 		page(w, r, "groups", mapped(fx.Groups, groupOf))
 	case len(parts) == 2 && parts[0] == "groups":
@@ -210,7 +262,9 @@ func mapped[T any](in []T, f func(T) any) []any {
 	return out
 }
 
-func userOf(p directory.Person) any {
+func userOf(p directory.Person) any { return userFields(p) }
+
+func userFields(p directory.Person) map[string]any {
 	return map[string]any{
 		"id": p.ID, "primaryEmail": p.Email, "suspended": p.Suspended, "aliases": p.Aliases,
 		"emails": []map[string]string{{"address": p.Email}},
