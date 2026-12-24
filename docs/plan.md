@@ -39,6 +39,9 @@ Built since 0.2.0, by release:
 - **0.22.0 (breaking):** second part of the hardening pass: a key driver that opens working keys and every host of a seal block harden their process ([record 0055](decisions/0055-a-key-driver-that-opens-working-keys-hardens-its-process.md), [record 0056](decisions/0056-a-process-that-hosts-a-seal-block-hardens-and-the-token-ring-keeps-its-limits.md)), and the declaration of purposes, DER signatures and large numbers are read strictly ([record 0057](decisions/0057-a-number-too-large-for-a-float-is-refused-by-both-readers.md), [record 0058](decisions/0058-the-declaration-of-purposes-is-read-strictly-and-a-der-signature-is-two-integers.md)).
 - **0.22.1:** fixes to the card driver `key/yubikey` (a card with empty key slots starts).
 - **0.22.2:** the Rust executables no longer grow in memory (their musl `malloc` did not reuse memory freed by another thread). No library changed.
+- **0.23.0:** a part of an id in the `state` block may hold a colon ([record 0060](decisions/0060-a-part-of-an-id-may-hold-a-colon.md)). No other library changed.
+- **0.24.0 (breaking):** every Go module is `atoom.id/<dir>` and Rust is fetched from `https://atoom.id/git` ([record 0061](decisions/0061-modules-are-named-under-atoom-id.md)).
+- **0.25.0:** the root layer of the key port answers with the key service's request id, a KMS access denial is `permission_denied`, and `key/software` has a lab root for development and lab hosts; a restarted seal block is told its revoked pairs again; a watcher of the file source reads a document only when it may have changed.
 
 Not built: the block `export`, the rest of the block `state`, the rest of `key/yubikey`, and the drivers marked planned. `ConfigBinding::trusted_source` and `config::check_dir_with_trust` of the state block remain as deprecated names of the plain path.
 
