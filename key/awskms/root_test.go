@@ -23,6 +23,7 @@ import (
 	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"atoom.id/key/purpose"
+	"atoom.id/key/requestid"
 )
 
 // rootPurposes is a host's declaration with a root, a minter that may only encrypt and a server that may only decrypt (one purpose of a
@@ -387,7 +388,8 @@ func digest256() []byte {
 }
 
 // What KMS says about a blob that does not open is the caller's refusal (invalid_argument, blob), whichever of the two answers it gives; an
-// access denial is the driver's internal/store as for every call, and the text of KMS is not the caller's.
+// access denial is permission_denied with the reason denied, on every call, and the text of KMS is not the caller's. Each refusal that
+// followed a call to KMS carries the request id of KMS's answer.
 func TestAnUnopenableBlobIsTheCallersAndADenialIsNot(t *testing.T) {
 	f := kmsfake.New()
 	addRoots(t, f, rootPurposes())
@@ -397,10 +399,17 @@ func TestAnUnopenableBlobIsTheCallersAndADenialIsNot(t *testing.T) {
 		_, err := c.Decrypt(context.Background(), connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: "root", Context: testContext(), Blob: enc.GetBlob()}))
 		return err
 	}
+	wantID := func(err error) {
+		t.Helper()
+		if id, ok := requestid.Of(err); !ok || id != f.LastRequestID() {
+			t.Errorf("the request id of the refusal is %q, %v; KMS answered %q", id, ok, f.LastRequestID())
+		}
+	}
 	for _, code := range []string{"InvalidCiphertextException", "IncorrectKeyException"} {
 		f.Fail("Decrypt", code)
 		err := req()
 		want(t, err, connect.CodeInvalidArgument, "blob")
+		wantID(err)
 		if strings.Contains(err.Error(), code) {
 			t.Errorf("the refusal carries what KMS said: %v", err)
 		}
@@ -408,22 +417,92 @@ func TestAnUnopenableBlobIsTheCallersAndADenialIsNot(t *testing.T) {
 	for _, tc := range []struct {
 		kmsCode string
 		want    connect.Code
+		reason  string
 	}{
-		{"AccessDeniedException", connect.CodeInternal},
-		{"ThrottlingException", connect.CodeUnavailable},
-		{"DisabledException", connect.CodeFailedPrecondition},
+		{"AccessDeniedException", connect.CodePermissionDenied, "denied"},
+		{"ThrottlingException", connect.CodeUnavailable, "store"},
+		{"DisabledException", connect.CodeFailedPrecondition, "store"},
 	} {
 		f.Fail("Decrypt", tc.kmsCode)
 		err := req()
-		want(t, err, tc.want, "store")
+		want(t, err, tc.want, tc.reason)
+		wantID(err)
 		if strings.Contains(err.Error(), tc.kmsCode) {
 			t.Errorf("the refusal carries what KMS said: %v", err)
 		}
 	}
 	f.Fail("Decrypt", "")
-	f.Fail("Encrypt", "AccessDeniedException")
-	_, err := c.Encrypt(context.Background(), connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: "root", Context: testContext(), Plaintext: []byte("k")}))
-	want(t, err, connect.CodeInternal, "store")
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"Encrypt": func() error {
+			_, err := c.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: "root", Context: testContext(), Plaintext: []byte("k")}))
+			return err
+		},
+		"GenerateDataKey": func() error {
+			_, err := c.GenerateDataKey(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyRequest{Purpose: "root", Context: testContext(), Spec: "AES-256"}))
+			return err
+		},
+		"GenerateDataKeyPairWithoutPlaintext": func() error {
+			_, err := c.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{Purpose: "root", Context: testContext(), Spec: "P-256"}))
+			return err
+		},
+	} {
+		f.Fail(name, "AccessDeniedException")
+		err := call()
+		want(t, err, connect.CodePermissionDenied, "denied")
+		wantID(err)
+		f.Fail(name, "")
+	}
+	// A denial of the lookup of the key (DescribeKey) is the same refusal, with the request id of that call.
+	f2 := kmsfake.New()
+	addRoots(t, f2, rootPurposes())
+	c2, _ := start(t, f2, awskms.Options{Purposes: rootPurposes()})
+	f2.Fail("DescribeKey", "AccessDeniedException")
+	_, err := c2.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: "root", Context: testContext(), Blob: enc.GetBlob()}))
+	want(t, err, connect.CodePermissionDenied, "denied")
+	if id, ok := requestid.Of(err); !ok || id != f2.LastRequestID() {
+		t.Errorf("the request id of a denied lookup is %q, %v; KMS answered %q", id, ok, f2.LastRequestID())
+	}
+}
+
+// Each answer of the root layer names the KMS call that made it, by the request id of KMS's answer; a refusal that the driver makes before
+// it calls KMS names none.
+func TestTheRootAnswersCarryTheRequestIDOfKMS(t *testing.T) {
+	f := kmsfake.New()
+	addRoots(t, f, rootPurposes())
+	c, _ := start(t, f, awskms.Options{Purposes: rootPurposes()})
+	ctx := context.Background()
+	enc := encryptOK(t, c, "root", []byte("k"))
+	if enc.GetStoreRequestId() == "" || enc.GetStoreRequestId() != f.LastRequestID() {
+		t.Errorf("Encrypt: store_request_id %q, KMS answered %q", enc.GetStoreRequestId(), f.LastRequestID())
+	}
+	dec, err := c.Decrypt(ctx, connect.NewRequest(&keyv1alpha1.DecryptRequest{Purpose: "root", Context: testContext(), Blob: enc.GetBlob()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.Msg.GetStoreRequestId() == "" || dec.Msg.GetStoreRequestId() != f.LastRequestID() || dec.Msg.GetStoreRequestId() == enc.GetStoreRequestId() {
+		t.Errorf("Decrypt: store_request_id %q, KMS answered %q", dec.Msg.GetStoreRequestId(), f.LastRequestID())
+	}
+	dk, err := c.GenerateDataKey(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyRequest{Purpose: "root", Context: testContext(), Spec: "AES-256"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dk.Msg.GetStoreRequestId() != f.LastRequestID() {
+		t.Errorf("GenerateDataKey: store_request_id %q, KMS answered %q", dk.Msg.GetStoreRequestId(), f.LastRequestID())
+	}
+	pair, err := c.GenerateDataKeyPairWithoutPlaintext(ctx, connect.NewRequest(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextRequest{Purpose: "root", Context: testContext(), Spec: "P-384"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pair.Msg.GetStoreRequestId() != f.LastRequestID() {
+		t.Errorf("GenerateDataKeyPairWithoutPlaintext: store_request_id %q, KMS answered %q", pair.Msg.GetStoreRequestId(), f.LastRequestID())
+	}
+	// Refused before KMS: no request id.
+	_, err = c.Encrypt(ctx, connect.NewRequest(&keyv1alpha1.EncryptRequest{Purpose: "root", Plaintext: []byte("k")}))
+	want(t, err, connect.CodeInvalidArgument, "context")
+	if id, ok := requestid.Of(err); ok {
+		t.Errorf("a refusal made before KMS carries the request id %q", id)
+	}
 }
 
 // The data key and the key pair are the KMS ones: the blob of the key opens to it, and the pair's private blob opens to PKCS#8 for its

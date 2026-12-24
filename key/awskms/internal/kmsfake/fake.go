@@ -2,7 +2,8 @@
 // X-Amz-Target TrentService.<Operation>), so that the driver is tested through the real AWS SDK client, its serialisation included, and
 // with real cryptography behind it. It makes keys of the specs the driver uses (ECC_NIST_P384, ECC_NIST_P256, RSA_2048 and the symmetric
 // SYMMETRIC_DEFAULT), signs digests, derives ECDH secrets, encrypts and decrypts under an encryption context, makes data keys and data key
-// pairs, keeps aliases and tags, and can be told to fail a call or to lose the answer of one that it served.
+// pairs, keeps aliases and tags, names every answer with a request id (X-Amzn-Requestid, LastRequestID) and can be told to fail a call or
+// to lose the answer of one that it served.
 //
 // The symmetric calls bind the context for real. A blob is AES-256-GCM that names its key and its key version, with the encryption context
 // (its keys sorted, each key and value with its length) as the associated data, so Decrypt with another context, with a blob of another
@@ -96,12 +97,22 @@ type Fake struct {
 	// after is called after an operation is served and before it is answered, without the lock.
 	after func(ctx context.Context, op string)
 	now   func() time.Time
+
+	requests    int    // how many calls the fake took: the number in each request id
+	lastRequest string // the request id of the last call
 }
 
 // loss is how many more answers of an operation are lost after the call is served, and how: an HTTP 500, or a closed connection.
 type loss struct {
 	n     int
 	reset bool
+}
+
+// LastRequestID is the request id of the last call the fake took (the header X-Amzn-Requestid, which KMS sets on every answer).
+func (f *Fake) LastRequestID() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastRequest
 }
 
 // New returns an empty fake.
@@ -244,7 +255,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		code, failing = "NotFoundException", true
 	}
 	hook := f.hook
+	f.requests++
+	id := fmt.Sprintf("fake-request-%06d", f.requests)
+	f.lastRequest = id
 	f.mu.Unlock()
+	// Every answer, an error included, names its request as KMS does, in the header that the SDK reads into the metadata of a result and
+	// into the error of a failed call.
+	w.Header().Set("X-Amzn-Requestid", id)
 	if hook != nil {
 		hook(op)
 	}

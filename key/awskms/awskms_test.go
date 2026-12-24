@@ -31,6 +31,7 @@ import (
 	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 	"atoom.id/key/gen/atoom/key/v1alpha1/keyv1alpha1connect"
 	"atoom.id/key/purpose"
+	"atoom.id/key/requestid"
 	"atoom.id/key/signature"
 )
 
@@ -478,7 +479,7 @@ func TestAnAliasThatWasNotMadeDiscardsTheNewKey(t *testing.T) {
 	f.Fail("CreateAlias", "AccessDeniedException")
 	c, _ := start(t, f, awskms.Options{CreateKeys: true})
 	_, err := c.Ensure(context.Background(), connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "token-signing", Algorithm: "ES384"}))
-	want(t, err, connect.CodeInternal, "store")
+	want(t, err, connect.CodePermissionDenied, "denied")
 	if n := f.Calls("ScheduleKeyDeletion"); n != 1 {
 		t.Fatalf("ScheduleKeyDeletion was called %d times, want 1", n)
 	}
@@ -559,20 +560,28 @@ func TestKMSErrorsBecomeRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		kmsCode string
 		want    connect.Code
+		reason  string
 	}{
-		{"ThrottlingException", connect.CodeUnavailable},
-		{"KMSInternalException", connect.CodeUnavailable},
-		{"DisabledException", connect.CodeFailedPrecondition},
-		{"AccessDeniedException", connect.CodeInternal},
+		{"ThrottlingException", connect.CodeUnavailable, "store"},
+		{"KMSInternalException", connect.CodeUnavailable, "store"},
+		{"DisabledException", connect.CodeFailedPrecondition, "store"},
+		{"AccessDeniedException", connect.CodePermissionDenied, "denied"},
+		{"AccessDenied", connect.CodePermissionDenied, "denied"},
+		{"NotAuthorized", connect.CodePermissionDenied, "denied"},
+		{"InvalidCiphertextException", connect.CodeInternal, "store"},
 	} {
 		f := kmsfake.New()
 		c, _ := start(t, f, awskms.Options{CreateKeys: true})
 		ensure(t, c, "token-signing", "ES384")
 		f.Fail("Sign", tc.kmsCode)
 		_, err := c.Sign(context.Background(), connect.NewRequest(&keyv1alpha1.SignRequest{Purpose: "token-signing", Digest: digest384(), Algorithm: "ES384"}))
-		want(t, err, tc.want, "store")
+		want(t, err, tc.want, tc.reason)
 		if strings.Contains(err.Error(), tc.kmsCode) {
 			t.Errorf("the refusal carries what KMS said: %v", err)
+		}
+		// The refusal names the KMS call that failed, by the request id of its answer.
+		if id, ok := requestid.Of(err); !ok || id != f.LastRequestID() {
+			t.Errorf("%s: the request id of the refusal is %q, %v; KMS answered %q", tc.kmsCode, id, ok, f.LastRequestID())
 		}
 	}
 }

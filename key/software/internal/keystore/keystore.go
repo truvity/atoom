@@ -5,7 +5,8 @@
 // installation: the volume is the boundary, so the package adds no passphrase, no import and no export.
 //
 // The purposes are the host's: a purpose.Set that the host declared says each purpose's algorithm, and a key is P-256 for ES256, RSA-2048
-// with the public exponent 65537 for RS256 and P-384 for ES384 and ECDH-P384.
+// with the public exponent 65537 for RS256 and P-384 for ES384 and ECDH-P384. A ROOT purpose, which the driver serves only when its host
+// turns on the lab root, has a root key set file instead of a key file (root.go).
 package keystore
 
 import (
@@ -106,6 +107,7 @@ type Store struct {
 	log      *slog.Logger // nil means slog.Default(), read at each line
 	mu       sync.Mutex
 	keys     map[string]crypto.Signer // an *ecdsa.PrivateKey or, for an RS256 purpose, an *rsa.PrivateKey
+	roots    map[string]*rootSet      // the root key set of each ROOT purpose that has one (root.go); read at Open, never written after
 }
 
 // Check verifies the state directory and the key files in it against the host's purposes, and returns the keys it read. It writes
@@ -127,28 +129,48 @@ func Check(dir string, purposes *purpose.Set, log *slog.Logger) (map[string]cryp
 }
 
 func check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []problem) {
+	keys, _, problems := checkAll(dir, purposes)
+	return keys, problems
+}
+
+// checkAll is check, with the root key sets of the ROOT purposes (root.go) as well.
+func checkAll(dir string, purposes *purpose.Set) (map[string]crypto.Signer, map[string]*rootSet, []problem) {
 	if p := checkDir(dir); p != "" {
-		return nil, []problem{{dir, "state directory: " + p}}
+		return nil, nil, []problem{{dir, "state directory: " + p}}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, []problem{{dir, "state directory: cannot be listed"}}
+		return nil, nil, []problem{{dir, "state directory: cannot be listed"}}
 	}
 	var problems []problem
 	keys := make(map[string]crypto.Signer)
+	roots := make(map[string]*rootSet)
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
-		name, isKey := strings.CutSuffix(e.Name(), fileExt)
-		switch {
-		case strings.HasPrefix(e.Name(), tempMark):
+		if strings.HasPrefix(e.Name(), tempMark) {
 			continue // a write that did not finish; Open removes it
-		case !isKey:
+		}
+		if name, isRoot := strings.CutSuffix(e.Name(), rootExt); isRoot {
+			r, p := checkRootFile(path, name, purposes)
+			if p != "" {
+				problems = append(problems, problem{path, p})
+				continue
+			}
+			roots[name] = r
+			continue
+		}
+		name, isKey := strings.CutSuffix(e.Name(), fileExt)
+		if !isKey {
 			problems = append(problems, problem{path, "a file in the state directory: not a key file"})
 			continue
 		}
 		decl, ok := purposes.Lookup(name)
 		if !ok {
 			problems = append(problems, problem{path, "a key file in the state directory: not the file of a declared purpose"})
+			continue
+		}
+		if decl.Algorithm == ROOT {
+			problems = append(problems, problem{path, keyFile(name) + ": the purpose is a ROOT purpose, whose key is a root key set file, never a key file"})
 			continue
 		}
 		k, p, _ := readKey(path, decl.Algorithm)
@@ -159,28 +181,26 @@ func check(dir string, purposes *purpose.Set) (map[string]crypto.Signer, []probl
 		keys[name] = k
 	}
 	if len(problems) > 0 {
-		return nil, problems
+		return nil, nil, problems
 	}
-	return keys, nil
+	return keys, roots, nil
 }
 
 // Open creates the state directory when it is absent (its parent must exist), removes the leftovers of an
 // unfinished write, and loads the keys. It refuses a directory or a file that Check refuses. The store writes its lines to log, or
 // to slog.Default() read at each line when log is nil. No error it returns names a path: the paths are in the log.
 func Open(dir string, purposes *purpose.Set, log *slog.Logger) (*Store, error) {
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		if err := os.Mkdir(dir, dirMode); err != nil {
-			logTo(log).Error("state directory cannot be created", "path", dir, "error", err.Error())
-			return nil, fmt.Errorf("keystore: the state directory cannot be created: %w", withoutPath(err))
-		}
-		if err := os.Chmod(dir, dirMode); err != nil { // the umask may have narrowed it
-			logTo(log).Error("state directory cannot be given its mode", "path", dir, "error", err.Error())
-			return nil, fmt.Errorf("keystore: the state directory cannot be given its mode: %w", withoutPath(err))
-		}
+	if err := makeDir(dir, log); err != nil {
+		return nil, err
 	}
-	keys, problems := Check(dir, purposes, log)
-	if len(problems) > 0 {
-		return nil, &ProblemsError{Problems: problems}
+	keys, roots, found := checkAll(dir, purposes)
+	if len(found) > 0 {
+		texts := make([]string, 0, len(found))
+		for _, p := range found {
+			logTo(log).Warn("state refused", "path", p.path, "problem", p.text)
+			texts = append(texts, p.text)
+		}
+		return nil, &ProblemsError{Problems: texts}
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
@@ -189,15 +209,33 @@ func Open(dir string, purposes *purpose.Set, log *slog.Logger) (*Store, error) {
 			}
 		}
 	}
-	return &Store{dir: dir, purposes: purposes, log: log, keys: keys}, nil
+	return &Store{dir: dir, purposes: purposes, log: log, keys: keys, roots: roots}, nil
+}
+
+// makeDir creates the state directory, mode 0700, when it is absent (its parent must exist). The error names no path; the log has it.
+func makeDir(dir string, log *slog.Logger) error {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(dir, dirMode); err != nil {
+			logTo(log).Error("state directory cannot be created", "path", dir, "error", err.Error())
+			return fmt.Errorf("keystore: the state directory cannot be created: %w", withoutPath(err))
+		}
+		if err := os.Chmod(dir, dirMode); err != nil { // the umask may have narrowed it
+			logTo(log).Error("state directory cannot be given its mode", "path", dir, "error", err.Error())
+			return fmt.Errorf("keystore: the state directory cannot be given its mode: %w", withoutPath(err))
+		}
+	}
+	return nil
 }
 
 // Present returns the purposes that have a key, sorted.
 func (s *Store) Present() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]string, 0, len(s.keys))
+	out := make([]string, 0, len(s.keys)+len(s.roots))
 	for p := range s.keys {
+		out = append(out, p)
+	}
+	for p := range s.roots {
 		out = append(out, p)
 	}
 	slices.Sort(out)
@@ -213,7 +251,8 @@ func (s *Store) Present() []string {
 // key is of another kind than the purpose's (the key is never replaced). The error names the purpose; the path is in the log.
 func (s *Store) Ensure(name, algorithm string) (spki []byte, created bool, err error) {
 	decl, ok := s.purposes.Lookup(name)
-	if !ok || algorithm != decl.Algorithm {
+	if !ok || algorithm != decl.Algorithm || algorithm == ROOT {
+		// A root is never made here: its key set is made by AddRootVersion, by the person who runs the lab.
 		return nil, false, ErrAlgorithm
 	}
 	s.mu.Lock()
@@ -273,42 +312,60 @@ func (s *Store) write(name string, k crypto.Signer) error {
 		return fmt.Errorf("keystore: marshal: %w", err)
 	}
 	defer clear(der)
-	var rnd [8]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
+	tmp, err := writeTemp(s.dir, der)
+	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.dir, tempMark+hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode) //nolint:gosec // a path in the state directory
-	if err != nil {
-		return fmt.Errorf("keystore: create %s: %w", tmp, err)
-	}
 	defer func() { _ = os.Remove(tmp) }()
-	if _, err := f.Write(der); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("keystore: write %s: %w", tmp, err)
-	}
-	if err := f.Chmod(fileMode); err != nil { // the umask cannot widen a mode, but be exact
-		_ = f.Close()
-		return fmt.Errorf("keystore: chmod %s: %w", tmp, err)
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("keystore: sync %s: %w", tmp, err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("keystore: close %s: %w", tmp, err)
-	}
 	final := filepath.Join(s.dir, name+fileExt)
 	if err := os.Link(tmp, final); err != nil {
 		return fmt.Errorf("keystore: place %s: %w", final, err)
 	}
-	d, err := os.Open(s.dir)
+	return syncDir(s.dir)
+}
+
+// writeTemp writes data to a new temporary file of the state directory, made with O_EXCL and mode 0600, and syncs it. The caller places
+// it and removes the name it returns.
+func writeTemp(dir string, data []byte) (string, error) {
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(dir, tempMark+hex.EncodeToString(rnd[:]))
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode) //nolint:gosec // a path in the state directory
 	if err != nil {
-		return fmt.Errorf("keystore: open %s: %w", s.dir, err)
+		return "", fmt.Errorf("keystore: create %s: %w", tmp, err)
+	}
+	fail := func(err error) (string, error) {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		return fail(fmt.Errorf("keystore: write %s: %w", tmp, err))
+	}
+	if err := f.Chmod(fileMode); err != nil { // the umask cannot widen a mode, but be exact
+		return fail(fmt.Errorf("keystore: chmod %s: %w", tmp, err))
+	}
+	if err := f.Sync(); err != nil {
+		return fail(fmt.Errorf("keystore: sync %s: %w", tmp, err))
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", fmt.Errorf("keystore: close %s: %w", tmp, err)
+	}
+	return tmp, nil
+}
+
+// syncDir syncs the state directory, after a name in it was placed.
+func syncDir(dir string) error {
+	d, err := os.Open(dir) //nolint:gosec // the state directory
+	if err != nil {
+		return fmt.Errorf("keystore: open %s: %w", dir, err)
 	}
 	defer func() { _ = d.Close() }()
 	if err := d.Sync(); err != nil {
-		return fmt.Errorf("keystore: sync %s: %w", s.dir, err)
+		return fmt.Errorf("keystore: sync %s: %w", dir, err)
 	}
 	return nil
 }
@@ -436,25 +493,9 @@ func checkDir(dir string) string {
 // P-384 key for a purpose that is now ES256 must be removed by the person, because a new key changes the verifier key of everything it
 // signed. The RS256 key must be RSA-2048 with the exponent 65537, the only RSA key the port knows.
 func readKey(path, algorithm string) (crypto.Signer, string, bool) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // a path in the state directory
-	if err != nil {
-		return nil, "cannot be opened", false
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	switch {
-	case err != nil:
-		return nil, "cannot be read", false
-	case !fi.Mode().IsRegular():
-		return nil, "not a regular file", false
-	case fi.Mode()&modeMask != fileMode:
-		return nil, fmt.Sprintf("mode %04o, want %04o", uint32(fi.Mode()&modeMask), fileMode), false
-	case !ownedByMe(fi):
-		return nil, "not owned by the user of this process", false
-	}
-	der, err := io.ReadAll(io.LimitReader(f, maxKeyFile)) // a P-384 key is about 185 bytes, an RSA-2048 key about 1220
-	if err != nil {
-		return nil, "cannot be read", false
+	der, p := readChecked(path, maxKeyFile) // a P-384 key is about 185 bytes, an RSA-2048 key about 1220
+	if p != "" {
+		return nil, p, false
 	}
 	defer clear(der)
 	parsed, err := x509.ParsePKCS8PrivateKey(der)
@@ -474,6 +515,33 @@ func readKey(path, algorithm string) (crypto.Signer, string, bool) {
 		return nil, fmt.Sprintf("not a %s key; the purpose needs one, and a key is never re-made in place", curve.Params().Name), true
 	}
 	return k, "", false
+}
+
+// readChecked reads a file of the state directory after it checks it: not a symbolic link, a regular file, mode 0600 and owned by the user
+// of this process. It reads at most limit bytes (a key file) and returns the problem, without the path, or "". The caller clears the bytes.
+func readChecked(path string, limit int64) ([]byte, string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // a path in the state directory
+	if err != nil {
+		return nil, "cannot be opened"
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, "cannot be read"
+	case !fi.Mode().IsRegular():
+		return nil, "not a regular file"
+	case fi.Mode()&modeMask != fileMode:
+		return nil, fmt.Sprintf("mode %04o, want %04o", uint32(fi.Mode()&modeMask), fileMode)
+	case !ownedByMe(fi):
+		return nil, "not owned by the user of this process"
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		clear(data)
+		return nil, "cannot be read"
+	}
+	return data, ""
 }
 
 func ownedByMe(fi fs.FileInfo) bool {

@@ -126,9 +126,12 @@ func provoker(t *testing.T, opts awskms.Options) func() {
 		ensure(t, c, "token-signing", "ES384")
 		_, err := c.Ensure(ctx, connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "nope", Algorithm: "ES384"}))
 		want(t, err, connect.CodeInvalidArgument, "purpose")
+		main.Fail("Sign", "KMSInternalException")
+		_, err = c.Sign(ctx, connect.NewRequest(&keyv1alpha1.SignRequest{Purpose: "token-signing", Digest: digest384(), Algorithm: "ES384"}))
+		want(t, err, connect.CodeUnavailable, "store")
 		main.Fail("Sign", "AccessDeniedException")
 		_, err = c.Sign(ctx, connect.NewRequest(&keyv1alpha1.SignRequest{Purpose: "token-signing", Digest: digest384(), Algorithm: "ES384"}))
-		want(t, err, connect.CodeInternal, "store")
+		want(t, err, connect.CodePermissionDenied, "denied")
 
 		_, err = cu.Ensure(ctx, connect.NewRequest(&keyv1alpha1.EnsureRequest{Purpose: "token-signing", Algorithm: "ES384"}))
 		want(t, err, connect.CodeFailedPrecondition, "store")
@@ -159,6 +162,7 @@ var logged = []string{
 	"key made",
 	"refused",
 	"KMS failed",
+	"KMS denied the call",
 	"the KMS key cannot be used",
 	"another caller made the key first; keeping its key",
 	"a key without an alias could not be scheduled for deletion",
@@ -196,5 +200,8 @@ func TestTheLogLinesAreWhatTheCodeAtMasterWrote(t *testing.T) {
 	wantLine(t, mine.line(t, "a key without an alias could not be scheduled for deletion"), slog.LevelWarn, "key", "error")
 	wantLine(t, mine.line(t, "refused"), slog.LevelWarn, "method", "code", "reason", "field", "caller")
 	wantLine(t, mine.line(t, "the KMS key cannot be used"), slog.LevelError, "method", "state")
-	wantLine(t, mine.line(t, "KMS failed"), slog.LevelError, "method", "code", "error")
+	// The request id of KMS's answer came after master's keys, so that a reader of the keys in order meets the same first three.
+	wantLine(t, mine.line(t, "KMS failed"), slog.LevelError, "method", "code", "error", "request_id")
+	// An access denial has a line of its own, with KMS's code, the request id and the caller.
+	wantLine(t, mine.line(t, "KMS denied the call"), slog.LevelError, "method", "code", "request_id", "caller")
 }

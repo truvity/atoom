@@ -5,6 +5,20 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+Additive on the wire and in Go: new fields, a new message and a new package, an option that is off by default. One change of behaviour
+in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no longer `internal`/`store` (see Changed).
+
+### Added
+
+- **`key/software`: the lab root, a root of the root layer for development and lab hosts only** (records 0048, driver (b), and 0049; additive, off by default). With `Options.LabRoot` (`software serve --lab-root`, the entry setting `labRoot`) the driver serves `Encrypt`, `Decrypt`, `GenerateDataKey` and `GenerateDataKeyPairWithoutPlaintext` for a purpose declared `ROOT`, over a versioned AES-256 root key set in the file `<purpose>.root` of the state directory. The driver never makes a root: `software root-version` (`software.AddRootVersion`) does. Without the option a `ROOT` purpose refuses the start and the four calls answer `unimplemented`, and a state directory that holds root key sets does not start. **For development and lab hosts only.** See [the lab root](key/software/README.md#the-lab-root-development-and-lab-hosts-only).
+- **The key service's request id on the root layer's answers and on refusals** (`key`, `key/awskms`; additive). The four root answers gain `store_request_id` (the KMS request id). A refusal that followed a call to the service carries the detail `atoom.key.v1alpha1.StoreRequestInfo`; the new package `key/requestid` reads and writes it, `refusal.Strip` drops it, and the journal lines carry `request_id`. See [the store request id](key/docs/key-port.md#the-store-request-id).
+
+### Changed
+
+- **`key/awskms`: a KMS access denial is `permission_denied`, reason `denied`** (was `internal`, reason `store`), on any call of the driver, so that a key policy that refuses the driver's role can be told apart from a failure of the service. A denial that STS gives while the SDK refreshes the credentials inside the call is not KMS's: it stays `internal`/`store`, with no request id. A caller that matched `internal`/`store` for a denial matches `permission_denied`/`denied` now. A blob that does not open stays `invalid_argument`, reason `blob`.
+
 ## v0.24.0 - 2026-12-24
 
 One version for the whole repository: every library is tagged 0.24.0, changed or not.

@@ -88,8 +88,11 @@ type KeyStoreServiceClient interface {
 	// caller's process, is stored only as a blob under the root, and is opened into the caller's memory; the root never leaves the store.
 	// A call whose operation the host did not allow for the purpose is refused as Sign and Ecdh are: reason "purpose" when the purpose is
 	// declared without the operation, reason "algorithm" (failed_precondition) when the purpose is not a ROOT purpose. A driver that has no
-	// root (a card, the files of the software driver) answers these four calls "unimplemented". A driver that serves a ROOT purpose serves
-	// all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it declares for a purpose.
+	// root (a card, the software driver unless its host turns on its lab root) answers these four calls "unimplemented". A driver that
+	// serves a ROOT purpose serves all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it
+	// declares for a purpose. A key service's refusal of the driver's own identity (a KMS key policy or IAM: access denied) is
+	// permission_denied, reason "denied"; the answers carry the service's identifier of its call (store_request_id), and a refusal that
+	// followed a call carries it as the detail StoreRequestInfo.
 	Encrypt(context.Context, *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error)
 	Decrypt(context.Context, *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error)
 	GenerateDataKey(context.Context, *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error)
@@ -305,8 +308,11 @@ type KeyStoreServiceHandler interface {
 	// caller's process, is stored only as a blob under the root, and is opened into the caller's memory; the root never leaves the store.
 	// A call whose operation the host did not allow for the purpose is refused as Sign and Ecdh are: reason "purpose" when the purpose is
 	// declared without the operation, reason "algorithm" (failed_precondition) when the purpose is not a ROOT purpose. A driver that has no
-	// root (a card, the files of the software driver) answers these four calls "unimplemented". A driver that serves a ROOT purpose serves
-	// all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it declares for a purpose.
+	// root (a card, the software driver unless its host turns on its lab root) answers these four calls "unimplemented". A driver that
+	// serves a ROOT purpose serves all four, so that a host splits the minter ("encrypt" only) from the server ("decrypt" only) by what it
+	// declares for a purpose. A key service's refusal of the driver's own identity (a KMS key policy or IAM: access denied) is
+	// permission_denied, reason "denied"; the answers carry the service's identifier of its call (store_request_id), and a refusal that
+	// followed a call carries it as the detail StoreRequestInfo.
 	Encrypt(context.Context, *connect.Request[v1alpha1.EncryptRequest]) (*connect.Response[v1alpha1.EncryptResponse], error)
 	Decrypt(context.Context, *connect.Request[v1alpha1.DecryptRequest]) (*connect.Response[v1alpha1.DecryptResponse], error)
 	GenerateDataKey(context.Context, *connect.Request[v1alpha1.GenerateDataKeyRequest]) (*connect.Response[v1alpha1.GenerateDataKeyResponse], error)

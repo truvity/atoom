@@ -12,6 +12,7 @@ import (
 
 	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 	"atoom.id/key/purpose"
+	"atoom.id/key/requestid"
 )
 
 // The limits of the root layer.
@@ -42,7 +43,9 @@ func (s *Service) Encrypt(ctx context.Context, req *connect.Request[keyv1alpha1.
 	if kerr != nil {
 		return nil, s.failed(ctx, "Encrypt", kerr)
 	}
-	return connect.NewResponse(&keyv1alpha1.EncryptResponse{Blob: out.CiphertextBlob, KeyId: k.keyID}), nil
+	return connect.NewResponse(&keyv1alpha1.EncryptResponse{
+		Blob: out.CiphertextBlob, KeyId: k.keyID, StoreRequestId: requestIDOfResult(out.ResultMetadata),
+	}), nil
 }
 
 // Decrypt opens a blob under the root of a purpose. It names the key (KeyId), so that a blob of another key is refused by KMS, and passes
@@ -60,17 +63,20 @@ func (s *Service) Decrypt(ctx context.Context, req *connect.Request[keyv1alpha1.
 		// A blob that does not open is the caller's: its context is not the one it was made with, it was made by another key, or it was
 		// changed. KMS says InvalidCiphertextException for a context or a changed blob and IncorrectKeyException for a KeyId that is not the
 		// blob's, and cannot say which of the three the caller got wrong, so the port does not either: invalid_argument and the reason blob,
-		// the field at fault being the pair of blob and context. Not permission_denied: that is the socket guard's word (reason caller), and
-		// a key policy's refusal (AccessDenied) is the driver's internal/store as for every other call.
+		// the field at fault being the pair of blob and context. A key policy's refusal (AccessDenied) is not this: it is permission_denied,
+		// reason denied, as for every other call (failed). Both carry the request id of KMS's answer.
 		var invalid *types.InvalidCiphertextException
 		var wrongKey *types.IncorrectKeyException
 		if errors.As(kerr, &invalid) || errors.As(kerr, &wrongKey) {
-			s.log().Warn("the blob does not open under the root and the context", "purpose", req.Msg.GetPurpose())
-			return nil, s.refuse(ctx, "Decrypt", connect.CodeInvalidArgument, reasonBlob, "blob")
+			id := requestIDOf(kerr)
+			s.log().Warn("the blob does not open under the root and the context", "purpose", req.Msg.GetPurpose(), "request_id", id)
+			return nil, requestid.Attach(s.refuse(ctx, "Decrypt", connect.CodeInvalidArgument, reasonBlob, "blob"), id)
 		}
 		return nil, s.failed(ctx, "Decrypt", kerr)
 	}
-	return connect.NewResponse(&keyv1alpha1.DecryptResponse{Plaintext: out.Plaintext, KeyId: k.keyID}), nil
+	return connect.NewResponse(&keyv1alpha1.DecryptResponse{
+		Plaintext: out.Plaintext, KeyId: k.keyID, StoreRequestId: requestIDOfResult(out.ResultMetadata),
+	}), nil
 }
 
 // GenerateDataKey asks KMS for a new AES-256 data key under the root: KMS GenerateDataKey, with the request's context. The plaintext is
@@ -87,7 +93,9 @@ func (s *Service) GenerateDataKey(ctx context.Context, req *connect.Request[keyv
 	if kerr != nil {
 		return nil, s.failed(ctx, "GenerateDataKey", kerr)
 	}
-	return connect.NewResponse(&keyv1alpha1.GenerateDataKeyResponse{Plaintext: out.Plaintext, Blob: out.CiphertextBlob, KeyId: k.keyID}), nil
+	return connect.NewResponse(&keyv1alpha1.GenerateDataKeyResponse{
+		Plaintext: out.Plaintext, Blob: out.CiphertextBlob, KeyId: k.keyID, StoreRequestId: requestIDOfResult(out.ResultMetadata),
+	}), nil
 }
 
 // GenerateDataKeyPairWithoutPlaintext asks KMS for a new key pair under the root: KMS GenerateDataKeyPairWithoutPlaintext, with the
@@ -112,6 +120,7 @@ func (s *Service) GenerateDataKeyPairWithoutPlaintext(ctx context.Context, req *
 	}
 	return connect.NewResponse(&keyv1alpha1.GenerateDataKeyPairWithoutPlaintextResponse{
 		SpkiDer: bytes.Clone(out.PublicKey), PrivateBlob: out.PrivateKeyCiphertextBlob, KeyId: k.keyID,
+		StoreRequestId: requestIDOfResult(out.ResultMetadata),
 	}), nil
 }
 

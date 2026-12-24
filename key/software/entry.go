@@ -19,6 +19,8 @@ type EntrySettings struct {
 	StateDir string `json:"stateDir"`
 	// Purposes is Options.Purposes: the host's declaration. Required.
 	Purposes []purpose.Declaration `json:"purposes"`
+	// LabRoot is Options.LabRoot: the lab root, for development and lab hosts only (record 0049). Off when absent.
+	LabRoot bool `json:"labRoot"`
 }
 
 // Entry is the driver as a registry binds it (package driver, record 0037): it opens the state directory and mounts the handler in this
@@ -36,7 +38,7 @@ func Entry() driver.Entry[keyv1alpha1connect.KeyStoreServiceClient] {
 			if s.StateDir == "" || len(s.Purposes) == 0 {
 				return nil, nil, driver.SettingsError("stateDir and purposes are required")
 			}
-			svc, err := New(Options{StateDir: s.StateDir, Purposes: s.Purposes})
+			svc, err := New(Options{StateDir: s.StateDir, Purposes: s.Purposes, LabRoot: s.LabRoot})
 			if err != nil {
 				return nil, nil, err
 			}

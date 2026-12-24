@@ -7,13 +7,17 @@ import (
 	"net"
 
 	"connectrpc.com/connect"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"atoom.id/common/refusal"
 	keyv1alpha1 "atoom.id/key/gen/atoom/key/v1alpha1"
 	"atoom.id/key/purpose"
+	"atoom.id/key/requestid"
 )
 
 // The reasons of the refusals of the port (a closed list; docs/key-port.md of the key port).
@@ -30,6 +34,8 @@ const (
 	reasonPlaintext = "plaintext"
 	reasonBlob      = "blob"
 	reasonSpec      = "spec"
+	// The key service refused the driver's own identity (a KMS key policy or IAM: AccessDeniedException), on any call.
+	reasonDenied = "denied"
 )
 
 // refuse logs a refusal, with the method and the reason and no value, and returns it.
@@ -170,8 +176,17 @@ func (s *Service) Ecdh(ctx context.Context, req *connect.Request[keyv1alpha1.Ecd
 }
 
 // failed maps an error to its refusal. What KMS said goes to the journal and not to the caller: a refusal names a reason and never a value.
+// When the error is an answer of KMS, the refusal also carries the request id that KMS gave the call (the detail StoreRequestInfo,
+// key/requestid), and the journal line has it, so that the entry of the call can be found in the service's log.
 func (s *Service) failed(ctx context.Context, method string, err error) *connect.Error {
+	id := requestIDOf(err)
+	return requestid.Attach(s.refusalOf(ctx, method, err, id), id)
+}
+
+// refusalOf is the refusal of an error, without the request id.
+func (s *Service) refusalOf(ctx context.Context, method string, err error, id string) *connect.Error {
 	var state *stateError
+	var api smithy.APIError
 	switch {
 	case errors.Is(err, errAbsent):
 		return s.refuse(ctx, method, connect.CodeNotFound, reasonAbsent, "purpose")
@@ -186,9 +201,14 @@ func (s *Service) failed(ctx context.Context, method string, err error) *connect
 		return refusal.New(connect.CodeCanceled, "canceled", "")
 	case errors.Is(err, context.DeadlineExceeded):
 		return refusal.New(connect.CodeDeadlineExceeded, reasonStore, "")
+	case errors.As(err, &api) && deniedByKMS(api.ErrorCode()):
+		// The key policy or IAM refused the driver's own identity: not a fault of the store and not the caller's request, but a
+		// permission the deployment did not give (a server that tried to Encrypt, a role that lost kms:Decrypt). It is its own refusal so
+		// that a host can alert on it apart from a failure; the journal has KMS's code and the request id, the caller the word denied.
+		s.log().Error("KMS denied the call", "method", method, "code", api.ErrorCode(), "request_id", id, "caller", s.callerOf(ctx))
+		return refusal.New(connect.CodePermissionDenied, reasonDenied, "")
 	}
 	code := connect.CodeInternal
-	var api smithy.APIError
 	var netErr net.Error
 	switch {
 	case errors.As(err, &api):
@@ -196,13 +216,40 @@ func (s *Service) failed(ctx context.Context, method string, err error) *connect
 	case errors.As(err, &netErr):
 		code = connect.CodeUnavailable
 	}
-	s.log().Error("KMS failed", "method", method, "code", code.String(), "error", err.Error())
+	s.log().Error("KMS failed", "method", method, "code", code.String(), "error", err.Error(), "request_id", id)
 	return refusal.New(code, reasonStore, "")
+}
+
+// deniedByKMS says whether the error code of a KMS answer is an access denial: AccessDeniedException, as KMS names it, and the names that
+// the AWS query and common errors give the same refusal (AccessDenied, NotAuthorized).
+func deniedByKMS(code string) bool {
+	switch code {
+	case "AccessDeniedException", "AccessDenied", "NotAuthorized":
+		return true
+	}
+	return false
+}
+
+// requestIDOf is the request id that KMS gave the call that failed with err (the x-amzn-RequestId of its answer, which the SDK keeps on
+// the error), or "" when err is no answer of KMS or the answer named none.
+func requestIDOf(err error) string {
+	var re *awshttp.ResponseError
+	if errors.As(err, &re) {
+		return re.ServiceRequestID()
+	}
+	return ""
+}
+
+// requestIDOfResult is the request id of a successful call, from the metadata of its result, or "".
+func requestIDOfResult(md middleware.Metadata) string {
+	id, _ := awsmiddleware.GetRequestIDMetadata(md)
+	return id
 }
 
 // codeOfAPIError maps the error code of a KMS answer to the Connect code of the refusal. The ones that a retry may cure are unavailable; the
 // ones that name a key that cannot be used now (disabled, in a state that refuses the call, with its key store down) are
-// failed_precondition; the rest, an access denial included, are internal: the journal has the code, the caller has the word store.
+// failed_precondition; the rest are internal: the journal has the code, the caller has the word store. An access denial is not here: it is
+// permission_denied, reason denied (deniedByKMS), and a blob that does not open is Decrypt's invalid_argument, reason blob.
 func codeOfAPIError(code string) connect.Code {
 	switch code {
 	case "ThrottlingException", "LimitExceededException", "RequestLimitExceeded", "DependencyTimeoutException", "KMSInternalException",
