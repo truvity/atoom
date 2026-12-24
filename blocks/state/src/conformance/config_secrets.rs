@@ -756,7 +756,7 @@ fn with_dir(
 }
 
 /// The offline check reads a directory laid out as the file driver reads it and says what a start would load, with the digest of each
-/// file, or the first fault: a broken item, and a signed document.
+/// file, or the first fault: a broken item, an id that is not one, and a signed document. An id may hold a colon (record 0060).
 async fn offline() -> anyhow::Result<()> {
     let c = KitConfig::new()?;
     with_dir(&c, "offline", |dir| {
@@ -778,6 +778,20 @@ async fn offline() -> anyhow::Result<()> {
         match check_dir("kit", &[declaration()], dir, None) {
             Err(e) => ensure!(e.kind.as_deref() == Some("Rate"), "{e}"),
             Ok(_) => bail!("a broken item passed the offline check"),
+        }
+        std::fs::write(
+            dir.join("rate.jws"),
+            br#"{"aws:reports:admin": {"name": "r", "limit": 1, "window": "1s"}}"#,
+        )?;
+        check_dir("kit", &[declaration()], dir, None)
+            .map_err(|e| anyhow::anyhow!("an id with a colon: {e}"))?;
+        std::fs::write(
+            dir.join("rate.jws"),
+            br#"{"aws::admin": {"name": "r", "limit": 1, "window": "1s"}}"#,
+        )?;
+        match check_dir("kit", &[declaration()], dir, None) {
+            Err(e) => ensure!(e.kind.as_deref() == Some("Rate"), "{e}"),
+            Ok(_) => bail!("a doubled colon passed the offline check"),
         }
         std::fs::write(dir.join("rate.jws"), RATE_PAYLOAD)?;
         std::fs::write(dir.join("plan.jws"), jws(&plan_payload(20)))?;

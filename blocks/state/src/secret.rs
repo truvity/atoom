@@ -110,7 +110,9 @@ mod tests {
             secret_name("token", "a1-b2").as_deref(),
             Some("token--a1-b2")
         );
-        for id in ["", "Acme", "a/b", "a--b", "-a", "a-", "1a", "a.b", "a_b"] {
+        for id in [
+            "", "Acme", "a/b", "a--b", "-a", "a-", "1a", "a.b", "a_b", "a:b",
+        ] {
             assert_eq!(secret_name("token", id), None, "{id:?}");
         }
         assert_eq!(secret_name("token", &"a".repeat(57)), None);

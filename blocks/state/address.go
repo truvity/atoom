@@ -36,15 +36,29 @@ func ValidPart(s string) bool {
 	return true
 }
 
+// ValidIDPart reports whether s is a part of an id: a part of an address (ValidPart) that may also hold ":" between two other characters,
+// one at a time (record 0060). A tenant, a scope and a kind never hold one.
+func ValidIDPart(s string) bool {
+	if len(s) > maxPart {
+		return false
+	}
+	for piece := range strings.SplitSeq(s, ":") {
+		if !ValidPart(piece) {
+			return false
+		}
+	}
+	return true
+}
+
 func badAddress(path string) error {
 	return refusal.New(connect.CodeInvalidArgument, "address", path)
 }
 
-// ValidateID checks the id of an address: one or more parts separated by "/", each a valid part. The error is a Connect error,
+// ValidateID checks the id of an address: one or more parts separated by "/", each a valid part of an id. The error is a Connect error,
 // invalid_argument with the reason "address" and the path id[i] of the part at fault, as the block would refuse it.
 func ValidateID(id string) error {
 	for i, part := range strings.Split(id, "/") {
-		if !ValidPart(part) {
+		if !ValidIDPart(part) {
 			return badAddress(fmt.Sprintf("id[%d]", i))
 		}
 	}

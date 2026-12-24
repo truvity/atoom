@@ -6,7 +6,7 @@ What is built is the first three slices: the contract, the registry, the hooks, 
 
 ## Addresses
 
-An address is a tenant (empty for a kind with none, and for an item of an either kind written with none), a kind's segment and an id of one or more parts separated by `/`. A part is 1 to 128 characters of lower-case letters, digits, `-`, `_` and `.`, and never `.` or `..`. The scope is the instance's: the host names it when it starts the block, and it is never on the wire, so a caller cannot name another one. The key at a store driver is `<scope>/<tenant | ->/<kind>/<id>`, at most 300 bytes, byte for byte the key sluis's store@ writes.
+An address is a tenant (empty for a kind with none, and for an item of an either kind written with none), a kind's segment and an id of one or more parts separated by `/`. A part is 1 to 128 characters of lower-case letters, digits, `-`, `_` and `.`, and never `.` or `..`. A part of an id, and no other part, may also hold `:` between two such pieces, one at a time: `aws:reports:admin` ([record 0060](../../../docs/decisions/0060-a-part-of-an-id-may-hold-a-colon.md)). The scope is the instance's: the host names it when it starts the block, and it is never on the wire, so a caller cannot name another one. The key at a store driver is `<scope>/<tenant | ->/<kind>/<id>`, at most 300 bytes, byte for byte the key sluis's store@ writes.
 
 ## The registry of kinds
 

@@ -30,6 +30,9 @@ func TestTheVectorsOfTheAddressEncoding(t *testing.T) {
 		{"prod", "acme", "session-chain", "q7x2m5nt4kz3c6vdp9ba8hwrfe"},
 		{"prod", "acme", "data-key-wrap", "data/1/board-a"},
 		{"prod", state.NoTenant, "lease", "adapter-github/sync"},
+		{"prod", state.NoTenant, "client", "aws:reports:admin"},
+		{"prod", state.NoTenant, "window", "address/cluster:main/1"},
+		{"prod", "acme", "person", strings.Repeat("a", 63) + ":" + strings.Repeat("a", 64)},
 	}
 	for _, a := range ok {
 		if err := state.ValidateAddress(a[0], a[1], a[2], a[3]); err != nil {
@@ -48,6 +51,14 @@ func TestTheVectorsOfTheAddressEncoding(t *testing.T) {
 		{[4]string{"prod", "acme", "person", "a//x"}, "id[1]"},
 		{[4]string{"prod", "acme", "person", "x/"}, "id[1]"},
 		{[4]string{"prod", "acme", "person", "a b"}, "id[0]"},
+		{[4]string{"prod", "a:b", "person", "x"}, "tenant"},
+		{[4]string{"a:b", "acme", "person", "x"}, "scope"},
+		{[4]string{"prod", "acme", "a:b", "x"}, "kind"},
+		{[4]string{"prod", "acme", "person", ":a"}, "id[0]"},
+		{[4]string{"prod", "acme", "person", "a:"}, "id[0]"},
+		{[4]string{"prod", "acme", "person", "x/a::b"}, "id[1]"},
+		{[4]string{"prod", "acme", "person", "a:.."}, "id[0]"},
+		{[4]string{"prod", "acme", "person", strings.Repeat("a", 64) + ":" + strings.Repeat("a", 64)}, "id[0]"},
 		{[4]string{"prod", "acme", "person", ""}, "id[0]"},
 		{[4]string{"prod", "acme", "person", id + "/" + fmt.Sprintf("%040d", 0)}, "address"},
 	}

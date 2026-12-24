@@ -19,10 +19,17 @@ pub fn valid_part(p: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.'))
 }
 
+/// A part of an id: a part of an address that may also hold `:` between two other characters, one at a time (record 0060). A tenant, a
+/// scope, a kind and a caller's name never hold one.
+#[must_use]
+pub fn valid_id_part(p: &str) -> bool {
+    p.len() <= PART_MAX && p.split(':').all(valid_part)
+}
+
 /// The index of the first invalid part of an id, or None when the id is valid: one or more parts separated by `/`.
 #[must_use]
 pub fn invalid_id_part(id: &str) -> Option<usize> {
-    id.split('/').position(|p| !valid_part(p))
+    id.split('/').position(|p| !valid_id_part(p))
 }
 
 /// The key at the driver. The caller has validated every part; `tenant` is empty for none.
@@ -79,6 +86,8 @@ mod tests {
             "prod/acme/session-chain/q7x2m5nt4kz3c6vdp9ba8hwrfe",
             "prod/acme/data-key-wrap/data/1/board-a",
             "prod/-/lease/adapter-github/sync",
+            "prod/-/client/aws:reports:admin",
+            "prod/-/window/address/cluster:main/1",
         ] {
             assert_eq!(validate_text(ok), Ok(()), "{ok}");
         }
@@ -90,6 +99,9 @@ mod tests {
         assert_eq!(validate_text("prod/acme/person/x/"), Err("id"));
         assert_eq!(validate_text("prod/acme/person/a b"), Err("id"));
         assert_eq!(validate_text("prod/acme/person"), Err("id"));
+        assert_eq!(validate_text("prod/a:b/person/x"), Err("tenant"));
+        assert_eq!(validate_text("a:b/acme/person/x"), Err("scope"));
+        assert_eq!(validate_text("prod/acme/a:b/x"), Err("kind"));
         let long = "a".repeat(129);
         assert_eq!(
             validate_text(&format!("prod/acme/person/{long}")),
@@ -133,5 +145,22 @@ mod tests {
         assert_eq!(invalid_id_part("a/b/c"), None);
         assert_eq!(invalid_id_part("a/B/c"), Some(1));
         assert_eq!(invalid_id_part(""), Some(0));
+    }
+
+    #[test]
+    fn a_colon_is_for_the_parts_of_an_id_only() {
+        assert!(!valid_part("a:b"));
+        for ok in ["a:b", "a:b:c", "a.b:c_1", "1:2"] {
+            assert!(valid_id_part(ok), "{ok:?}");
+        }
+        for bad in [":", ":a", "a:", "a::b", "a:.", "..:a", "a:B", "a: b"] {
+            assert!(!valid_id_part(bad), "{bad:?}");
+        }
+        // The colons count for the length of the part.
+        let half = "a".repeat(64);
+        assert!(valid_id_part(&format!("{}:{half}", "a".repeat(63))));
+        assert!(!valid_id_part(&format!("{half}:{half}")));
+        assert_eq!(invalid_id_part("a/b:c/d"), None);
+        assert_eq!(invalid_id_part("a/b::c"), Some(1));
     }
 }

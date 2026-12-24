@@ -956,6 +956,10 @@ async fn scope_and_tenant(store: &Client) -> anyhow::Result<()> {
         (addr("", "setting", "a/../b"), "address.id[1]"),
         (addr("", "setting", "a//b"), "address.id[1]"),
         (addr("", "setting", ""), "address.id[0]"),
+        // `:` is for a part of an id, between two other characters, one at a time (record 0060).
+        (addr("", "setting", "a/b::c"), "address.id[1]"),
+        (addr("", "setting", ":a"), "address.id[0]"),
+        (addr("a:b", "note", "x"), "address.tenant"),
     ];
     for (a, path) in cases {
         refused(
@@ -1140,10 +1144,26 @@ async fn driver_key(store: &Client) -> anyhow::Result<()> {
         "tenant:acme",
     )
     .await?;
+    let colon = addr("", "setting", "aws:reports:admin/1");
+    write(
+        &w,
+        vec![op(WireVerb::CREATE, colon.clone(), b"three", 0)],
+        "",
+    )
+    .await?;
+    let r = get(&w, colon).await?;
+    ensure!(
+        r.item.as_option().is_some_and(|i| i.value == b"three"),
+        "an id with a colon is not read back"
+    );
     let items = ItemServiceClient::new(h.store.transport(), h.store.config());
     for (key, value) in [
         (format!("{}/-/setting/a/b", h.scope), &b"one"[..]),
         (format!("{}/acme/note/n", h.scope), &b"two"[..]),
+        (
+            format!("{}/-/setting/aws:reports:admin/1", h.scope),
+            &b"three"[..],
+        ),
     ] {
         let r = items
             .get(ItemGetRequest {
