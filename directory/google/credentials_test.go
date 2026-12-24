@@ -19,7 +19,9 @@ import (
 	"testing"
 
 	"atoom.id/directory"
+	"atoom.id/directory/directorytest"
 	"atoom.id/directory/google"
+	"atoom.id/directory/google/googletest"
 )
 
 // The key is made for the test run and lives nowhere else.
@@ -120,6 +122,54 @@ func TestRefreshTokenRefusalHoldsNoSecret(t *testing.T) {
 	}
 	if !errors.Is(err, directory.ErrNotAllowed) || errors.Is(err, directory.ErrUnavailable) {
 		t.Fatal("a refused grant is not allowed", err)
+	}
+}
+
+// The two credentials a host has, each from the token request to the people: the id comes beside the address, and suspension with it.
+func TestBothCredentialsReadTheDirectory(t *testing.T) {
+	grants := map[string]string{}
+	var mu sync.Mutex
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		grants[r.PostFormValue("grant_type")] = r.PostFormValue("client_id") + " " + r.PostFormValue("client_secret")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": googletest.Token, "expires_in": 3600})
+	}))
+	defer tokenServer.Close()
+	_, key := testKey(t, tokenServer.URL)
+	fromKey, err := google.ServiceAccountKey(key, "admin@example.com", google.TokenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromRefresh, err := google.RefreshToken("client", "client-secret", "refresh", google.TokenOptions{TokenURL: tokenServer.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := googletest.New(t, directorytest.NewFixture())
+	for name, tokens := range map[string]directory.TokenSource{"service-account key": fromKey, "refresh token": fromRefresh} {
+		o := server.Options()
+		o.Tokens = tokens
+		d, err := google.New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		people, err := d.People(context.Background())
+		if err != nil || len(people) != 3 {
+			t.Fatal(name, people, err)
+		}
+		p, err := d.Person(context.Background(), "bob@example.com")
+		if err != nil || p.ID != directorytest.Suspended || p.Email != "bob@example.com" || !p.Suspended {
+			t.Fatal(name, p, err)
+		}
+		if members, err := d.Members(context.Background(), "eng@example.com"); err != nil || len(members) != 3 {
+			t.Fatal(name, members, err)
+		}
+	}
+	if grants["refresh_token"] != "client client-secret" {
+		t.Errorf("grants = %v", grants)
+	}
+	if _, ok := grants["urn:ietf:params:oauth:grant-type:jwt-bearer"]; !ok {
+		t.Errorf("no JWT grant: %v", grants)
 	}
 }
 

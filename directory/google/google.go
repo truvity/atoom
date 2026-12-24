@@ -1,6 +1,7 @@
 // Package google is the Google Workspace driver of the directory contract, over the Admin SDK Directory API (REST, v1). It only
-// reads. Its credential is a [directory.TokenSource] that the host passes in: [ServiceAccountKey], [RefreshToken], or one of the
-// host's own. Nothing is taken from the environment.
+// reads. The host passes the credential in, as one of two: [RefreshToken] (an administrator's consent to an OAuth client) or
+// [ServiceAccountKey] (a key with domain-wide delegation, acting as an administrator). Both give a [directory.TokenSource], which
+// is all the driver sees. Nothing is taken from the environment.
 //
 // Nested groups are not followed.
 package google
@@ -43,8 +44,8 @@ const (
 type Options struct {
 	// Tokens gives the access token. Required.
 	Tokens directory.TokenSource
-	// CustomerID is the Workspace's customer id. Empty is "my_customer", the tenant of the account the token acts as. A service
-	// account that acts as itself belongs to no tenant of its own and names the id here.
+	// CustomerID is the Workspace's customer id. Empty is "my_customer", the tenant of the account the token acts as, which is right
+	// for both credentials of this package.
 	CustomerID string
 	// HTTPClient sends the requests (optional).
 	HTTPClient *http.Client

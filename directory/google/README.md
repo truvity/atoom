@@ -4,15 +4,20 @@ The Google Workspace driver of the [directory contract](../docs/directory.md), o
 
 ## Credentials
 
-The driver takes a `directory.TokenSource`. The token needs the three read-only scopes of `Scopes()`: `admin.directory.user.readonly`, `admin.directory.group.readonly`, `admin.directory.group.member.readonly`.
+The host passes the credential in, as one of two:
 
 | Way | How |
 | --- | --- |
-| A service-account key with domain-wide delegation, acting as an administrator | `ServiceAccountKey(keyJSON, subject, …)`. The key must be of type `service_account`; its `token_uri` is used |
-| A refresh token from an administrator's consent | `RefreshToken(clientID, clientSecret, refreshToken, …)` |
-| A service account acting as itself, holding a read-only admin role | a token source of the host's, and `Options.CustomerID` set to the Workspace's customer id |
+| A refresh token from an administrator's consent to an OAuth client | `RefreshToken(clientID, clientSecret, refreshToken, …)`. The consent must cover the scopes below; one that covered more is fine |
+| A service-account key with domain-wide delegation, acting as an administrator | `ServiceAccountKey(keyJSON, subject, …)`. The key must be of type `service_account`; its `token_uri` is used. The key's client id is granted the scopes below |
 
-The third way needs no key file and no delegation: an administrator assigns the service account a role with the privileges to read users and groups. It has **not been tried against a real tenant** by this library. `my_customer`, the default, names the tenant of the account the token acts as, and a service account acting as itself has none of its own, so name the id.
+The scopes are the three of `Scopes()`, all read-only: `admin.directory.user.readonly`, `admin.directory.group.readonly`, `admin.directory.group.member.readonly`.
+
+Under both lies `directory.TokenSource`, a function that returns an access token. A service account acting as itself with an admin role of its own could be fed through it; that is unproven and this library does not test it.
+
+## The person's id and the sign-in
+
+`Person.ID` is the directory's user id, returned beside `Email`. A host that signs people in with Google can compare it with the `sub` of that person's ID token and report only whether the two are equal. That they are equal for a real tenant is not proven here.
 
 ## What the driver reads
 
