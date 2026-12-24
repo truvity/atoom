@@ -201,7 +201,7 @@ func (s *Service) refusalOf(ctx context.Context, method string, err error, id st
 		return refusal.New(connect.CodeCanceled, "canceled", "")
 	case errors.Is(err, context.DeadlineExceeded):
 		return refusal.New(connect.CodeDeadlineExceeded, reasonStore, "")
-	case errors.As(err, &api) && deniedByKMS(api.ErrorCode()):
+	case errors.As(err, &api) && deniedByKMS(api.ErrorCode()) && !fromAnotherService(err):
 		// The key policy or IAM refused the driver's own identity: not a fault of the store and not the caller's request, but a
 		// permission the deployment did not give (a server that tried to Encrypt, a role that lost kms:Decrypt). It is its own refusal so
 		// that a host can alert on it apart from a failure; the journal has KMS's code and the request id, the caller the word denied.
@@ -234,10 +234,17 @@ func deniedByKMS(code string) bool {
 // the error), or "" when err is no answer of KMS or the answer named none.
 func requestIDOf(err error) string {
 	var re *awshttp.ResponseError
-	if errors.As(err, &re) {
+	if errors.As(err, &re) && !fromAnotherService(err) {
 		return re.ServiceRequestID()
 	}
 	return ""
+}
+
+// fromAnotherService says that the call to KMS failed in a call to another service that the SDK made inside it, as to STS to refresh the
+// credentials: that answer's code and request id are not KMS's.
+func fromAnotherService(err error) bool {
+	var outer, inner *smithy.OperationError
+	return errors.As(err, &outer) && errors.As(outer.Err, &inner) && inner.ServiceID != kms.ServiceID
 }
 
 // requestIDOfResult is the request id of a successful call, from the metadata of its result, or "".

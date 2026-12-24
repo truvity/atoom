@@ -19,7 +19,7 @@ in `key/awskms`: a KMS access denial is now `permission_denied`/`denied` and no 
 
 ### Changed
 
-- **`key/awskms`: a KMS access denial is `permission_denied`, reason `denied`** (was `internal`, reason `store`), on any call of the driver, so that a key policy that refuses the driver's role can be told apart from a failure of the service. A caller that matched `internal`/`store` for a denial matches `permission_denied`/`denied` now. A blob that does not open stays `invalid_argument`, reason `blob`.
+- **`key/awskms`: a KMS access denial is `permission_denied`, reason `denied`** (was `internal`, reason `store`), on any call of the driver, so that a key policy that refuses the driver's role can be told apart from a failure of the service. A denial that STS gives while the SDK refreshes the credentials inside the call is not KMS's: it stays `internal`/`store`, with no request id. A caller that matched `internal`/`store` for a denial matches `permission_denied`/`denied` now. A blob that does not open stays `invalid_argument`, reason `blob`.
 
 ## v0.22.2 - 2026-12-23
 
