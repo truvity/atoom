@@ -151,17 +151,23 @@ func (d *Dir) Version(name string) (string, bool, error) {
 // same bytes later. A filesystem stamps a file with a coarse clock, so two writes close together can leave the same times.
 const settledAfter = 2 * time.Second
 
+// rereadAfter is the longest a watcher goes without reading a file whose identity, size and times stay the same: a write through a memory
+// mapping need not move either time.
+const rereadAfter = 30 * time.Second
+
 // sighting is what a watcher saw at its last look.
 type sighting struct {
 	label string // the version label; empty when there is no document
 	there bool
+	at    time.Time // when the file was last read
 	// stamp is the file's identity, size and times. It is set only when settled: the next look may then take the label without a read.
 	stamp   stamp
 	settled bool
 }
 
 // look is [Dir.Version] for a watcher: it reads and hashes the file only when its identity, size, modification or change time differ from
-// the last look, or when the file had changed too recently then to be told apart by them. read reports that the file was read.
+// the last look, or when the file had changed too recently then to be told apart by them, and in any case every rereadAfter. read reports
+// that the file was read.
 func (d *Dir) look(name string, last sighting, now time.Time) (s sighting, wasRead bool, err error) {
 	f, fi, err := d.open(name)
 	if errors.Is(err, ErrAbsent) {
@@ -172,14 +178,14 @@ func (d *Dir) look(name string, last sighting, now time.Time) (s sighting, wasRe
 	}
 	defer func() { _ = f.Close() }()
 	st, changed, ok := stampOf(fi)
-	if ok && last.settled && st == last.stamp {
+	if age := now.Sub(last.at); ok && last.settled && st == last.stamp && age >= 0 && age < rereadAfter {
 		return last, false, nil
 	}
 	doc, err := read(f)
 	if err != nil {
 		return sighting{}, false, err
 	}
-	s = sighting{label: doc.Version, there: true}
+	s = sighting{label: doc.Version, there: true, at: now}
 	if ok && now.Sub(changed) >= settledAfter {
 		s.stamp, s.settled = st, true
 	}
