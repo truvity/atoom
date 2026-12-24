@@ -32,21 +32,24 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Go: one clean module, a `go get` per library with retries (the proxy learns a tag within minutes), then a build of each.
+# Go: one clean module, a `go get` per library with retries, then a build of each. The proxy remembers for about half an hour that a
+# version is missing, so a question that comes too early after the tag blocks the release for that long. So wait before the first one,
+# and keep asking for longer than the proxy remembers.
 mkdir "$work/gosmoke"
 (
     cd "$work/gosmoke"
     export GOFLAGS=-mod=mod GOWORK=off CGO_ENABLED=0 GOPROXY=${ATOOM_CONSUME_GOPROXY:-https://proxy.golang.org}
     go mod init example.invalid/atoom-smoke >/dev/null 2>&1
+    echo "consume: waiting before the proxy is asked for the first time"
+    sleep "${ATOOM_CONSUME_WAIT:-180}"
+    deadline=$((SECONDS + 2400)) # for all the libraries together
     for dir in $libs; do
         mod=$(module_path "$dir")
-        ok=0
-        for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if go get "$mod@v$version" >/dev/null 2>&1; then ok=1; break; fi
-            echo "consume: $mod@v$version is not on the proxy yet (attempt $attempt); waiting" >&2
-            sleep 30
+        until go get "$mod@v$version" >"$work/go-get.log" 2>&1; do
+            [ "$SECONDS" -lt "$deadline" ] || { cat "$work/go-get.log" >&2; die "go get $mod@v$version failed through the proxy"; }
+            echo "consume: $mod@v$version is not on the proxy yet; waiting" >&2
+            sleep 60
         done
-        [ "$ok" -eq 1 ] || die "go get $mod@v$version failed through the proxy"
         echo "consume: go get $mod@v$version ok"
     done
     for dir in $libs; do

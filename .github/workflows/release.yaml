@@ -144,7 +144,7 @@ jobs:
     name: consume (go get through the proxy, a Rust crate against the tag)
     needs: [gate, tag-modules]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
