@@ -40,66 +40,66 @@ use (
 	./transport/sqs
 )
 
-replace github.com/truvity/atoom/blob v0.22.2 => ./blob
+replace github.com/truvity/atoom/blob v0.23.0 => ./blob
 
-replace github.com/truvity/atoom/blob/s3 v0.22.2 => ./blob/s3
+replace github.com/truvity/atoom/blob/s3 v0.23.0 => ./blob/s3
 
-replace github.com/truvity/atoom/blocks/seal v0.22.2 => ./blocks/seal
+replace github.com/truvity/atoom/blocks/seal v0.23.0 => ./blocks/seal
 
-replace github.com/truvity/atoom/blocks/state v0.22.2 => ./blocks/state
+replace github.com/truvity/atoom/blocks/state v0.23.0 => ./blocks/state
 
-replace github.com/truvity/atoom/blocks/token v0.22.2 => ./blocks/token
+replace github.com/truvity/atoom/blocks/token v0.23.0 => ./blocks/token
 
-replace github.com/truvity/atoom/common v0.22.2 => ./common
+replace github.com/truvity/atoom/common v0.23.0 => ./common
 
-replace github.com/truvity/atoom/destination v0.22.2 => ./destination
+replace github.com/truvity/atoom/destination v0.23.0 => ./destination
 
-replace github.com/truvity/atoom/driver v0.22.2 => ./driver
+replace github.com/truvity/atoom/driver v0.23.0 => ./driver
 
-replace github.com/truvity/atoom/index v0.22.2 => ./index
+replace github.com/truvity/atoom/index v0.23.0 => ./index
 
-replace github.com/truvity/atoom/key v0.22.2 => ./key
+replace github.com/truvity/atoom/key v0.23.0 => ./key
 
-replace github.com/truvity/atoom/key/awskms v0.22.2 => ./key/awskms
+replace github.com/truvity/atoom/key/awskms v0.23.0 => ./key/awskms
 
-replace github.com/truvity/atoom/key/conformance v0.22.2 => ./key/conformance
+replace github.com/truvity/atoom/key/conformance v0.23.0 => ./key/conformance
 
-replace github.com/truvity/atoom/key/pinrelease v0.22.2 => ./key/pinrelease
+replace github.com/truvity/atoom/key/pinrelease v0.23.0 => ./key/pinrelease
 
-replace github.com/truvity/atoom/key/pivattest v0.22.2 => ./key/pivattest
+replace github.com/truvity/atoom/key/pivattest v0.23.0 => ./key/pivattest
 
-replace github.com/truvity/atoom/key/slotplan v0.22.2 => ./key/slotplan
+replace github.com/truvity/atoom/key/slotplan v0.23.0 => ./key/slotplan
 
-replace github.com/truvity/atoom/key/software v0.22.2 => ./key/software
+replace github.com/truvity/atoom/key/software v0.23.0 => ./key/software
 
-replace github.com/truvity/atoom/key/usbccid v0.22.2 => ./key/usbccid
+replace github.com/truvity/atoom/key/usbccid v0.23.0 => ./key/usbccid
 
-replace github.com/truvity/atoom/key/yubikey v0.22.2 => ./key/yubikey
+replace github.com/truvity/atoom/key/yubikey v0.23.0 => ./key/yubikey
 
-replace github.com/truvity/atoom/key/yubikeypiv v0.22.2 => ./key/yubikeypiv
+replace github.com/truvity/atoom/key/yubikeypiv v0.23.0 => ./key/yubikeypiv
 
-replace github.com/truvity/atoom/policy v0.22.2 => ./policy
+replace github.com/truvity/atoom/policy v0.23.0 => ./policy
 
-replace github.com/truvity/atoom/socket v0.22.2 => ./socket
+replace github.com/truvity/atoom/socket v0.23.0 => ./socket
 
-replace github.com/truvity/atoom/source v0.22.2 => ./source
+replace github.com/truvity/atoom/source v0.23.0 => ./source
 
-replace github.com/truvity/atoom/source/appconfig v0.22.2 => ./source/appconfig
+replace github.com/truvity/atoom/source/appconfig v0.23.0 => ./source/appconfig
 
-replace github.com/truvity/atoom/source/file v0.22.2 => ./source/file
+replace github.com/truvity/atoom/source/file v0.23.0 => ./source/file
 
-replace github.com/truvity/atoom/source/ssm v0.22.2 => ./source/ssm
+replace github.com/truvity/atoom/source/ssm v0.23.0 => ./source/ssm
 
-replace github.com/truvity/atoom/store v0.22.2 => ./store
+replace github.com/truvity/atoom/store v0.23.0 => ./store
 
-replace github.com/truvity/atoom/store/dynamodb v0.22.2 => ./store/dynamodb
+replace github.com/truvity/atoom/store/dynamodb v0.23.0 => ./store/dynamodb
 
-replace github.com/truvity/atoom/store/postgres v0.22.2 => ./store/postgres
+replace github.com/truvity/atoom/store/postgres v0.23.0 => ./store/postgres
 
-replace github.com/truvity/atoom/strictjson v0.22.2 => ./strictjson
+replace github.com/truvity/atoom/strictjson v0.23.0 => ./strictjson
 
-replace github.com/truvity/atoom/transport v0.22.2 => ./transport
+replace github.com/truvity/atoom/transport v0.23.0 => ./transport
 
-replace github.com/truvity/atoom/transport/nats v0.22.2 => ./transport/nats
+replace github.com/truvity/atoom/transport/nats v0.23.0 => ./transport/nats
 
-replace github.com/truvity/atoom/transport/sqs v0.22.2 => ./transport/sqs
+replace github.com/truvity/atoom/transport/sqs v0.23.0 => ./transport/sqs

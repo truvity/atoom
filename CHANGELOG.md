@@ -5,6 +5,22 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## v0.23.0 - 2026-12-24
+
+One version for the whole repository: every library is tagged 0.23.0, changed or not.
+
+Libraries that changed since v0.22.2:
+- `blocks/state`
+
+An id in the `state` block may hold a colon.
+
+### Added
+
+- `blocks/state`: a part of an id may hold `:` between two other characters, one at a time, such as `aws:reports:admin`, in the Rust block and
+  in the Go client library ([record 0060](docs/decisions/0060-a-part-of-an-id-may-hold-a-colon.md)). Scopes, tenants, kinds and callers'
+  names hold none, and an id with a colon names no secret. No stored key changes. An older block or client library refuses such an id, so
+  update both before you write one.
+
 ## v0.22.2 - 2026-12-23
 
 One version for the whole repository: every library is tagged 0.22.2, changed or not.

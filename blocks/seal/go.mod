@@ -7,14 +7,14 @@ toolchain go1.27.5
 require (
 	connectrpc.com/connect v1.21.1
 	github.com/go-jose/go-jose/v4 v4.1.7
-	github.com/truvity/atoom/common v0.22.2
-	github.com/truvity/atoom/key v0.22.2
-	github.com/truvity/atoom/socket v0.22.2
-	github.com/truvity/atoom/store v0.22.2
+	github.com/truvity/atoom/common v0.23.0
+	github.com/truvity/atoom/key v0.23.0
+	github.com/truvity/atoom/socket v0.23.0
+	github.com/truvity/atoom/store v0.23.0
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
-	github.com/truvity/atoom/strictjson v0.22.2 // indirect
+	github.com/truvity/atoom/strictjson v0.23.0 // indirect
 	golang.org/x/sys v0.43.0 // indirect
 )
