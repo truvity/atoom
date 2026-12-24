@@ -37,9 +37,12 @@ type Error struct {
 	// Code and Message are the provider's own, when it gave them, or the driver's message.
 	Code    string
 	Message string
-	// Class is the driver's own fixed words for what failed: never a provider's text, a cause's text or anything from a
-	// request. With Op, Status, Code and Kind it is what [HandlerOptions.OnError] passes on.
+	// Class is fixed words for what failed, written by whoever built the Error: a driver, or a host's own [TokenSource]. Never
+	// a provider's text, a cause's text or anything from a request, and never a token: with Op, Status, Code, Group and Kind it
+	// is what [HandlerOptions.OnError] passes on.
 	Class string
+	// Group is the directory's id of the group the failure is about, when the driver names one; never an address.
+	Group string
 	// Kind is ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid or nil; errors.Is matches it.
 	Kind error
 	// Err is the cause, when there is one. Its text is not part of Error().
@@ -51,6 +54,9 @@ func (e *Error) Error() string {
 	var b strings.Builder
 	b.WriteString("directory: ")
 	b.WriteString(e.Op)
+	if e.Group != "" {
+		b.WriteString(": group " + e.Group)
+	}
 	if e.Status != 0 {
 		fmt.Fprintf(&b, ": %d", e.Status)
 	}

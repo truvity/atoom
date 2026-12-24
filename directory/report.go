@@ -1,7 +1,8 @@
 package directory
 
 // What a host is told of a driver's failure ([HandlerOptions.OnError]): enough to act on, and nothing that is somebody's. No
-// provider's message and no text of a cause is passed on: either can name a person or quote a request.
+// provider's message and no text of a cause is passed on: either can name a person or quote a request. Code, Class and Group of
+// an [*Error] are passed on as its author wrote them, and the author may be the host's own token source.
 
 import (
 	"context"
@@ -17,9 +18,18 @@ import (
 	"syscall"
 )
 
+// PanicError is a panic of the driver, as [HandlerOptions.OnError] is told of it. The value of the panic is not in it: it may
+// hold anything.
+type PanicError struct{ stack []byte }
+
+// Error implements error.
+func (e *PanicError) Error() string { return "directory: the driver panicked" }
+
+// Stack is the stack of the goroutine that panicked, for the host's log: functions, files and lines.
+func (e *PanicError) Stack() []byte { return slices.Clone(e.stack) }
+
 var (
 	errDriver = errors.New("directory: the driver failed")
-	errPanic  = errors.New("directory: the driver panicked")
 
 	// A provider's error code is a short word; anything else is not passed on.
 	safeCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
@@ -29,6 +39,10 @@ var (
 
 // scrub rebuilds a driver's error from the parts that are safe.
 func scrub(err error) error {
+	var panicked *PanicError
+	if errors.As(err, &panicked) {
+		return panicked
+	}
 	cause := causeClass(err)
 	code := signInCode.FindString(err.Error())
 	var e *Error
@@ -36,6 +50,10 @@ func scrub(err error) error {
 		out := &Error{Op: e.Op, Status: e.Status, Kind: e.Kind}
 		if safeCode.MatchString(e.Code) {
 			out.Code = e.Code
+		}
+		// An id holds no "@": an address is never passed on.
+		if safeCode.MatchString(e.Group) {
+			out.Group = e.Group
 		}
 		// The driver's own words, the outer ones first, then what the cause below them says of the connection.
 		var words []string
@@ -59,7 +77,7 @@ func scrub(err error) error {
 	}
 	out := errDriver
 	for _, known := range []error{
-		ErrNoSuchPerson, ErrNoSuchGroup, ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid, context.Canceled, context.DeadlineExceeded, errPanic,
+		ErrNoSuchPerson, ErrNoSuchGroup, ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid, context.Canceled, context.DeadlineExceeded,
 	} {
 		if errors.Is(err, known) {
 			out = known

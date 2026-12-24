@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -43,9 +44,12 @@ type HandlerOptions struct {
 	// host's log. procedure is the call's (directoryv1alpha1connect.DirectoryServiceGetGroupProcedure). err matches the error kinds
 	// of this package, and an [*Error] in it has the operation, the HTTP status, the provider's code (also a sign-in service's
 	// code found in a token source's error) and a short class: the driver's own words and what went wrong with the connection
-	// (DNS, TLS, connection refused, timeout). No provider's message and no cause's text is passed on, so it holds no credential,
-	// no token, no request and no person's address. A panic of the driver is told too. It runs on the goroutine of the call and
-	// must not block.
+	// (DNS, TLS, connection refused, timeout). No provider's message and no cause's text is passed on. Code and Class are passed
+	// on as whoever built the [*Error] wrote them: the drivers of this module, or a host's own [TokenSource], which must put no
+	// token, credential or person's address in either. A panic of the driver is told too, as a [*PanicError] with the stack and
+	// without the value of the panic. It runs on the goroutine of the call and must not block.
+	//
+	// The panic is recovered, so net/http logs nothing: a host that sets no OnError sees nothing of a failure or a panic.
 	OnError func(ctx context.Context, procedure string, err error)
 }
 
@@ -77,7 +81,7 @@ func (r recovery) recovered(ctx context.Context, procedure string, err *error) {
 	case http.ErrAbortHandler:
 		panic(p)
 	default:
-		r.s.report(ctx, procedure, errPanic)
+		r.s.report(ctx, procedure, &PanicError{stack: debug.Stack()})
 		*err = refusal.New(connect.CodeUnavailable, ReasonEngine, "")
 	}
 }
@@ -277,7 +281,7 @@ func (s *service) membersOf(ctx context.Context, groups []Group) ([][]Member, er
 			// net/http recovers a panic of the call's own goroutine only: one here would end the host's process.
 			defer func() {
 				if recover() != nil {
-					cancel(errPanic)
+					cancel(&PanicError{stack: debug.Stack()})
 				}
 			}()
 			members, err := s.d.Members(ctx, g.ID)

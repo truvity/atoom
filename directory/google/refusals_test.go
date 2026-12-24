@@ -104,6 +104,38 @@ func TestAMemberOfNoKnownTypeFailsTheList(t *testing.T) {
 	}
 }
 
+// The operator is told which group to look at, by id, also when it was asked for by address, and through the port.
+func TestAMemberOfNoKnownTypeNamesItsGroup(t *testing.T) {
+	s, d := start(t, directory.Limits{})
+	s.Override(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"kind":"admin#directory#members","members":[{"id":"1","email":"a@example.com","type":"ROBOT"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/groups"):
+			_, _ = w.Write([]byte(`{"kind":"admin#directory#groups","groups":[{"id":"g1","email":"eng@example.com"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"id":"g1","email":"eng@example.com"}`))
+		}
+	})
+	for _, key := range []string{"g1", "eng@example.com"} {
+		var e *directory.Error
+		if _, err := d.Members(context.Background(), key); !errors.As(err, &e) || e.Group != "g1" || strings.Contains(err.Error(), "@") {
+			t.Error(key, err)
+		}
+	}
+	var heard error
+	client, stop := conformance.InProcess(d, directory.HandlerOptions{
+		OnError: func(_ context.Context, _ string, err error) { heard = err },
+	})
+	defer stop()
+	if _, err := directory.ReadGroups(context.Background(), client); err == nil {
+		t.Fatal("no failure")
+	}
+	if heard == nil || !strings.Contains(heard.Error(), "group g1") || strings.Contains(heard.Error(), "@") {
+		t.Fatal(heard)
+	}
+}
+
 // The customer id is compared exactly, and the message says so.
 func TestTheCustomerIDIsComparedExactly(t *testing.T) {
 	s, _ := start(t, directory.Limits{})

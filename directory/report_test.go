@@ -97,8 +97,16 @@ func TestAPanicOfTheDriverIsARefusalAndIsTold(t *testing.T) {
 			if !is(err, connect.CodeUnavailable, directory.ReasonEngine) {
 				t.Errorf("%s: %v", name, err)
 			}
-			if got := h.errs[name]; got == nil || strings.Contains(got.Error(), "text of the panic") {
-				t.Errorf("%s: told %v", name, got)
+			told := h.errs[name]
+			var p *directory.PanicError
+			if !errors.As(told, &p) || strings.Contains(told.Error(), "text of the panic") {
+				t.Errorf("%s: told %v", name, told)
+				continue
+			}
+			// The stack leads to where it panicked, and holds nothing of the value.
+			if stack := string(p.Stack()); !strings.Contains(stack, "report_test.go") && !strings.Contains(stack, "port_errors_test.go") ||
+				strings.Contains(stack, "text of the panic") {
+				t.Errorf("%s: stack %s", name, stack)
 			}
 		}
 	}
