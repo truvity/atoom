@@ -51,7 +51,7 @@ Started with arguments, or without the API, the same executable runs as it alway
 
 ## The Go file driver
 
-`source/file` is a driver in two languages, in one directory ([its page](../source/file/README.md)). The Rust crate is the row `source-file` above: the executable `atoom-source-file`, the package, the image, the tarball. The Go module `github.com/truvity/atoom/source/file` is **a library**: it is what a Go function or a Go host links in, with no Lambda zip ([0010](decisions/0010-distribution-per-driver-and-lambda.md)). Its thin main (`cmd/file`) serves the conformance run, and a Go host that wants a sidecar builds it; it has no row because the id of a row is its directory (`source-file`), a release carries one executable for one driver, and the Rust one holds the name. The Go library is released as every Go module is: a tag `source/file/vX.Y.Z` with the tag of the repository.
+`source/file` is a driver in two languages, in one directory ([its page](../source/file/README.md)). The Rust crate is the row `source-file` above: the executable `atoom-source-file`, the package, the image, the tarball. The Go module `atoom.id/source/file` is **a library**: it is what a Go function or a Go host links in, with no Lambda zip ([0010](decisions/0010-distribution-per-driver-and-lambda.md)). Its thin main (`cmd/file`) serves the conformance run, and a Go host that wants a sidecar builds it; it has no row because the id of a row is its directory (`source-file`), a release carries one executable for one driver, and the Rust one holds the name. The Go library is released as every Go module is: a tag `source/file/vX.Y.Z` with the tag of the repository.
 
 ## The naming rules
 

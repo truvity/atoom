@@ -4,7 +4,7 @@ The check of a card slot map: which PIV slot each enabled key purpose of a plan 
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/slotplan` (no requirement at all) |
+| Go module | `atoom.id/key/slotplan` (no requirement at all) |
 | API | `Resolve`, `Check`, `CheckCard` over a list of `Purpose`; `Reference` and `CardServed` (the reference map) and `WithReference`; `CardStore` |
 | Documentation | [docs/README.md](docs/README.md) (the rules and the versions of the map), [docs/slot-plan.md](docs/slot-plan.md) (the table of slots) |
 | Test vectors | [testdata/vectors.json](testdata/vectors.json), read by the tests and by any other implementation of the same check |

@@ -5,6 +5,27 @@ libraries changed. `just release-prepare X.Y.Z` writes the section.
 
 <!-- release-prepare: new sections go below this line -->
 
+## Unreleased
+
+**Breaking, every library: the module paths and the Rust git address change** ([record 0061](docs/decisions/0061-modules-are-named-under-atoom-id.md)).
+See Upgrade (breaking) below.
+
+### Changed
+
+- **Every Go module is `atoom.id/<dir>`** (breaking, see Upgrade). It was `github.com/truvity/atoom/<dir>`. The generated code names the
+  new Go packages; the proto packages, the wire contracts, the crate names and the tags do not change.
+- **A Rust consumer takes `git = "https://atoom.id/git"`** (breaking, see Upgrade). The repository stays at
+  <https://github.com/truvity/atoom>.
+
+### Upgrade (breaking)
+
+- **Go.** Replace `github.com/truvity/atoom/` with `atoom.id/` in `go.mod`, in the imports and wherever else your build names a module
+  path, then run `go mod tidy`. In the same step take the version of every library you use that uses atoom itself and was built on the
+  new paths (`truvity/audit` is one): a program that holds atoom under both paths stops at start because a proto file is already
+  registered.
+- **Rust.** Change the git address of the atoom crates to `https://atoom.id/git`.
+- Releases before this one stay as they are, under the old path.
+
 ## v0.23.0 - 2026-12-24
 
 One version for the whole repository: every library is tagged 0.23.0, changed or not.

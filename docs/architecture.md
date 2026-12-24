@@ -70,14 +70,14 @@ atoom/
 - A directory with a `go.mod` is a Go library, one with a `Cargo.toml` a Rust library. Both files may sit side by side in one directory (Go sources at the root, Rust in `src/`), which is how a port holds stubs in two languages.
 - Each library has its own `README.md` and a `docs/` folder.
 - Cargo members and `go.work` `use` lines are listed explicitly, so that a Go-only directory needs no exclusion.
-- The module path is `github.com/truvity/atoom/<dir>`, the crate `atoom-<dir with dashes>`, the proto package `atoom.<port>.v1alpha1`.
+- The module path is `atoom.id/<dir>`, the crate `atoom-<dir with dashes>`, the proto package `atoom.<port>.v1alpha1`. A Rust consumer takes a git dependency on `https://atoom.id/git` at the release tag. The repository is <https://github.com/truvity/atoom>; the site `atoom.id` points Go and Cargo at it ([0061](decisions/0061-modules-are-named-under-atoom-id.md)).
 - A block lives in `blocks/<name>/`: its contract, stubs, README, `docs/`, kit and implementation, one library in the language of its main host ([0008](decisions/0008-blocks.md)). The first block, [`seal`](../blocks/seal/README.md), sets the pattern that the others follow:
 
   | Part | Where (for a block `<name>`) |
   | --- | --- |
   | the contract | `blocks/<name>/proto/atoom/<name>/v1alpha1/*.proto`, a module of `buf.yaml`, package `atoom.<name>.v1alpha1` |
   | the stubs | `blocks/<name>/gen/`, made by `blocks/<name>/buf.gen.yaml` (`just gen`); Rust stubs only when a Rust consumer calls the block: the crate `atoom-blocks-<name>` in the same directory, made by its `build.rs` (`blocks/token`) |
-  | the implementation | the library at the root of the directory: Go module `github.com/truvity/atoom/blocks/<name>`, or the crate `atoom-blocks-<name>`; `New(ctx, Options)` takes the clients of its dependencies, and `Handler()` (Go) or `router()` (Rust) is the ConnectRPC handler |
+  | the implementation | the library at the root of the directory: Go module `atoom.id/blocks/<name>`, or the crate `atoom-blocks-<name>`; `New(ctx, Options)` takes the clients of its dependencies, and `Handler()` (Go) or `router()` (Rust) is the ConnectRPC handler |
   | the host's hooks | in its options: the declaration of its purposes or kinds, the rules (a hook asked before every call), and where its facts go |
   | the kit | the package or module `conformance` of the block, speaking the contract only, with its own declaration and rules, and the command `<name>-conformance` under `conformance/cmd/` |
   | the kit's run | `tools/scripts/conformance-<name>.sh`, a recipe `conformance-<name>` of `just conformance`: the kit over the memory drivers of the block's dependencies, each behind the socket of its thin main |

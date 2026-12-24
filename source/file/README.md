@@ -30,7 +30,7 @@ Runs where Go does (Linux and macOS): it opens files below the directory with `o
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/source/file` (requires the port, the common types and [`socket`](../../socket/README.md); no other driver) |
+| Go module | `atoom.id/source/file` (requires the port, the common types and [`socket`](../../socket/README.md); no other driver) |
 | Library | package `file`: `Open(dir)` opens the directory (`*Dir`, with `Read`, `Version` and `Close`); `New(Options{Dir: d})` returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process (on an in-memory transport) or on a server; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/file`: `file serve --socket PATH --dir DIR` (a socket of mode 0600 that admits this process's uid), `file check --dir DIR` (exit 3 when the directory cannot be served), `file version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

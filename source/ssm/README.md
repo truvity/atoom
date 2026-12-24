@@ -4,7 +4,7 @@ The AWS Systems Manager Parameter Store driver of the [source port](../docs/sour
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/source/ssm` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
+| Go module | `atoom.id/source/ssm` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
 | Library | package `ssm`: `New(Options)` takes a Parameter Store client (`API`; `*ssm.Client` of the SDK is one) and the path, and returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Service.Value(ctx, name)` reads one value without the port; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/ssm`: `ssm serve --socket PATH [--path /HIERARCHY] [--parameter NAME=PARAMETER]...` (a socket of mode 0600 that admits this process's uid), `ssm check --name NAME [--path /HIERARCHY]` (prints the size and the label, never the value; exit 3 when the value cannot be served), `ssm version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

@@ -4,7 +4,7 @@ The wire format of the PIN release between boards: the signed text of a request 
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/pinrelease` (no requirement at all) |
+| Go module | `atoom.id/key/pinrelease` (no requirement at all) |
 | API | `RequestText`, `ParseRequest`, `AnswerText`, `ParseAnswer`, `Digest`, `Seal`, `Open`, `NewID`, `UUIDv7Time`; `PurposePinRelease`, `SlotPinRelease` |
 | Documentation | [docs/README.md](docs/README.md) |
 | Where it came from | [provenance](../../docs/provenance.md#key-pinrelease) |

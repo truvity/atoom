@@ -124,7 +124,7 @@ Every refusal is a Connect error with the `Refusal` detail of [common](../../com
 
 ## A scoped handler
 
-A host that keeps several tenants in one store gives each a key prefix. The Go package `github.com/truvity/atoom/store/scoped` ([record 0043](../../docs/decisions/0043-a-scoped-handler-of-the-item-port.md)) does it once and tests it: `scoped.New(inner, "site-a/")` is a handler of this port over a client `inner` of any driver, and `Handler()` mounts it as a driver is mounted (a socket, or an in-memory transport); the tenant's client is the generated one, and its keys carry no prefix.
+A host that keeps several tenants in one store gives each a key prefix. The Go package `atoom.id/store/scoped` ([record 0043](../../docs/decisions/0043-a-scoped-handler-of-the-item-port.md)) does it once and tests it: `scoped.New(inner, "site-a/")` is a handler of this port over a client `inner` of any driver, and `Handler()` mounts it as a driver is mounted (a socket, or an in-memory transport); the tenant's client is the generated one, and its keys carry no prefix.
 
 - **Keys.** `Get`, `Add`, and the keys of the conditions, puts and deletes of `Transact` get the prefix; the keys of an answer lose it. The empty key is `invalid_argument` with the reason `address`, as at a driver. A key that spells another tenant's prefix, `..` or a rooted path is only bytes of the tenant's own key: the driver keeps `site-a/` + those bytes.
 - **`Query`.** The request's prefix (empty too) and page token get the prefix, so a listing never leaves the scope; the next page token and the keys lose it. An index entry is left as it is: the driver lists it "under the key prefix", which is now the tenant's.

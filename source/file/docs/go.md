@@ -1,6 +1,6 @@
 # The Go file driver
 
-The Go module `github.com/truvity/atoom/source/file` is the same driver as the Rust crate beside it ([how the Rust one works](file.md)): a directory of `<name>.jws` documents, the bytes as the file holds them, the SHA-384 of the file as the version label, `Capabilities` `NOTIFY`, and `Watch` that looks at the file again every 200 ms. A Go consumer links it into its own process: no socket, no second process, and no Rust.
+The Go module `atoom.id/source/file` is the same driver as the Rust crate beside it ([how the Rust one works](file.md)): a directory of `<name>.jws` documents, the bytes as the file holds them, the SHA-384 of the file as the version label, `Capabilities` `NOTIFY`, and `Watch` that looks at the file again every 200 ms. A Go consumer links it into its own process: no socket, no second process, and no Rust.
 
 ## What is the same
 

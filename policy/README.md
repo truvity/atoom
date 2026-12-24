@@ -4,7 +4,7 @@ The Cedar policy loader ([record 0019](../docs/decisions/0019-the-policy-bundle-
 
 | | Go | Rust |
 | --- | --- | --- |
-| Library | module `github.com/truvity/atoom/policy` | crate `atoom-policy` (`atoom_policy`) |
+| Library | module `atoom.id/policy` | crate `atoom-policy` (`atoom_policy`) |
 | Engine | `github.com/cedar-policy/cedar-go` v1.9.3, strict validation from `x/exp/schema/validate` | `cedar-policy` `=4.14.1`, the reference |
 | Document | the plain bundle, at most `MaxDocument` (3 MiB); a signed document is `ErrNotPlain` | the same; `MAX_DOCUMENT`, `LoadError::NotPlain` |
 | Bundle and set | `ParseBundle`, `Compile`, `Set.Decide` | `Bundle::parse`, `Set::compile`, `Set::decide` |

@@ -4,7 +4,7 @@ The software key driver of atoom: the [key port](../README.md) over keys held in
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/software` (requires the port, the common types, and the kit for its tests; no other driver) |
+| Go module | `atoom.id/key/software` (requires the port, the common types, and the kit for its tests; no other driver) |
 | Library | package `software`: `New(Options)` (with `Options.Purposes`, the host's declaration) returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Run(ctx, opts, host)` serves it on a server the host provides; `Check(dir, purposes)` |
 | Thin main | `cmd/software`: `software serve --socket PATH --state-dir DIR --purposes FILE` (a socket of mode 0600 that admits this process's uid), `software check --state-dir DIR --purposes FILE`, `software version` |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

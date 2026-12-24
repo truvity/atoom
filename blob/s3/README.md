@@ -4,7 +4,7 @@ The Amazon S3 driver of the [blob port](../docs/blob-port.md): the blob contract
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/blob/s3` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
+| Go module | `atoom.id/blob/s3` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
 | Library | package `s3`: `New(Options)` takes an S3 client (`API`; `*s3.Client` is one), the bucket, a key prefix, the pointer names and, optionally, a KMS key, and returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/s3`: `s3 serve --socket PATH --bucket NAME [--prefix P/] [--pointer NAME]... [--path-style] [--sse-kms-key-id KEY]`, `s3 version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

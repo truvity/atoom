@@ -4,7 +4,7 @@ The strict JSON reader of a configuration document ([record 0052](../docs/decisi
 
 | | Go | Rust |
 | --- | --- | --- |
-| Library | module `github.com/truvity/atoom/strictjson` | crate `atoom-strictjson` (`atoom_strictjson`) |
+| Library | module `atoom.id/strictjson` | crate `atoom-strictjson` (`atoom_strictjson`) |
 | Read one object | `ParseObject(b) (*Object, bool)` | `parse(bytes) -> Option<Json>` |
 | Members | `Object.Get`, `Str`, `Arr`, `Num`, `Exactly`, `Only` | `get`, `exactly` |
 | The nesting bound | `MaxDepth` (64) | `MAX_DEPTH` (64) |

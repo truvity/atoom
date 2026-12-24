@@ -4,7 +4,7 @@ The AWS AppConfig driver of the [source port](../docs/source-port.md): the confi
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/source/appconfig` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
+| Go module | `atoom.id/source/appconfig` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
 | Library | package `appconfig`: `New(Options)` takes an AppConfig data client (`API`; `*appconfigdata.Client` is one), the application and the environment, and returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Service.Document(ctx, name)` reads one document without the port; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/appconfig`: `appconfig serve --socket PATH --application APP --environment ENV [--profile NAME=ID]... [--poll-interval D]` (a socket of mode 0600 that admits this process's uid), `appconfig check --application APP --environment ENV --name NAME` (exit 3 when the document cannot be served), `appconfig version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

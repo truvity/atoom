@@ -4,7 +4,7 @@ The key-port driver over the PIV application of one YubiKey, reached over direct
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/yubikey` |
+| Go module | `atoom.id/key/yubikey` |
 | Packages | `yubikey` (this page) and `yubikey/internal/piv` (the PIV commands over a reader) |
 | API | `New(Options)`, `Service.Handler`, `Service.UnlockHandler`, `Service.Present`, `Service.Close`; `Problems`, `ErrSerial`, `FirmwareFloor`, `StoreName` |
 | Platforms | Linux (amd64 and arm64): the card is found in sysfs and opened through usbfs, and the PIN is held in locked memory. On any other system it builds, and `New` fails: the USB layer answers `ErrNotSupported` |

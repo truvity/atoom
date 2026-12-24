@@ -4,7 +4,7 @@ The check of a YubiKey PIV attestation: that the slot certificate a card issued 
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/pivattest` (the standard library only; no atoom module) |
+| Go module | `atoom.id/key/pivattest` (the standard library only; no atoom module) |
 | Packages | `pivattest` (this page), `pivattest/attesttest` and `pivattest/pivtest` (test support, below) |
 | API | `Default`, `NewVerifierFromPEM` give a `Verifier`; `Verify(slot, signer)`, `VerifyAt(now, slot, signer)`, `VerifyDER(slotDER, signerDER)` give an `Evidence` (`Slot`, `Firmware`, `Serial`, `FormFactor`, `PIN`, `Touch`, the flags `HasSlot`, `HasFirmware`, `HasSerial`, `HasFormFactor`, `HasPolicy`, `Algorithm`, `PublicKey`, `Generated`, `Anchor`, and the method `AttestsKey`); `Pins` is the pin table; `MaxCertificateSize` is the longest certificate a check reads. The errors `ErrNil`, `ErrNoRaw`, `ErrZeroTime`, `ErrParse`, `ErrTooLarge`, `ErrChain`, `ErrFirmwareExt`, `ErrSerialExt`, `ErrPolicyExt`, `ErrFormFactorExt`, `ErrRootCount`, `ErrRootPin`, `ErrNoAnchor`, `ErrPinTable`, `ErrAdmission`, `ErrClock` |
 | Documentation | the package comment (`go doc`), [docs/pins.md](docs/pins.md) (the six pinned certificates and how to check them) |

@@ -4,7 +4,7 @@ The YubiKey PIV key driver of atoom: the [key port](../README.md) over the keys 
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/yubikeypiv` (requires the port, the common types, `key/slotplan`, `key/pinrelease`, `key/pivattest`, piv-go, and the kit for its tests; no other driver) |
+| Go module | `atoom.id/key/yubikeypiv` (requires the port, the common types, `key/slotplan`, `key/pinrelease`, `key/pivattest`, piv-go, and the kit for its tests; no other driver) |
 | Library | package `yubikeypiv`: `New(Options)` (with `Options.Purposes`, the host's declaration) opens the card and returns a `Service` (`Handler()`, `Close()`); `Run(ctx, opts, host, admin)` serves the key socket through the host and the unlock service on the admin socket; `Check(opts)` |
 | Thin main | `cmd/yubikeypiv`: `yubikeypiv serve ... --purposes FILE` (the key socket is mode 0600 and admits this process's uid), `yubikeypiv check --purposes FILE`, `yubikeypiv version`; `--reader NAME` names the PC/SC reader of the card ([which card it opens](#which-card-it-opens)) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

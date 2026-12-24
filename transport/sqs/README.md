@@ -4,7 +4,7 @@ The Amazon SQS driver of the [transport port](../docs/transport-port.md): the tr
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/transport/sqs` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
+| Go module | `atoom.id/transport/sqs` (requires the port, the common types, [`socket`](../../socket/README.md) and the AWS SDK for Go v2; no other driver) |
 | Library | package `sqs`: `New(Options)` takes an SQS client (`API`; `*sqs.Client` is one), the URL of a FIFO queue and the emitter (`Emitter`, or `Identify`), and returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/sqs`: `sqs serve --socket PATH --queue-url URL [--emitter NAME] [--message-group ID] [--wait-time D\|0s] [--visibility-timeout D]`, `sqs version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

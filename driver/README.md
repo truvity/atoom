@@ -4,7 +4,7 @@ How a Go host binds the drivers of atoom by name ([record 0037](../docs/decision
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/driver` (requires `common`, the `key`, `source` and `store` ports for their `Capabilities`, and `socket`; no driver) |
+| Go module | `atoom.id/driver` (requires `common`, the `key`, `source` and `store` ports for their `Capabilities`, and `socket`; no driver) |
 | Library | `NewRegistry[C]()`, `Registry.Add`, `Registry.Open`, `Registry.OpenSpec`, `Entry[C]`, `Socket`, `Require`, `Decode`, the errors `ErrUnknown`, `ErrSettings`, `ErrUnreachable` and `ErrRefused` |
 | Entries built | `key/software` (`key-software`), `key/awskms` (`key-awskms`), `store/postgres` (`store-postgres`), `store/dynamodb` (`store-dynamodb`): each module's `Entry()` |
 | Thin main | none: it is a library |

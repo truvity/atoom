@@ -1,6 +1,6 @@
 # The socket guard
 
-Every thin main of atoom serves its driver on a UNIX socket, and every one of them guards that socket the same way, in Rust (the crate [`atoom-socket`](../socket/README.md)) and in Go (the module `github.com/truvity/atoom/socket`, the same directory). This page says what the guard does, what the flags are, and what it leaves to the host. The guard is atoom's, so that a consumer such as sluis runs atoom's own programs and writes no host of its own around them.
+Every thin main of atoom serves its driver on a UNIX socket, and every one of them guards that socket the same way, in Rust (the crate [`atoom-socket`](../socket/README.md)) and in Go (the module `atoom.id/socket`, the same directory). This page says what the guard does, what the flags are, and what it leaves to the host. The guard is atoom's, so that a consumer such as sluis runs atoom's own programs and writes no host of its own around them.
 
 The guard knows no names. It knows a **uid**, which the kernel reports for each connection, and nothing of who that uid is in any registry: a host that names its callers maps the uid it is handed to a name of its own. The refusal, the flags and the defaults are the same for every driver.
 

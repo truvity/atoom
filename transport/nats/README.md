@@ -4,7 +4,7 @@ The NATS JetStream driver of the [transport port](../docs/transport-port.md): th
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/transport/nats` (requires the port, the common types, [`socket`](../../socket/README.md) and the NATS client `nats.go`; its tests run the NATS server embedded; no other driver) |
+| Go module | `atoom.id/transport/nats` (requires the port, the common types, [`socket`](../../socket/README.md) and the NATS client `nats.go`; its tests run the NATS server embedded; no other driver) |
 | Library | package `nats`: `New(Options)` takes a JetStream context over the host's connection, the stream, the subject, the consumer and the emitter (`Emitter`, or `Identify` for a host that tells its callers apart), and returns a `Service`; `Role: nats.RoleReceive` makes a receive-only driver, which needs neither the subject nor the emitter (below); `Service.Handler()` is the Connect handler to mount in-process or on a server; `Run(ctx, opts, host)` serves it on a server the host provides |
 | Thin main | `cmd/nats`: `nats serve --socket PATH --url URL --stream NAME --subject SUBJECT --consumer NAME [--create] [--ack-wait D] [--creds FILE \| --token-file FILE] [--tls-ca FILE] [--emitter NAME] [--wait-time D]`, `nats serve --role receive --socket PATH --url URL --stream NAME --consumer NAME [--create [--subject SUBJECT]] ...` (no `--emitter`), `nats version` (and `--version`) |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

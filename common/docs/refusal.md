@@ -20,7 +20,7 @@ message Refusal {
 ## Go
 
 ```go
-import "github.com/truvity/atoom/common/refusal"
+import "atoom.id/common/refusal"
 
 err := refusal.New(connect.CodeInvalidArgument, "digest", "request.digest") // code, reason, field path
 

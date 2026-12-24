@@ -4,7 +4,7 @@ The USB layer under a smart-card driver that speaks CCID over direct USB ([recor
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/usbccid` (requires `golang.org/x/sys` and no atoom module) |
+| Go module | `atoom.id/key/usbccid` (requires `golang.org/x/sys` and no atoom module) |
 | Packages | `usbccid` (the USB layer, this page), `usbccid/ccid` (the CCID reader on a `Port`, below) and `usbccid/usbccidtest` (TEST-ONLY support: a virtual clock for `ccid.Options.Clock` and a simulated CCID reader at the level of the `Port`; no program imports it) |
 | API | `Discover`, `DiscoverHost` (`Candidate`, `Filter`) read a sysfs tree; `Open` gives a `Device`, which is a `Port`: `Descriptors`, `Claim`, `Release`, `BulkOut`, `BulkIn`, `Close`; the errors `ErrBusy`, `ErrAlreadyClaimed`, `ErrGone`, `ErrTimeout`, `ErrStalled`, `ErrClosed`, `ErrNotSupported` |
 | Platforms | Linux (amd64 and arm64). On any other system the module builds and every entry point returns `ErrNotSupported` (`Release` and `Close` return nil) |
@@ -22,7 +22,7 @@ The USB layer under a smart-card driver that speaks CCID over direct USB ([recor
 
 ## The CCID reader: `usbccid/ccid`
 
-A reader that sends **one command APDU** to the card and returns its **response APDU**, over the bulk endpoints of a CCID interface that a `Port` has claimed (import path `github.com/truvity/atoom/key/usbccid/ccid`). It is a package of this module, not a module of its own: it adds no dependency, and it has no system call and no build constraint, because every byte goes through a `Port`, so it builds on every system and a test drives it with a fake `Port`. It knows no card application, no status word and no `61xx` continuation; those belong to the layer above.
+A reader that sends **one command APDU** to the card and returns its **response APDU**, over the bulk endpoints of a CCID interface that a `Port` has claimed (import path `atoom.id/key/usbccid/ccid`). It is a package of this module, not a module of its own: it adds no dependency, and it has no system call and no build constraint, because every byte goes through a `Port`, so it builds on every system and a test drives it with a fake `Port`. It knows no card application, no status word and no `61xx` continuation; those belong to the layer above.
 
 | | |
 | --- | --- |
@@ -41,7 +41,7 @@ The package comment (`go doc`) holds the rules and the section "What the layer a
 
 ## The simulated reader: `usbccid/usbccidtest`
 
-TEST-ONLY support (import path `github.com/truvity/atoom/key/usbccid/usbccidtest`; standard library and `usbccid` only, no build constraint, no cgo, no goroutine, timer or channel). Besides the virtual `Clock`, it simulates a CCID reader and its USB device at the level of the `Port`, so that the real `ccid.Reader` and any driver above it run with no hardware and no sleep: `NewDevice(clock, card, spec)` makes a device, `Device.Open` gives a handle (`*Port`) that implements `usbccid.Port`.
+TEST-ONLY support (import path `atoom.id/key/usbccid/usbccidtest`; standard library and `usbccid` only, no build constraint, no cgo, no goroutine, timer or channel). Besides the virtual `Clock`, it simulates a CCID reader and its USB device at the level of the `Port`, so that the real `ccid.Reader` and any driver above it run with no hardware and no sleep: `NewDevice(clock, card, spec)` makes a device, `Device.Open` gives a handle (`*Port`) that implements `usbccid.Port`.
 
 | | |
 | --- | --- |

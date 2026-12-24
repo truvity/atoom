@@ -4,7 +4,7 @@ The DynamoDB driver of atoom: the [store port](../README.md) over one DynamoDB t
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/store/dynamodb` (requires the port, the common types and the AWS SDK for Go v2; no other driver) |
+| Go module | `atoom.id/store/dynamodb` (requires the port, the common types and the AWS SDK for Go v2; no other driver) |
 | Library | package `dynamodb`: `New(Options)` takes a DynamoDB client (`API`; `*dynamodb.Client` is one) and a table name and returns a `Service`; `Service.Handler()` is the Connect handler to mount in-process or on a server; `Run(ctx, opts, host)` serves it on a server the host provides; `EnsureTable` and `CheckTable` make and check the table |
 | Thin main | `cmd/dynamodb`: `dynamodb serve --socket PATH --table NAME [--create-table]` (a socket of mode 0600 that admits this process's uid), `dynamodb create-table`, `dynamodb check`, `dynamodb version` |
 | Guard flags | `--allow-uid UID` (repeatable; without it only this process's uid may call), `--allow-any-uid`, `--socket-gid GID`, `--socket-mode MODE`: the [socket guard](../../docs/socket-guard.md) |

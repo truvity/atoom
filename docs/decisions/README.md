@@ -69,6 +69,7 @@ The records were rewritten once, in a clean state, on 2026-11-21, so that each s
 | [0058](0058-the-declaration-of-purposes-is-read-strictly-and-a-der-signature-is-two-integers.md) | The declaration of purposes is read under the strict profile of a configuration document (`strictjson`), with every member's name spelt exactly; `signature.DERToRaw` reads `SEQUENCE { r INTEGER, s INTEGER }` and nothing else, as `crypto/ecdsa.VerifyASN1` does; both breaking | 2026-12-18 |
 | [0059](0059-a-data-key-under-a-root-may-also-be-wrapped-for-a-recovery-recipient.md) | A data key under a root may also be wrapped for a recovery recipient: a host declares P-384 recovery keys, the `seal` block writes their wraps beside the blob and never opens them (accepted; partly supersedes 0048) | 2026-12-19 |
 | [0060](0060-a-part-of-an-id-may-hold-a-colon.md) | A part of an id may hold a colon: a name that others already know, such as an OAuth client id, is the id of its item as it is (accepted) | 2026-12-24 |
+| [0061](0061-modules-are-named-under-atoom-id.md) | Go modules are `atoom.id/<dir>` and Rust takes `https://atoom.id/git`; the repository stays on GitHub (partly supersedes 0015) | 2026-12-24 |
 
 0039 is not used.
 

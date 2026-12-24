@@ -1,6 +1,6 @@
 # The call context: the deadline and the correlation id
 
-A call that crosses a socket carries two things that belong to the request and not to the call: **how long it may still take** and **which request it is part of**. Every client of an atoom port sends both, every thin main of atoom reads both, and a handler that calls on hands both down. The same rules hold in Rust (the crate [`atoom-socket`](../socket/README.md), module `call`) and in Go (the module `github.com/truvity/atoom/common`, package `call`; `socket.Serve` applies it). They are the rules sluis first wrote for its own kits, moved here so that a consumer's client is not a copy of atoom's. This page is their one home: each [port page](architecture.md#ports) links here and does not repeat them.
+A call that crosses a socket carries two things that belong to the request and not to the call: **how long it may still take** and **which request it is part of**. Every client of an atoom port sends both, every thin main of atoom reads both, and a handler that calls on hands both down. The same rules hold in Rust (the crate [`atoom-socket`](../socket/README.md), module `call`) and in Go (the module `atoom.id/common`, package `call`; `socket.Serve` applies it). They are the rules sluis first wrote for its own kits, moved here so that a consumer's client is not a copy of atoom's. This page is their one home: each [port page](architecture.md#ports) links here and does not repeat them.
 
 ## The deadline
 

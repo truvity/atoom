@@ -4,7 +4,7 @@ The conformance kit of the [key port](../README.md): the cases that every key dr
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/key/conformance` |
+| Go module | `atoom.id/key/conformance` |
 | Library | `conformance.Run(ctx, client, out)`, `conformance.RunCases`, `conformance.Suite()`, `conformance.Declaration()`, `conformance.RootDeclaration()`, `conformance.Dial(socket)` |
 | Command | `key-conformance --socket PATH [--http1]`; `key-conformance --print-declaration [--root]` writes the kit's declaration of purposes, with its root purposes for `--root` |
 | Exit status | 0 when no case failed and at least one ran; 1 when a case failed or none ran; 2 on a usage error |

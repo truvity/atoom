@@ -4,7 +4,7 @@ The PostgreSQL driver of atoom: the [store port](../README.md) over five tables 
 
 | | |
 | --- | --- |
-| Go module | `github.com/truvity/atoom/store/postgres` (requires the port, the common types, `socket` and pgx v5, pinned below 5.13.0; no other driver) |
+| Go module | `atoom.id/store/postgres` (requires the port, the common types, `socket` and pgx v5, pinned below 5.13.0; no other driver) |
 | Library | package `postgres`: `Open(ctx, Settings)` makes a pgx pool; `New(Options)` takes the pool and a schema name and returns a `Service`; `Service.Handler()` is the Connect handler to mount in process or on a server; `Run(ctx, opts, sweep, host)` makes the tables, sweeps and serves on a server the host provides; `EnsureSchema`, `EnsureSchemaWithin`, `CheckSchema`, `SchemaSQL` and `SchemaScript` make, check and print the tables; `Service.SweepOnce` and `RunSweeper` free expired items and trim the log |
 | Thin main | `cmd/postgres`: `postgres serve --socket PATH [connection] [--schema NAME] [--sweep-interval 30s] [--changelog-retention 1h]`, `postgres create-schema`, `postgres check` (exit 3 when the server or the tables are not right), `postgres schema` (prints the SQL), `postgres version` |
 | Connection | `--dsn` (a libpq connection string; without it `PGHOST` and the other libpq variables), and explicit values that replace it: `--host`, `--port`, `--database`, `--user`, `--password-file`, `--tls-ca`, `--tls-cert`, `--tls-key`, `--tls-server-name` |

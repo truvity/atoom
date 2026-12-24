@@ -1,6 +1,6 @@
 # The restart back-off
 
-`atoom_socket::restart` (Rust) and `github.com/truvity/atoom/socket/restart` (Go) are the restart back-off of a program that systemd runs: the program, not the unit, slows down a unit that keeps failing ([record 0018](../../docs/decisions/0018-a-hosts-rule-on-the-socket-guard.md)).
+`atoom_socket::restart` (Rust) and `atoom.id/socket/restart` (Go) are the restart back-off of a program that systemd runs: the program, not the unit, slows down a unit that keeps failing ([record 0018](../../docs/decisions/0018-a-hosts-rule-on-the-socket-guard.md)).
 
 ## Why it is in the program
 
