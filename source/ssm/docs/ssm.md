@@ -22,7 +22,7 @@ Parameter Store has no change notification that reaches a running process (Event
 
 ## The size limit
 
-`ValueMax` is 4 MiB, the file and AppConfig drivers' limit, and a value over it is refused `failed_precondition`/`bound`. Parameter Store itself holds at most 4 KB in a standard parameter and 8 KB in an advanced one, so a real parameter never reaches the limit: it is there so that a driver of the port has one bound whatever answers it. The backend's own limit is why this driver is a secret source and a source of small values, and why a signed document (a JWS of up to 3 MiB, [record 0019](../../../docs/decisions/0019-the-policy-bundle-and-its-loader.md)) belongs in AppConfig ([record 0023](../../../docs/decisions/0023-session-to-done-first.md)).
+`ValueMax` is 4 MiB, the file and AppConfig drivers' limit, and a value over it is refused `failed_precondition`/`bound`. Parameter Store itself holds at most 4 KB in a standard parameter and 8 KB in an advanced one, so a real parameter never reaches the limit: it is there so that a driver of the port has one bound whatever answers it. The backend's own limit is why this driver is a secret source and a source of small values, and why a policy bundle (up to 3 MiB, [record 0019](../../../docs/decisions/0019-the-policy-bundle-and-its-loader.md)) belongs in AppConfig ([record 0023](../../../docs/decisions/0023-session-to-done-first.md)).
 
 ## Refusals
 
