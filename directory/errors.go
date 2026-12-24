@@ -38,11 +38,12 @@ type Error struct {
 	Code    string
 	Message string
 	// Class is fixed words for what failed, written by whoever built the Error: a driver, or a host's own [TokenSource]. Never
-	// a provider's text, a cause's text or anything from a request, and never a token: with Op, Status, Code, Group and Kind it
-	// is what [HandlerOptions.OnError] passes on.
+	// a provider's text, a cause's text or anything from a request, and never a token: with Op, Status, Code, ObjectID and Kind
+	// it is what [HandlerOptions.OnError] passes on.
 	Class string
-	// Group is the directory's id of the group the failure is about, when the driver names one; never an address.
-	Group string
+	// ObjectID is the provider's own opaque id of the object the failure is about, when it is known: the group whose members
+	// were being read. Never an address.
+	ObjectID string
 	// Kind is ErrNotAllowed, ErrRateLimited, ErrUnavailable, ErrInvalid or nil; errors.Is matches it.
 	Kind error
 	// Err is the cause, when there is one. Its text is not part of Error().
@@ -54,8 +55,8 @@ func (e *Error) Error() string {
 	var b strings.Builder
 	b.WriteString("directory: ")
 	b.WriteString(e.Op)
-	if e.Group != "" {
-		b.WriteString(": group " + e.Group)
+	if e.ObjectID != "" {
+		b.WriteString(": object " + e.ObjectID)
 	}
 	if e.Status != 0 {
 		fmt.Fprintf(&b, ": %d", e.Status)

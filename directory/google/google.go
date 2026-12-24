@@ -241,7 +241,6 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 		return nil, err
 	}
 	out := []directory.Member{}
-	unknown := false
 	query := url.Values{"maxResults": {memberPage}, "includeDerivedMembership": {"false"}}
 	err = d.list(ctx, op, "admin#directory#members", query, func(p page) error {
 		for _, m := range p.Members {
@@ -251,7 +250,6 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 			k, known := kind(m.Type)
 			// A member of no type or of a type this driver does not know may be a person: the list would be short.
 			if !known {
-				unknown = true
 				return restapi.Broken(op, "a member without a type or of an unknown one")
 			}
 			out = append(out, directory.Member{Kind: k, ID: m.ID, Email: strings.ToLower(m.Email)})
@@ -262,26 +260,9 @@ func (d *Directory) Members(ctx context.Context, key string) ([]directory.Member
 	case restapi.NotFound(err):
 		return nil, directory.ErrNoSuchGroup
 	case err != nil:
-		if unknown {
-			d.name(ctx, key, err)
-		}
 		return nil, err
 	}
 	return out, nil
-}
-
-// name puts the id of the group that key means into a failure, so that an operator can find it. An address is never put there:
-// for one the group is read once more, and a group that cannot be read stays unnamed.
-func (d *Directory) name(ctx context.Context, key string, failure error) {
-	var e *directory.Error
-	if !errors.As(failure, &e) {
-		return
-	}
-	if !strings.Contains(key, "@") {
-		e.Group = key
-	} else if g, err := d.Group(ctx, key); err == nil {
-		e.Group = g.ID
-	}
 }
 
 // normalize checks a key and lower-cases an address. Ids are left as they are.

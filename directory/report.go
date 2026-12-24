@@ -1,8 +1,8 @@
 package directory
 
 // What a host is told of a driver's failure ([HandlerOptions.OnError]): enough to act on, and nothing that is somebody's. No
-// provider's message and no text of a cause is passed on: either can name a person or quote a request. Code, Class and Group of
-// an [*Error] are passed on as its author wrote them, and the author may be the host's own token source.
+// provider's message and no text of a cause is passed on: either can name a person or quote a request. Code and Class of an
+// [*Error] are passed on as its author wrote them, and the author may be the host's own token source.
 
 import (
 	"context"
@@ -37,8 +37,42 @@ var (
 	signInCode = regexp.MustCompile(`AADSTS[0-9]{4,9}`)
 )
 
+// about says which object a failed read was of. It changes nothing else of the error.
+type about struct {
+	id  string
+	err error
+}
+
+func (a *about) Error() string { return a.err.Error() }
+
+func (a *about) Unwrap() error { return a.err }
+
 // scrub rebuilds a driver's error from the parts that are safe.
 func scrub(err error) error {
+	out := safeParts(err)
+	var a *about
+	// An id holds no "@": what looks like an address, or like no id at all, is not passed on.
+	object := ""
+	if errors.As(err, &a) && safeCode.MatchString(a.id) {
+		object = a.id
+	}
+	var e *Error
+	if errors.As(out, &e) {
+		if object == "" && safeCode.MatchString(e.ObjectID) {
+			object = e.ObjectID
+		}
+		e.ObjectID = object
+		return e
+	}
+	if object == "" {
+		return out
+	}
+	words := strings.TrimPrefix(out.Error(), "directory: ")
+	return &Error{Op: "list the members of a group", ObjectID: object, Class: words, Message: words, Err: out}
+}
+
+// safeParts is scrub without the object; an [*Error] it returns is a new one, with the driver's ObjectID as it was.
+func safeParts(err error) error {
 	var panicked *PanicError
 	if errors.As(err, &panicked) {
 		return panicked
@@ -47,13 +81,9 @@ func scrub(err error) error {
 	code := signInCode.FindString(err.Error())
 	var e *Error
 	if errors.As(err, &e) {
-		out := &Error{Op: e.Op, Status: e.Status, Kind: e.Kind}
+		out := &Error{Op: e.Op, Status: e.Status, Kind: e.Kind, ObjectID: e.ObjectID}
 		if safeCode.MatchString(e.Code) {
 			out.Code = e.Code
-		}
-		// An id holds no "@": an address is never passed on.
-		if safeCode.MatchString(e.Group) {
-			out.Group = e.Group
 		}
 		// The driver's own words, the outer ones first, then what the cause below them says of the connection.
 		var words []string

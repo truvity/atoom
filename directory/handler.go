@@ -206,6 +206,7 @@ func (s *service) GetGroup(ctx context.Context, r *connect.Request[v1.GetGroupRe
 	}
 	members, err := s.d.Members(ctx, g.ID)
 	if err != nil {
+		err = &about{id: g.ID, err: err}
 		// The id is the directory's own: a driver that calls it wrong says nothing about the caller's request.
 		if errors.Is(err, ErrInvalid) {
 			return nil, s.refuseList(ctx, procedure, err)
@@ -281,12 +282,12 @@ func (s *service) membersOf(ctx context.Context, groups []Group) ([][]Member, er
 			// net/http recovers a panic of the call's own goroutine only: one here would end the host's process.
 			defer func() {
 				if recover() != nil {
-					cancel(&PanicError{stack: debug.Stack()})
+					cancel(&about{id: g.ID, err: &PanicError{stack: debug.Stack()}})
 				}
 			}()
 			members, err := s.d.Members(ctx, g.ID)
 			if err != nil {
-				cancel(err)
+				cancel(&about{id: g.ID, err: err})
 				return
 			}
 			out[i] = members
