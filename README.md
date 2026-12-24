@@ -48,7 +48,7 @@ The current version is the latest tag on the [releases page](https://github.com/
 | [transport](transport/README.md) | a durable ordered queue | [spool](transport/spool/README.md), [nats](transport/nats/README.md), [sqs](transport/sqs/README.md) |
 | [index](index/README.md) | a search index of an append-only log | [sqlite](index/sqlite/README.md) |
 | [destination](destination/README.md) | where a published document goes | [dir](destination/dir/README.md) |
-| [directory](directory/README.md) | a company directory, read only | [google](directory/google/README.md), [entra](directory/entra/README.md), [memory](directory/memory/README.md) (unreleased; [record 0062](docs/decisions/0062-the-directory-is-a-connectrpc-port.md)) |
+| [directory](directory/README.md) | a company directory, read only | [google](directory/google/README.md), [entra](directory/entra/README.md), [memory](directory/memory/README.md) ([record 0062](docs/decisions/0062-the-directory-is-a-connectrpc-port.md)) |
 
 Three blocks are built: [seal](blocks/seal/README.md), data keys per purpose and scope, sealing, keyed hashes and signing by purpose, over the key and store ports; [token](blocks/token/README.md), compact JWS signed by purpose through `seal`, with a rotation ring of keys kept in the store; and [state](blocks/state/README.md), in Rust, a registry of kinds that each product declares over the store and source ports (items, config and secrets, counters, with a thin main `block-state`). The block `export` is designed ([record 0035](docs/decisions/0035-the-export-block.md)) and is built when a second consumer is named.
 
