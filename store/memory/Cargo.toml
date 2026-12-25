@@ -26,7 +26,7 @@ atoom-store = { path = ".." }
 # The rules every Rust engine shares (keys, page sizes, timestamps, the checks of a Transact). The suite itself is a test of this crate.
 atoom-store-conformance = { path = "../conformance" }
 clap = { version = "4", features = ["derive"] }
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "server"] }
 futures = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "signal"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

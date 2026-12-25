@@ -29,7 +29,7 @@ aws-lc-rs = "1"
 base64 = "0.22"
 bytes = "1"
 clap = { version = "4", features = ["derive", "string"], optional = true }
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "client", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "client", "server"] }
 futures = "0.3"
 http = "1"
 http-body-util = { version = "0.1", optional = true }
