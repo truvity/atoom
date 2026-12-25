@@ -24,7 +24,7 @@ anyhow = "1"
 atoom-blob = { path = ".." }
 atoom-common = { path = "../../common" }
 aws-lc-rs = "1"
-connectrpc = { version = "=0.9.1", default-features = false, features = ["json", "gzip", "server"] }
+connectrpc = { version = "=0.10.0", default-features = false, features = ["json", "gzip", "server"] }
 rustix = { version = "1", features = ["fs", "process"] }
 tokio = { version = "1", features = ["rt"] }
 tracing = "0.1"
