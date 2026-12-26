@@ -1,5 +1,7 @@
 # atoom
 
+> **atoom has moved to [github.com/opwerm/atoom](https://github.com/opwerm/atoom).** This repository is archived: no new versions, issues or fixes here. Versions already published keep working; new ones are imported as `atoom.id/...`.
+
 > **The name.** *atoom* is Dutch for "atom" (plural *atomen*): the small building block each library here is. Pronounced /aːˈtoːm/, roughly "ah-TOHM". [Hear it](https://commons.wikimedia.org/wiki/File:Nl-atoom.ogg) · [Wiktionary](https://en.wiktionary.org/wiki/atoom)
 
 Ports, drivers, blocks and kits shared by the products in [Built on atoom](#built-on-atoom).
